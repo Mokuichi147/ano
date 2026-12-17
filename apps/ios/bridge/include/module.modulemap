@@ -1,0 +1,4 @@
+module AnoBridge {
+    header "ano_bridge.h"
+    export *
+}

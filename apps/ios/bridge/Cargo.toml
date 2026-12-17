@@ -1,0 +1,34 @@
+[package]
+name = "ano-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs ano inside the iOS app, which calls it through a C interface"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ano = { path = "../../.." }
+anyhow = "1.0"
+axum = "0.8"
+# chronotope, run in the app for the history ([history] and [events]).
+chronotope-engine = { git = "https://github.com/Mokuichi147/chronotope", rev = "a7842ebf7fcdae82613b74b4e208a1a1fc35eda1" }
+chronotope-server = { git = "https://github.com/Mokuichi147/chronotope", rev = "a7842ebf7fcdae82613b74b4e208a1a1fc35eda1" }
+futures = "0.3"
+parking_lot = "0.12"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+toml_edit = "0.22"
+uuid = { version = "1.10", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3.13"
+
+# The app's screens. naui's iOS backend is not on crates.io yet, so it comes
+# from naui's repository at a fixed commit.
+[target.'cfg(target_os = "ios")'.dependencies]
+ano-web-ui = { path = "../../../web-ui" }
+naui = { git = "https://github.com/Mokuichi147/naui", rev = "c9a3c00ff00379abf422d5dddca3c6cf4c8721b8" }

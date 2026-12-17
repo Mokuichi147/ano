@@ -1,0 +1,251 @@
+import AVFoundation
+import Foundation
+import IrodoriServerCore
+import IrodoriTTSV5
+import Logging
+import Observation
+import UIKit
+
+/// 読み上げ。tts-server の合成エンジンを、サーバーにせずこのアプリの中で動かす。
+@MainActor @Observable
+final class SpeechController {
+    enum Phase: Equatable {
+        /// モデルを取得していない。
+        case notInstalled
+        /// 取得済みで、まだ読み込んでいない。
+        case idle
+        case downloading(Double)
+        case loading
+        case ready
+        case failed(String)
+    }
+
+    private(set) var phase: Phase
+    private(set) var isSpeaking = false
+    private(set) var voices: [Voice] = []
+    var problem: String?
+
+    /// 返答を自動で読み上げる。
+    var automatic: Bool {
+        didSet {
+            UserDefaults.standard.set(automatic, forKey: "speech.automatic")
+            if automatic { prepareIfInstalled() } else { stop() }
+        }
+    }
+    var voice: String { didSet { UserDefaults.standard.set(voice, forKey: "speech.voice") } }
+    /// 話し方の指示。空なら声ごとの指示を使う。
+    var instructions: String { didSet { UserDefaults.standard.set(instructions, forKey: "speech.instructions") } }
+    var speed: Double { didSet { UserDefaults.standard.set(speed, forKey: "speech.speed") } }
+
+    let voicesDirectory: URL
+    @ObservationIgnored private var synthesizer: IrodoriSynthesizer?
+    @ObservationIgnored private var preparation: Task<IrodoriSynthesizer, Error>?
+    @ObservationIgnored private var segmenter = SpeechSegmenter()
+    /// 合成を待つ文。
+    @ObservationIgnored private var queue: [String] = []
+    @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private let player = SpeechPlayer()
+    @ObservationIgnored private let logger = Logger(label: "ano.speech")
+
+    init() {
+        let defaults = UserDefaults.standard
+        automatic = defaults.bool(forKey: "speech.automatic")
+        voice = defaults.string(forKey: "speech.voice") ?? VoiceStore.defaultVoiceName
+        instructions = defaults.string(forKey: "speech.instructions") ?? ""
+        speed = defaults.object(forKey: "speech.speed") as? Double ?? 1
+        phase = Self.isInstalled ? .idle : .notInstalled
+        voicesDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Voices")
+        try? FileManager.default.createDirectory(at: voicesDirectory, withIntermediateDirectories: true)
+        refreshVoices()
+        player.finished = { [weak self] in self?.settle() }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.releaseMemory() }
+        }
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                == AVAudioSession.InterruptionType.began.rawValue
+            MainActor.assumeIsolated { if began { self?.stop() } }
+        }
+        if automatic { prepareIfInstalled() }
+    }
+
+    private static var isInstalled: Bool { ModelSetup.defaultStore().installed(.int8) != nil }
+
+    // MARK: - モデルと声
+
+    /// モデルを用意する。無ければ取得する（約 1.5 GB）。
+    func prepare() {
+        Task {
+            do { _ = try await ready() } catch {}
+        }
+    }
+
+    private func prepareIfInstalled() {
+        if phase == .idle { prepare() }
+    }
+
+    private func ready() async throws -> IrodoriSynthesizer {
+        if let synthesizer { return synthesizer }
+        if let preparation { return try await preparation.value }
+        let task = Task { try await load() }
+        preparation = task
+        defer { preparation = nil }
+        do {
+            let synthesizer = try await task.value
+            self.synthesizer = synthesizer
+            phase = .ready
+            return synthesizer
+        } catch {
+            phase = error is CancellationError ? (Self.isInstalled ? .idle : .notInstalled)
+                : .failed(error.localizedDescription)
+            throw error
+        }
+    }
+
+    /// 取得と読み込みを中止する。取得の途中でも、次は続きから始められる。
+    func cancelPreparation() { preparation?.cancel() }
+
+    private func load() async throws -> IrodoriSynthesizer {
+        phase = Self.isInstalled ? .loading : .downloading(0)
+        // 大きなファイルの取得中に画面が消えて止まらないようにする。
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        let (model, _) = try await ModelSetup.prepare(
+            folder: nil, store: ModelSetup.defaultStore(), variant: .int8, decoder: .w384,
+            allowDownload: true, logger: logger
+        ) { [weak self] fraction, _ in
+            Task { @MainActor in
+                if case .downloading = self?.phase { self?.phase = .downloading(fraction) }
+            }
+        }
+        try Task.checkCancellation()
+        phase = .loading
+        let synthesizer = IrodoriSynthesizer(
+            modelDirectory: model, voiceStore: VoiceStore(directory: voicesDirectory),
+            // メモリの消費を抑えるため、エンジンは 1 つにする。
+            options: .init(engines: 1), logger: logger)
+        try await synthesizer.warmUp()
+        return synthesizer
+    }
+
+    /// 使っていないモデルをメモリから降ろす。次に読み上げるときに自動で読み込む。
+    private func releaseMemory() {
+        guard !isSpeaking, let synthesizer else { return }
+        self.synthesizer = nil
+        phase = .idle
+        Task { await synthesizer.release() }
+    }
+
+    func refreshVoices() { voices = VoiceStore(directory: voicesDirectory).list() }
+
+    /// 参照音声（と同じ名前の .txt）を声のフォルダに加える。
+    func addVoice(from source: URL) {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let destination = voicesDirectory.appendingPathComponent(source.lastPathComponent)
+        do {
+            guard !FileManager.default.fileExists(atPath: destination.path) else {
+                throw AnoCore.Failure(message: "「\(source.lastPathComponent)」はすでにあります")
+            }
+            try FileManager.default.copyItem(at: source, to: destination)
+            refreshVoices()
+            voice = source.deletingPathExtension().lastPathComponent
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    // MARK: - 読み上げ
+
+    /// 新しい返答が始まる。前の読み上げは止める。
+    func beginReply() {
+        stop()
+        segmenter = SpeechSegmenter()
+    }
+
+    /// 生成中の返答。参照音声のある声なら、確定した文から読み始める。
+    func reply(soFar text: String) {
+        // 参照音声が無い声は合成のたびに声が変わるため、返答が終わってからまとめて読む。
+        guard automatic, hasReference else { return }
+        enqueue(segmenter.update(text))
+    }
+
+    func reply(complete text: String) {
+        guard automatic else { return }
+        enqueue(hasReference ? segmenter.finish(text) : whole(text))
+    }
+
+    /// 選んだ返答を読む。
+    func speak(_ text: String) {
+        stop()
+        var segmenter = SpeechSegmenter()
+        enqueue(hasReference ? segmenter.finish(text) : whole(text))
+    }
+
+    private var hasReference: Bool {
+        VoiceStore(directory: voicesDirectory).resolve(voice).referenceURL != nil
+    }
+
+    /// コードブロックを除いた全文。
+    private func whole(_ text: String) -> [String] {
+        var segmenter = SpeechSegmenter()
+        let spoken = segmenter.finish(text).joined(separator: "\n")
+        return spoken.isEmpty ? [] : [spoken]
+    }
+
+    private func enqueue(_ segments: [String]) {
+        queue += segments.filter(SpeechFormat.hasSpeakableText)
+        guard worker == nil, !queue.isEmpty else { return }
+        // 勝手に 1.5 GB を取得しないよう、取得は設定画面からだけ始める。
+        guard phase != .notInstalled else {
+            queue = []
+            problem = "読み上げのモデルがありません。設定から取得してください。"
+            return
+        }
+        isSpeaking = true
+        worker = Task {
+            do {
+                let synthesizer = try await ready()
+                while !queue.isEmpty {
+                    try Task.checkCancellation()
+                    let text = queue.removeFirst()
+                    let request = SpeechRequest(text: text, voice: voice,
+                                                instructions: instructions.isEmpty ? nil : instructions, speed: speed)
+                    for try await pcm in synthesizer.synthesize(request) {
+                        try Task.checkCancellation()
+                        try player.enqueue(pcm)
+                    }
+                }
+                try Task.checkCancellation()
+                worker = nil
+                settle()
+            } catch {
+                // 止めたときは stop() が片付けている。
+                guard !Task.isCancelled else { return }
+                if !(error is CancellationError) { problem = "読み上げに失敗しました: \(error.localizedDescription)" }
+                stop()
+            }
+        }
+    }
+
+    /// 合成も再生も終わっていれば、音声の出力を閉じる。
+    private func settle() {
+        guard worker == nil, !player.isPlaying, isSpeaking else { return }
+        player.stop()
+        isSpeaking = false
+    }
+
+    func stop() {
+        worker?.cancel()
+        worker = nil
+        queue = []
+        guard isSpeaking else { return }
+        player.stop()
+        isSpeaking = false
+    }
+}

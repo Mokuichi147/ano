@@ -6,9 +6,8 @@ use crate::{
     app::{App, Message},
 };
 use naui::{
-    web::WebWidgetExt, Align, Button, Checkbox, ComboBox, DialogButtons, DialogResponse,
-    EventResponse, GridCell, Key, KeyEvent, Label, Orientation, Padding, Sizing, Stack, TextColor,
-    TextInput, TextStyle, Track,
+    Align, Button, Checkbox, ComboBox, DialogButtons, DialogResponse, EventResponse, GridCell, Key,
+    KeyEvent, Label, Orientation, Padding, Sizing, Stack, TextColor, TextInput, TextStyle, Track,
 };
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, rc::Rc};
@@ -61,10 +60,8 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     let ui = &app.ui;
     let card = ui.stack(Orientation::Vertical)?;
     card.set_spacing(10.0);
-    card.set_padding(Padding::all(24.0));
-    card.set_sizing(Sizing::fill_width().max_width(640.0));
+    card.set_sizing(Sizing::fill_width());
     card.set_align(Align::Fill);
-    card.add_class("card");
 
     let title = ui.label("新しいセッション")?;
     title.set_style(TextStyle::Title);
@@ -181,8 +178,11 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     page.set_align(Align::Center);
     page.set_padding(Padding::all(32.0));
     page.set_sizing(Sizing::fill());
-    page.add_class("setup");
-    page.append(&card);
+    let frame = ui.group("")?;
+    frame.set_padding(Padding::all(16.0));
+    frame.set_sizing(Sizing::fill_width().max_width(640.0));
+    frame.set_child(&card);
+    page.append(&frame);
     Ok(page)
 }
 

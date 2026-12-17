@@ -166,7 +166,9 @@ pub(super) fn register(registry: &ToolRegistry) -> Result<()> {
     )?;
     // Moves, deletes, and commits share the lock, so they never race an edit.
     super::manage::register(registry, Arc::clone(&mutations))?;
-    super::git::register(registry, mutations)?;
+    if super::CAN_START_PROCESSES {
+        super::git::register(registry, mutations)?;
+    }
     Ok(())
 }
 

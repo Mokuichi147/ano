@@ -57,6 +57,11 @@ async fn fake_api(hanging: Arc<Notify>) -> String {
                     json!([{"type": "function_call", "call_id": "search", "name": "tool_search", "arguments": "{\"query\":\"guarded_tool\"}"}])
                 } else if last["call_id"] == "search" {
                     json!([{"type": "function_call", "call_id": "guarded", "name": "guarded_tool", "arguments": "{}"}])
+                } else if payload["instructions"]
+                    .as_str()
+                    .is_some_and(|instructions| instructions.contains(super::SPOKEN_REPLY))
+                {
+                    json!([{"type": "message", "content": [{"type": "output_text", "text": "spoken"}]}])
                 } else if last["call_id"] == "guarded" {
                     let answer = format!("result: {}", last["output"].as_str().unwrap_or_default());
                     json!([{"type": "message", "content": [{"type": "output_text", "text": answer}]}])
@@ -583,7 +588,7 @@ async fn ending_a_running_session_stops_its_turn_before_it_reports_the_end() {
         types[types.len() - 2..],
         [json!("turn_finished"), json!("closed")]
     );
-    assert!(session.start_turn("again".into()).err() == Some(TurnRefused::Closed));
+    assert!(session.start_turn("again".into(), None).err() == Some(TurnRefused::Closed));
     let sent = server
         .post(
             &format!("/api/sessions/{id}/messages"),
@@ -963,4 +968,156 @@ async fn settings_are_read_saved_and_put_into_effect_by_a_restart() {
         .state
         .restarting
         .load(std::sync::atomic::Ordering::SeqCst));
+}
+
+/// The workspace, sessions, and config of an app whose data directory is
+/// `container`.
+fn embedded_options(container: &std::path::Path) -> super::EmbeddedOptions {
+    let workspace = container.join("Documents/workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    super::EmbeddedOptions {
+        workspace,
+        user: "default".into(),
+        sessions_dir: container.join("Library/web-sessions"),
+        config_path: container.join("Library/config.toml"),
+        container: container.to_path_buf(),
+    }
+}
+
+async fn embedded(api_url: &str, container: &std::path::Path) -> super::EmbeddedWeb {
+    let config = AppConfig::parse(&format!(
+        "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[character]\nenabled = false\n[memory]\nenabled = false\n[objectives]\nenabled = false\n[routines]\nenabled = false\n[feed]\nenabled = false\n[spaces]\nenabled = false\n[agenda]\nenabled = false\n[events]\nenabled = false\n[history]\nenabled = true\nbase_url = 'http://127.0.0.1:9'\ndata_dir = '{}'\n[skills]\nenabled = false",
+        // Kept, and not sent: no chronotope listens there.
+        container.join("Library/history").display()
+    ))
+    .unwrap();
+    super::EmbeddedWeb::start(
+        config,
+        Arc::new(McpPool::new(Vec::new())),
+        ToolRegistry::new(),
+        embedded_options(container),
+    )
+    .await
+    .unwrap()
+}
+
+async fn ask(web: &super::EmbeddedWeb, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let request = axum::http::Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let response = web.request(request).await;
+    let status = response.status().as_u16();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Send `text` to the session at `path`, and wait for its turn to end.
+async fn say(web: &super::EmbeddedWeb, path: &str, text: &str) {
+    let (status, _) = ask(
+        web,
+        "POST",
+        &format!("{path}/messages"),
+        json!({"text": text}),
+    )
+    .await;
+    assert_eq!(status, 202);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while ask(web, "GET", path, Value::Null).await.1["running"] == true {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn an_app_asks_without_a_socket_and_its_sessions_follow_its_data_directory() {
+    let api = fake_api(Arc::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let before = root.path().join("before");
+    let web = embedded(&api, &before).await;
+    let (status, session) = ask(&web, "POST", "/api/sessions", json!({})).await;
+    assert_eq!(status, 201, "{session}");
+    let id = session["id"].as_str().unwrap().to_string();
+    let path = format!("/api/sessions/{id}");
+    say(&web, &path, "hello").await;
+    web.close().await;
+    drop(web);
+
+    // The system moves the app's data when the app is updated.
+    let after = root.path().join("after");
+    std::fs::rename(&before, &after).unwrap();
+    let web = embedded(&api, &after).await;
+    let (status, session) = ask(&web, "GET", &path, Value::Null).await;
+    assert_eq!(status, 200, "{session}");
+    assert_eq!(session["title"], "hello");
+    let workspace = std::fs::canonicalize(after.join("Documents/workspace")).unwrap();
+    assert_eq!(session["workspace"], json!(workspace));
+    // The history kept of it follows too, so the conversation goes on.
+    say(&web, &path, "again").await;
+    let timeline = after.join(format!("Library/web-sessions/default/{id}/timeline.jsonl"));
+    let texts = std::fs::read_to_string(timeline).unwrap();
+    assert_eq!(texts.matches("**done**").count(), 2, "{texts}");
+    web.close().await;
+}
+
+#[tokio::test]
+async fn a_reply_that_is_read_aloud_is_asked_for_as_speech_for_that_turn_only() {
+    let api = fake_api(Arc::default()).await;
+    let server = Server::start(&api).await;
+    let folder = tempfile::tempdir().unwrap();
+    let created = server
+        .post("/api/sessions", json!({"workspace": folder.path()}))
+        .await;
+    let session: Value = created.json().await.unwrap();
+    let id = session["id"].as_str().unwrap().to_string();
+    let path = format!("/api/sessions/{id}/messages");
+    let replies = |events: &[Value]| -> Vec<String> {
+        events
+            .iter()
+            .filter(|event| event["type"] == "message")
+            .map(|event| event["text"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    let sent = server
+        .post(&path, json!({"text": "hello", "spoken": true}))
+        .await;
+    assert_eq!(sent.status(), StatusCode::ACCEPTED);
+    let events = server.wait_for(&id, "turn_finished", 1).await;
+    assert_eq!(replies(&events), ["spoken"]);
+    // The next turn, not read aloud, gets the usual instructions.
+    server.post(&path, json!({"text": "hello"})).await;
+    let events = server.wait_for(&id, "turn_finished", 2).await;
+    assert_eq!(replies(&events).last().unwrap(), "**done**");
+}
+
+#[tokio::test]
+async fn the_models_of_the_provider_are_listed() {
+    let app = Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async { Json(json!({"data": [{"id": "b"}, {"id": "a"}]})) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server = Server::start(&url).await;
+    let response = server
+        .request(reqwest::Method::GET, "/api/models")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({"models": ["a", "b"]})
+    );
 }

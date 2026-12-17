@@ -10,8 +10,10 @@
 
 mod access;
 mod approval;
+mod embedded;
 mod events;
 mod markdown;
+mod models;
 mod saved;
 mod session;
 mod settings;
@@ -111,6 +113,7 @@ pub enum WebExit {
     Restart { token: Option<String> },
 }
 
+pub use embedded::{EmbeddedOptions, EmbeddedWeb};
 pub use saved::default_sessions_dir;
 
 struct WebState {
@@ -195,44 +198,23 @@ pub async fn serve(
         }
         None => Some(uuid::Uuid::new_v4().simple().to_string()),
     };
-    let default_workspace = std::fs::canonicalize(&options.workspace).with_context(|| {
-        format!(
-            "workspace does not exist or cannot be accessed: {}",
-            options.workspace.display()
-        )
-    })?;
-    if !default_workspace.is_dir() {
-        bail!(
-            "workspace is not a directory: {}",
-            options.workspace.display()
-        );
-    }
-    let saved = options
-        .sessions_dir
-        .as_deref()
-        .map(|dir| SavedSessions::new(dir, &options.user).map(Arc::new))
-        .transpose()?;
     let listener = TcpListener::bind(address)
         .await
         .with_context(|| format!("failed to listen on {address}"))?;
     let local = listener.local_addr()?;
-    let state = Arc::new(WebState {
-        harness: Harness::with_registry(registry, &config)?,
+    let state = web_state(
         config,
         mcp,
-        user: options.user,
-        workspace_root: (!options.any_workspace).then(|| default_workspace.clone()),
-        default_workspace,
-        access: Access::new(token, local.port()),
-        sessions: RwLock::default(),
-        saved,
-        creating: tokio::sync::Mutex::new(()),
-        turns: Mutex::new(JoinSet::new()),
-        config_path: options.config_path,
-        restart: tokio::sync::Notify::new(),
-        restarting: std::sync::atomic::AtomicBool::new(false),
-        instance: uuid::Uuid::new_v4().simple().to_string(),
-    });
+        registry,
+        Access::new(token, local.port()),
+        StateOptions {
+            workspace: options.workspace,
+            any_workspace: options.any_workspace,
+            user: options.user,
+            sessions_dir: options.sessions_dir,
+            config_path: options.config_path,
+        },
+    )?;
     restore_sessions(&state).await;
     println!(
         "{}\nCtrl+C stops the server.",
@@ -262,7 +244,74 @@ pub async fn serve(
     })
     .await
     .context("web server stopped unexpectedly");
-    close_sessions(&state).await;
+    stop(&state).await;
+    served?;
+    Ok(
+        if state.restarting.load(std::sync::atomic::Ordering::SeqCst) {
+            WebExit::Restart {
+                token: state.access.token().map(str::to_string),
+            }
+        } else {
+            WebExit::Stopped
+        },
+    )
+}
+
+/// What the state of a server is built from, however it is reached.
+struct StateOptions {
+    workspace: PathBuf,
+    any_workspace: bool,
+    user: String,
+    sessions_dir: Option<PathBuf>,
+    config_path: PathBuf,
+}
+
+fn web_state(
+    config: AppConfig,
+    mcp: Arc<dyn McpGateway>,
+    registry: ToolRegistry,
+    access: Access,
+    options: StateOptions,
+) -> Result<Arc<WebState>> {
+    let default_workspace = std::fs::canonicalize(&options.workspace).with_context(|| {
+        format!(
+            "workspace does not exist or cannot be accessed: {}",
+            options.workspace.display()
+        )
+    })?;
+    if !default_workspace.is_dir() {
+        bail!(
+            "workspace is not a directory: {}",
+            options.workspace.display()
+        );
+    }
+    let saved = options
+        .sessions_dir
+        .as_deref()
+        .map(|dir| SavedSessions::new(dir, &options.user).map(Arc::new))
+        .transpose()?;
+    Ok(Arc::new(WebState {
+        harness: Harness::with_registry(registry, &config)?,
+        config,
+        mcp,
+        user: options.user,
+        workspace_root: (!options.any_workspace).then(|| default_workspace.clone()),
+        default_workspace,
+        access,
+        sessions: RwLock::default(),
+        saved,
+        creating: tokio::sync::Mutex::new(()),
+        turns: Mutex::new(JoinSet::new()),
+        config_path: options.config_path,
+        restart: tokio::sync::Notify::new(),
+        restarting: std::sync::atomic::AtomicBool::new(false),
+        instance: uuid::Uuid::new_v4().simple().to_string(),
+    }))
+}
+
+/// End every session, and wait a little for their turns to stop.
+async fn stop(state: &WebState) {
+    close_sessions(state).await;
     let mut turns = std::mem::take(
         &mut *state
             .turns
@@ -277,16 +326,6 @@ pub async fn serve(
     {
         turns.abort_all();
     }
-    served?;
-    Ok(
-        if state.restarting.load(std::sync::atomic::Ordering::SeqCst) {
-            WebExit::Restart {
-                token: state.access.token().map(str::to_string),
-            }
-        } else {
-            WebExit::Stopped
-        },
-    )
 }
 
 /// Open the saved sessions again, most recently used first, up to the
@@ -373,6 +412,7 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}/cancel", post(cancel_turn))
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
+        .route("/models", get(models::list_models))
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
@@ -804,10 +844,16 @@ async fn update_feed_item(
     }
 }
 
+/// Added to the instructions of a turn whose reply is read aloud.
+const SPOKEN_REPLY: &str = "The reply to this message will be read aloud by text-to-speech, not shown as text. Write it the way you would say it: short, plain sentences in the language the user wrote in. Do not use Markdown, headings, bullet or numbered lists, tables, code blocks, emoji, or URLs. Do not read out file paths, commands or code; say briefly what they are for instead, and offer to show the details as text if they matter. Spell out symbols and abbreviations the way they are spoken. Keep it brief: give the answer first, and leave out what the listener does not need.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageRequest {
     text: String,
+    /// The reply will be read aloud: ask for one that sounds right spoken.
+    #[serde(default)]
+    spoken: bool,
 }
 
 async fn send_message(
@@ -824,7 +870,8 @@ async fn send_message(
     if request.text.len() > MAX_MESSAGE_BYTES {
         return error_response(StatusCode::BAD_REQUEST, "the message is too long");
     }
-    let turn = match session.start_turn(request.text) {
+    let instructions = request.spoken.then(|| SPOKEN_REPLY.to_string());
+    let turn = match session.start_turn(request.text, instructions) {
         Ok(turn) => turn,
         Err(TurnRefused::Busy) => {
             return error_response(

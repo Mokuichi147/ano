@@ -1,6 +1,6 @@
 [package]
 name = "ano-web-ui"
-description = "The browser UI of `ano web`, built with naui to WebAssembly"
+description = "The UI of `ano web`, built with naui: WebAssembly in the browser, and UIKit in the iOS app"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
@@ -8,31 +8,39 @@ license = "MIT"
 publish = false
 
 [lib]
-crate-type = ["cdylib"]
+# cdylib for the browser; the iOS app (apps/ios/bridge) links the rlib.
+crate-type = ["cdylib", "rlib"]
 
-# The UI talks to the server with the browser's fetch and EventSource, so it
-# builds only for wasm32; elsewhere the crate is empty.
+# The UI talks to the server with the browser's fetch and EventSource, or in
+# the iOS app with ano itself, so it builds only for wasm32 and iOS;
+# elsewhere the crate is empty.
+# naui's iOS backend, and the speaker icons of the toolbar, are not on
+# crates.io yet: naui comes from its repository at a fixed commit.
+[target.'cfg(any(target_arch = "wasm32", target_os = "ios"))'.dependencies]
+naui = { git = "https://github.com/Mokuichi147/naui", rev = "c9a3c00ff00379abf422d5dddca3c6cf4c8721b8" }
+naui-markdown = { git = "https://github.com/Mokuichi147/naui", rev = "c9a3c00ff00379abf422d5dddca3c6cf4c8721b8" }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-naui = "0.20"
+# The same parser naui-markdown uses, to find the images in an answer.
+pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The same version as the wasm-bindgen CLI that build.sh runs.
 wasm-bindgen = "=0.2.127"
 js-sys = "=0.3.104"
 web-sys = { version = "=0.3.104", features = [
-    "Document",
-    "Element",
     "EventSource",
     "Headers",
-    "HtmlElement",
-    "HtmlTextAreaElement",
-    "KeyboardEvent",
     "Location",
     "MessageEvent",
     "Request",
     "RequestInit",
     "Response",
     "Window",
-    "DomTokenList",
     "console",
 ] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+pulldown-cmark = { version = "0.13", default-features = false }
+serde_json = "1.0"
+futures-channel = "0.3"

@@ -21,7 +21,9 @@ use crate::{
         profile::{ExecutionProfile, Permissions},
         Harness,
     },
-    infrastructure::{memory_store::MemoryConversation, session_store::Session},
+    infrastructure::{
+        memory_store::MemoryConversation, session_store::Session, tools::CAN_START_PROCESSES,
+    },
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -285,9 +287,11 @@ impl WebSession {
 
     /// Start a turn with the user's `text`. The returned future runs it to
     /// the end; the caller spawns it.
+    /// `instructions` are added to the agent's for this turn only.
     pub(super) fn start_turn(
         &self,
         text: String,
+        instructions: Option<String>,
     ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
         let turn = self.turns.start()?;
         self.log.start_turn(text.clone());
@@ -297,7 +301,9 @@ impl WebSession {
         let (saved, meta) = (self.saved.clone(), Arc::clone(&self.meta));
         let id = self.id().to_string();
         Ok(async move {
-            let (conversation, outcome) = turn.run(vec![InputPart::Text(text)], None).await;
+            let (conversation, outcome) = turn
+                .run(vec![InputPart::Text(text)], None, instructions)
+                .await;
             let store = conversation.store.as_ref();
             let finished = match outcome {
                 TurnOutcome::Completed(result) => {
@@ -368,6 +374,9 @@ fn resolve_profile(
     request: &NewSession,
 ) -> Result<(ExecutionProfile, ModelSelection, Vec<ModelRequest>)> {
     let config = bench.config;
+    if request.allow_exec && !CAN_START_PROCESSES {
+        bail!("commands cannot be run on this device");
+    }
     let workspace = request
         .workspace
         .as_deref()

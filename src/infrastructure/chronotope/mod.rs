@@ -114,6 +114,12 @@ pub fn default_history_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "ano").map(|dirs| dirs.data_dir().join("history"))
 }
 
+/// iOS がアプリのデータの場所を `from` から `to` に移したとき、`settings` の保存先にある
+/// 会話の作業フォルダを付け替える。
+pub fn relocate_history(settings: &HistorySettings, from: &Path, to: &Path) -> Result<()> {
+    journal::relocate(&settings.data_dir()?, from, to)
+}
+
 pub struct Chronotope {
     settings: HistorySettings,
     data_dir: PathBuf,

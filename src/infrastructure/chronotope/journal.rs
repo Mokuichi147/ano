@@ -16,7 +16,10 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{SecondsFormat, Utc};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{fs::File, path::PathBuf};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
 
 pub(super) struct RecordedConversation<'a> {
@@ -422,6 +425,63 @@ impl ConversationStore for RecordedConversation<'_> {
             "ok",
         )
     }
+}
+
+/// `root` の各所有者・各会話の manifest のうち、作業フォルダが `from` の中にあるものを
+/// `to` の同じ位置に書き換える。iOS がアプリの更新でデータの場所を移したとき、
+/// 移る前の会話の続きを記録できるようにする。直せなかった会話があれば Err を返す。
+pub(super) fn relocate(root: &Path, from: &Path, to: &Path) -> Result<()> {
+    let mut failed = Vec::new();
+    for owner in read_dirs(root)? {
+        for dir in read_dirs(&owner)? {
+            if let Err(error) = relocate_manifest(&dir, from, to) {
+                failed.push(format!("{}: {error:#}", dir.display()));
+            }
+        }
+    }
+    if !failed.is_empty() {
+        bail!(
+            "原文履歴の作業フォルダを移せませんでした: {}",
+            failed.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// `dir` の中のフォルダ。`dir` が無ければ空。
+fn read_dirs(dir: &Path) -> Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error).with_context(|| format!("{} を読めません", dir.display())),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            dirs.push(entry.path());
+        }
+    }
+    Ok(dirs)
+}
+
+fn relocate_manifest(dir: &Path, from: &Path, to: &Path) -> Result<()> {
+    let path = dir.join("manifest.json");
+    if !path.is_file() {
+        return Ok(());
+    }
+    let lock = lock_file(&dir.join("journal.lock"))?;
+    acquire_lock(&lock).context("同じ会話の原文履歴を別の実行が使用中です")?;
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+    let moved = manifest["binding"]["workspace"]
+        .as_str()
+        .and_then(|workspace| Path::new(workspace).strip_prefix(from).ok())
+        .map(|inside| to.join(inside).display().to_string());
+    if let Some(workspace) = moved {
+        manifest["binding"]["workspace"] = workspace.into();
+        atomic_write(&path, &serde_json::to_vec(&manifest)?, None)?;
+    }
+    Ok(())
 }
 
 fn without_endpoint(mut manifest: Value) -> Value {

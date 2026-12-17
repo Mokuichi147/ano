@@ -142,7 +142,7 @@ impl AcpSession {
         let session = Arc::clone(self);
         Ok(async move {
             lock(&session.updates).start_turn();
-            let (_conversation, outcome) = turn.run(input, approval_request).await;
+            let (_conversation, outcome) = turn.run(input, approval_request, None).await;
             for update in lock(&session.updates).finish_turn() {
                 session.notifier.update(update);
             }

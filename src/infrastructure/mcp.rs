@@ -12,7 +12,7 @@ use crate::{
         text::cut,
         tool::DIRECT_MCP_PREFIX,
     },
-    infrastructure::mcp_oauth::OAuthStore,
+    infrastructure::{mcp_oauth::OAuthStore, tools::CAN_START_PROCESSES},
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
@@ -404,6 +404,12 @@ async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<Mc
         McpTransport::Responses => {
             anyhow::bail!(
                 "MCP server '{}' is managed by the Responses API",
+                config.label
+            )
+        }
+        McpTransport::Stdio if !CAN_START_PROCESSES => {
+            anyhow::bail!(
+                "MCP server '{}' cannot be started on this device; use one with transport = \"streamable_http\"",
                 config.label
             )
         }

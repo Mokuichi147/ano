@@ -1,139 +1,179 @@
-//! The home page: what ano knows and keeps for the user, from
-//! `/api/home`. Each part shows only when its feature is enabled: the
-//! character, ideas and articles of the feed (to rate, mark done, or carry
-//! out), active objectives, upcoming routines, spaces, and what is
-//! remembered.
+//! What ano knows and keeps for the user, from `/api/home`, as groups of
+//! the sidebar: ideas and articles of the feed (to rate, mark done, or
+//! carry out), active objectives, upcoming routines, spaces, and what is
+//! remembered. Each group shows only when its feature is enabled and has
+//! something in it; choosing an item shows it in full beside the sidebar.
 
 use crate::{
     api,
-    app::{App, Message},
+    app::{App, Entry, Message},
 };
-use naui::{web::WebWidgetExt, Align, Label, Orientation, Padding, Stack, TextColor, TextStyle};
+use naui::{Align, Label, Orientation, Padding, Stack, TextColor, TextStyle};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
-/// Build the home page from `home`, as `/api/home` returns it.
-pub fn build(app: &Rc<App>, home: &Value) -> naui::Result<Stack> {
-    let ui = &app.ui;
-    let page = ui.stack(Orientation::Vertical)?;
-    page.set_spacing(10.0);
-    page.set_padding(Padding::all(16.0));
-    page.set_align(Align::Fill);
-    page.add_class("home");
-
-    let greeting = match home["character"]["name"].as_str() {
-        Some(name) => format!("{name} のホーム"),
-        None => "ホーム".to_string(),
-    };
-    let heading = ui.label(&greeting)?;
-    heading.set_style(TextStyle::Heading);
-    heading.add_class("home-title");
-    page.append(&heading);
-    if let Some(tagline) = home["character"]["tagline"]
-        .as_str()
-        .filter(|t| !t.is_empty())
-    {
-        page.append(&secondary(app, tagline)?);
-    }
-    let new = ui.button("＋ 新しいセッション")?;
-    new.on_click({
-        let app = Rc::clone(app);
-        move || app.show_setup(None)
-    });
-    page.append(&new);
-
-    let mut shown = false;
-    if let Some(items) = home["feed"].as_array() {
-        shown = true;
-        section(app, &page, "フィード")?;
-        if items.is_empty() {
-            page.append(&secondary(app, "新しい提案や記事はありません。")?);
-        }
-        for item in items {
-            page.append(&feed_item(app, item)?);
-        }
-    }
-    if let Some(objectives) = home["objectives"].as_array() {
-        shown = true;
-        section(app, &page, "目標")?;
-        if objectives.is_empty() {
-            page.append(&secondary(app, "進行中の目標はありません。")?);
-        }
-        for objective in objectives {
-            page.append(&text(
-                app,
-                objective["summary"].as_str().unwrap_or_default(),
-            )?);
-        }
-    }
-    if let Some(routines) = home["routines"].as_array() {
-        shown = true;
-        section(app, &page, "これからの予定")?;
-        if routines.is_empty() {
-            page.append(&secondary(app, "リマインダーや定期作業はありません。")?);
-        }
-        for routine in routines {
+/// The sidebar's groups for `home`, as `/api/home` returns it.
+pub fn groups(home: &Value) -> Vec<(Option<&'static str>, Vec<Entry>)> {
+    let list = |field: &str| home[field].as_array().cloned().unwrap_or_default();
+    let feed = list("feed").into_iter().map(feed_entry).collect();
+    let objectives = list("objectives")
+        .into_iter()
+        .enumerate()
+        .map(|(index, objective)| {
+            let summary = objective["summary"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let shown = summary.clone();
+            Entry::new(format!("objective:{index}"), &summary, move |app| {
+                let key = format!("objective:{index}");
+                app.show_page(key, text_page(app, "目標", std::slice::from_ref(&shown)));
+            })
+        })
+        .collect();
+    let routines = list("routines")
+        .into_iter()
+        .enumerate()
+        .map(|(index, routine)| {
             let kind = if routine["kind"] == "task" {
                 "作業"
             } else {
                 "リマインダー"
             };
-            page.append(&text(
-                app,
-                &format!(
-                    "{} — {}（{kind}）",
-                    routine["at"].as_str().unwrap_or_default(),
-                    routine["title"].as_str().unwrap_or_default()
-                ),
-            )?);
-        }
-    }
-    if let Some(spaces) = home["spaces"].as_array() {
-        shown = true;
-        section(app, &page, "スペース")?;
-        if spaces.is_empty() {
-            page.append(&secondary(
-                app,
-                "会話で「〜のトラッカーを作って」と頼むと、ここに並びます。",
-            )?);
-        }
-        for space in spaces {
+            let title = routine["title"].as_str().unwrap_or_default().to_string();
+            let at = routine["at"].as_str().unwrap_or_default().to_string();
+            let detail = format!("{at}（{kind}）");
+            let lines = [title.clone(), detail.clone()];
+            Entry::new(format!("routine:{index}"), &title, move |app| {
+                let key = format!("routine:{index}");
+                app.show_page(key, text_page(app, "これからの予定", &lines));
+            })
+            .detail(detail)
+        })
+        .collect();
+    let spaces = list("spaces")
+        .into_iter()
+        .map(|space| {
             let name = space["name"].as_str().unwrap_or_default().to_string();
-            let open = ui.button(space["title"].as_str().unwrap_or(&name))?;
-            open.add_class("session-item");
-            open.set_tooltip(Some("新しいタブで開きます"));
-            open.on_click(move || open_tab(&format!("/spaces/{name}")));
-            page.append(&open);
-        }
+            let title = space["title"].as_str().unwrap_or(&name).to_string();
+            let path = format!("/spaces/{name}");
+            // A space is a page that ano web serves; the app has no server.
+            Entry::new(format!("space:{name}"), &title, move |app| {
+                open_tab(app, &path);
+                // Opening it in a tab leaves the content as it was.
+                app.show(app.shown_key());
+            })
+            .detail(if crate::platform::IOS {
+                "Mac などの ano web で開けます"
+            } else {
+                "新しいタブで開きます"
+            })
+            .enabled(!crate::platform::IOS)
+        })
+        .collect();
+    let facts = list("memory");
+    let memory = if facts.is_empty() {
+        Vec::new()
+    } else {
+        let lines = facts
+            .iter()
+            .rev()
+            .map(|fact| format!("・{}", fact.as_str().unwrap_or_default()))
+            .collect::<Vec<_>>();
+        vec![
+            Entry::new("memory".to_string(), "覚えていること", move |app| {
+                app.show_page(
+                    "memory".to_string(),
+                    text_page(app, "覚えていること", &lines),
+                );
+            })
+            .detail(format!("{} 件", facts.len())),
+        ]
+    };
+    vec![
+        (Some("フィード"), feed),
+        (Some("目標"), objectives),
+        (Some("これからの予定"), routines),
+        (Some("スペース"), spaces),
+        // One item, named already.
+        (None, memory),
+    ]
+}
+
+fn feed_key(id: &str) -> String {
+    format!("feed:{id}")
+}
+
+fn kind_of(item: &Value) -> &'static str {
+    match item["kind"].as_str() {
+        Some("idea") => "提案",
+        Some("article") => "記事",
+        _ => "報告",
     }
-    if let Some(facts) = home["memory"].as_array() {
-        shown = true;
-        section(app, &page, "覚えていること")?;
-        if facts.is_empty() {
-            page.append(&secondary(app, "まだ何も覚えていません。")?);
-        }
-        for fact in facts.iter().rev().take(20) {
-            page.append(&text(
-                app,
-                &format!("・{}", fact.as_str().unwrap_or_default()),
-            )?);
-        }
+}
+
+fn rating_of(item: &Value) -> &'static str {
+    match item["rating"].as_i64() {
+        Some(1) => " 👍",
+        Some(-1) => " 👎",
+        _ => "",
     }
-    if !shown {
-        page.append(&secondary(
-            app,
-            "設定でキャラクター・記憶・目標・ルーティン・フィード・スペースを有効にすると、ここにまとめて表示します。",
-        )?);
+}
+
+/// An item of the feed: chosen, it shows in full; its menu rates it, marks
+/// it done, or carries it out.
+fn feed_entry(item: Value) -> Entry {
+    let id = item["id"].as_str().unwrap_or_default().to_string();
+    let title = item["title"].as_str().unwrap_or_default().to_string();
+    let shown = item.clone();
+    let mut entry = Entry::new(feed_key(&id), &title, move |app| {
+        let key = feed_key(shown["id"].as_str().unwrap_or_default());
+        app.show_page(key, feed_page(app, &shown));
+    })
+    .detail(format!("{}{}", kind_of(&item), rating_of(&item)));
+    if let Some(action) = item["action"].as_str() {
+        let (id, action) = (id.clone(), action.to_string());
+        entry = entry.action("やってみる", move |app| carry_out(app, &id, &action));
+    }
+    if let Some(url) = item["url"].as_str() {
+        let url = url.to_string();
+        entry = entry.action("開く", move |app| open_tab(app, &url));
+    }
+    for (label, change) in actions() {
+        let id = id.clone();
+        entry = entry.action(label, move |app| update(app, &id, change.clone()));
+    }
+    entry
+}
+
+/// What can be said about an item of the feed.
+fn actions() -> [(&'static str, Value); 3] {
+    [
+        ("👍", json!({"rating": 1})),
+        ("👎", json!({"rating": -1})),
+        ("済み", json!({"done": true})),
+    ]
+}
+
+/// A page with `title` and `lines`.
+fn text_page(app: &App, title: &str, lines: &[String]) -> naui::Result<Stack> {
+    let page = page(app, title)?;
+    for line in lines {
+        page.append(&text(app, line)?);
     }
     Ok(page)
 }
 
-fn section(app: &App, page: &Stack, title: &str) -> naui::Result<()> {
-    let label = app.ui.label(title)?;
-    label.set_style(TextStyle::Heading);
-    label.add_class("home-section");
-    page.append(&label);
-    Ok(())
+fn page(app: &App, title: &str) -> naui::Result<Stack> {
+    let page = app.ui.stack(Orientation::Vertical)?;
+    page.set_spacing(10.0);
+    page.set_padding(Padding::all(16.0));
+    page.set_align(Align::Fill);
+    let heading = app.ui.label(title)?;
+    heading.set_style(TextStyle::Title);
+    heading.set_wrap(true);
+    page.append(&heading);
+    Ok(page)
 }
 
 fn text(app: &App, content: &str) -> naui::Result<Label> {
@@ -149,74 +189,71 @@ fn secondary(app: &App, content: &str) -> naui::Result<Label> {
     Ok(label)
 }
 
-/// One item of the feed: its title and text, and what can be done with it.
-fn feed_item(app: &Rc<App>, item: &Value) -> naui::Result<Stack> {
+/// One item of the feed in full: its title and text, and what can be done
+/// with it.
+fn feed_page(app: &Rc<App>, item: &Value) -> naui::Result<Stack> {
     let ui = &app.ui;
-    let card = ui.stack(Orientation::Vertical)?;
-    card.set_spacing(6.0);
-    card.set_padding(Padding::all(12.0));
-    card.set_align(Align::Fill);
-    card.add_class("feed-item");
-    let kind = match item["kind"].as_str() {
-        Some("idea") => "提案",
-        Some("article") => "記事",
-        _ => "報告",
-    };
-    let rated = match item["rating"].as_i64() {
-        Some(1) => " 👍",
-        Some(-1) => " 👎",
-        _ => "",
-    };
-    let title = ui.label(&format!(
-        "{kind}：{}{rated}",
-        item["title"].as_str().unwrap_or_default()
-    ))?;
-    title.set_style(TextStyle::Heading);
-    title.add_class("feed-title");
-    title.set_wrap(true);
-    card.append(&title);
+    let title = format!(
+        "{}：{}{}",
+        kind_of(item),
+        item["title"].as_str().unwrap_or_default(),
+        rating_of(item)
+    );
+    let page = page(app, &title)?;
     if let Some(body) = item["body"].as_str().filter(|body| !body.is_empty()) {
-        card.append(&secondary(app, body)?);
+        page.append(&secondary(app, body)?);
     }
-    let actions = ui.stack(Orientation::Horizontal)?;
-    actions.set_spacing(8.0);
-    actions.add_class("feed-actions");
+    let buttons = ui.flow()?;
+    buttons.set_spacing(8.0, 8.0);
     let id = item["id"].as_str().unwrap_or_default().to_string();
     if let Some(action) = item["action"].as_str() {
         let run = ui.button("やってみる")?;
         run.set_tooltip(Some(action));
         let (app, id, action) = (Rc::clone(app), id.clone(), action.to_string());
         run.on_click(move || carry_out(&app, &id, &action));
-        actions.append(&run);
+        buttons.append(&run);
     }
     if let Some(url) = item["url"].as_str() {
         let open = ui.button("開く")?;
-        let url = url.to_string();
-        open.on_click(move || open_tab(&url));
-        actions.append(&open);
+        let (app, url) = (Rc::clone(app), url.to_string());
+        open.on_click(move || open_tab(&app, &url));
+        buttons.append(&open);
     }
-    for (label, change) in [
-        ("👍", json!({"rating": 1})),
-        ("👎", json!({"rating": -1})),
-        ("済み", json!({"done": true})),
-    ] {
+    for (label, change) in actions() {
         let button = ui.button(label)?;
         let (app, id) = (Rc::clone(app), id.clone());
         button.on_click(move || update(&app, &id, change.clone()));
-        actions.append(&button);
+        buttons.append(&button);
     }
-    card.append(&actions);
-    Ok(card)
+    page.append(&buttons);
+    Ok(page)
 }
 
-/// Rate or mark the item `id`, then show the home page again.
+/// Rate or mark the item `id`, then fill the sidebar again; the item shown
+/// shows again as it is now, or a word that it is done.
 fn update(app: &Rc<App>, id: &str, change: Value) {
-    let (app, path) = (Rc::clone(app), format!("/api/feed/{id}"));
+    let (app, id) = (Rc::clone(app), id.to_string());
     app.clone().spawn(async move {
-        if let Err(error) = api::post(&path, &change).await {
-            web_sys::console::error_1(&error.into());
+        if let Err(error) = api::post(&format!("/api/feed/{id}"), &change).await {
+            crate::platform::log_error(&error);
         }
-        app.show_home().await;
+        app.clone().refresh_sidebar().await;
+        if app.shown_key() != Some(feed_key(&id)) {
+            return;
+        }
+        let item = app.home_value()["feed"]
+            .as_array()
+            .and_then(|items| items.iter().find(|item| item["id"] == id.as_str()).cloned());
+        match item {
+            Some(item) => app.show_page(feed_key(&id), feed_page(&app, &item)),
+            None => {
+                let done = page(&app, "済みにしました").and_then(|page| {
+                    page.append(&secondary(&app, "フィードから外しました。")?);
+                    Ok(page)
+                });
+                app.show_page(String::new(), done);
+            }
+        }
     });
 }
 
@@ -242,7 +279,7 @@ fn carry_out(app: &Rc<App>, id: &str, action: &str) {
         )
         .await
         {
-            web_sys::console::error_1(&error.into());
+            crate::platform::log_error(&error);
         }
         api::post(&format!("/api/feed/{id}"), &json!({"done": true}))
             .await
@@ -251,8 +288,6 @@ fn carry_out(app: &Rc<App>, id: &str, action: &str) {
     });
 }
 
-fn open_tab(url: &str) {
-    if let Some(window) = web_sys::window() {
-        window.open_with_url_and_target(url, "_blank").ok();
-    }
+fn open_tab(app: &App, url: &str) {
+    crate::platform::open_url(&app.ui, url);
 }

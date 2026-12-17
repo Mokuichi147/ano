@@ -18,6 +18,8 @@ chronotope は、原文・取得時刻・出典内の位置・変更履歴を保
 
 ## 使い始める
 
+iPhone・iPad のアプリ（[apps/ios](../apps/ios/README.md)）は chronotope を中に持ち、何も設定しなくても履歴を残します。以下は Mac や Linux で動かすときの手順である。
+
 chronotope の HTTP サーバーを起動し、プロジェクトの `.ano/config.toml` または OS 標準の設定ディレクトリの `config.toml` で `[history] enabled = true` を設定する。プロジェクト直下の `config.toml` は自動では読み込まないため、そのファイルを使う場合は以下の各 `ano` コマンドに `--config ./config.toml` を指定する。探索順と既存設定の移行方法は [設定ファイル](configuration.md#既存のプロジェクト設定の移行) を参照。
 `data_dir` は ano が先に書き込む未送信キューなので、プロセスや chronotope の再起動後も削除しない。
 省略時は OS 標準のデータディレクトリの `history`（macOS は `~/Library/Application Support/ano/history`、
