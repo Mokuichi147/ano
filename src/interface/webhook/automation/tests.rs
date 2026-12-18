@@ -164,13 +164,6 @@ async fn setup_with_harness(
     ))
     .unwrap();
     let mut config = AppConfig::without_features();
-    config
-        .environments
-        .insert("coding".into(), Default::default());
-    config.environments.insert(
-        "asking".into(),
-        toml::from_str("approval_mode = 'ask'").unwrap(),
-    );
     config.automation = settings.clone();
     config.validate().unwrap();
 
@@ -181,7 +174,7 @@ async fn setup_with_harness(
     });
     let dir = tempfile::tempdir().unwrap();
     let store = AutomationStore::open(&dir.path().join("state.json")).unwrap();
-    let parts = settings.build(registry, &config.environments).unwrap();
+    let parts = settings.build(registry).unwrap();
     let triage = Triage::new(ModelTarget {
         client: api.clone(),
         model: "judge".into(),
@@ -299,7 +292,7 @@ async fn posted_reports_are_triaged_and_notified_once() {
 #[tokio::test]
 async fn runs_tell_the_user_through_notify_user_and_on_completion() {
     let setup = setup(
-        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Read the report and notify me if the numbers dropped.'\nenvironment = 'coding'\nnotify = ['phone']\nnotify_on = ['completed']",
+        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Read the report and notify me if the numbers dropped.'\nnotify = ['phone']\nnotify_on = ['completed']",
         "unused",
     )
     .await;
@@ -359,7 +352,7 @@ async fn only_runs_of_trusted_events_see_the_memory() {
     let setup = setup_with_harness(
         &builtin(),
         "[sources.posted]\nkind = 'webhook'",
-        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Summarize it.'\nenvironment = 'coding'\nnotify = ['phone']\nnotify_on = ['completed']",
+        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Summarize it.'\nnotify = ['phone']\nnotify_on = ['completed']",
         "unused",
         harness,
         "notify_user",
@@ -474,20 +467,10 @@ async fn a_full_queue_refuses_events_without_using_their_signature() {
 /// checked and built with the built-in kinds.
 fn problem(text: &str) -> String {
     let mut config = AppConfig::without_features();
-    config.environments.insert(
-        "trusted".into(),
-        toml::from_str("approval_mode = 'allow'").unwrap(),
-    );
-    config
-        .environments
-        .insert("safe".into(), Default::default());
     config.automation = toml::from_str(text).unwrap();
-    let result = config.validate().and_then(|()| {
-        config
-            .automation
-            .build(&builtin(), &config.environments)
-            .map(|_| ())
-    });
+    let result = config
+        .validate()
+        .and_then(|()| config.automation.build(&builtin()).map(|_| ()));
     format!("{:#}", result.unwrap_err())
 }
 
@@ -496,9 +479,9 @@ fn settings_refuse_rules_that_cannot_work_or_are_unsafe() {
     // A webhook source is untrusted unless set otherwise.
     let posted = "[sources.posted]\nkind = 'webhook'\n";
     assert!(problem(&format!(
-        "{posted}[[rules]]\nname = 'fix'\ntask = 'Fix it'\nenvironment = 'trusted'"
+        "{posted}[[rules]]\nname = 'fix'\ntask = 'Fix it'\nrun = {{ approval_mode = 'allow' }}"
     ))
-    .contains("approval_mode is \"allow\""));
+    .contains("run.approval_mode = \"allow\""));
     assert!(problem(&format!(
         "{posted}[[rules]]\nname = 'a'\nnotify = ['nobody']"
     ))
@@ -508,9 +491,9 @@ fn settings_refuse_rules_that_cannot_work_or_are_unsafe() {
     ))
     .contains("unknown source"));
     assert!(problem(&format!(
-        "{posted}[[rules]]\nname = 'a'\ntask = 'x'\nenvironment = 'missing'"
+        "{posted}[[rules]]\nname = 'a'\ntask = 'x'\nrun = {{ provider = 'missing' }}"
     ))
-    .contains("unknown environment"));
+    .contains("unknown provider"));
     assert!(problem("[sources.s]\nkind = 'rss'").contains("unknown source kind 'rss'"));
     assert!(problem("[sources.s]\nkind = 'github'").contains("unknown source kind 'github'"));
     assert!(
@@ -525,21 +508,14 @@ fn settings_refuse_rules_that_cannot_work_or_are_unsafe() {
     );
     assert!(problem("[sources.'a b']\nkind = 'webhook'").contains("source names"));
 
-    // Trusted sources may run in an environment that approves every call.
+    // Trusted sources may run with every call approved.
     let mut config = AppConfig::without_features();
-    config.environments.insert(
-        "trusted".into(),
-        toml::from_str("approval_mode = 'allow'").unwrap(),
-    );
     config.automation = toml::from_str(
-        "[sources.s]\nkind = 'webhook'\ntrust = 'trusted'\n[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Check'\nenvironment = 'trusted'",
+        "[sources.s]\nkind = 'webhook'\ntrust = 'trusted'\n[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Check'\nrun = { approval_mode = 'allow' }",
     )
     .unwrap();
     config.validate().unwrap();
-    config
-        .automation
-        .build(&builtin(), &config.environments)
-        .unwrap();
+    config.automation.build(&builtin()).unwrap();
 }
 
 /// A source that takes posts in its own format, plain text, and checks them
@@ -682,10 +658,7 @@ fn the_example_in_config_example_toml_is_valid() {
         .filter(|line| !line.starts_with('#'))
         .map(|line| format!("{line}\n"))
         .collect();
-    let config = AppConfig::parse(&format!(
-        "{uncommented}\n[environments.coding]\napproval_mode = 'auto'\n"
-    ))
-    .unwrap();
+    let config = AppConfig::parse(&uncommented).unwrap();
     // Building reads the variables the notifiers and sources name.
     std::env::set_var(
         "DISCORD_WEBHOOK_URL",
@@ -693,10 +666,7 @@ fn the_example_in_config_example_toml_is_valid() {
     );
     std::env::set_var("ANALYTICS_SECRET", "secret");
     std::env::set_var("CRON_SECRET", "secret");
-    config
-        .automation
-        .build(&builtin(), &config.environments)
-        .unwrap();
+    config.automation.build(&builtin()).unwrap();
     assert_eq!(config.automation.sources.len(), 2);
     assert_eq!(config.automation.rules.len(), 2);
     assert_eq!(config.automation.notifiers.len(), 2);
@@ -791,10 +761,7 @@ fn schedules_are_built_from_the_config() {
         ..Default::default()
     };
     config.validate().unwrap();
-    let parts = config
-        .automation
-        .build(&builtin(), &config.environments)
-        .unwrap();
+    let parts = config.automation.build(&builtin()).unwrap();
     let morning = &parts.sources["morning"];
     assert_eq!(morning.trust(), Trust::Trusted);
     assert!(morning.describe().contains("\"0 7 * * *\""));
@@ -871,7 +838,7 @@ async fn jobs_ask_for_approval_with_a_link_the_user_answers() {
     let setup = setup_with_harness(
         &builtin(),
         "[approvals]\npublic_url = 'https://ano.example.com/'\ntimeout_secs = 60",
-        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Check.'\nenvironment = 'asking'\nnotify = ['phone']\nnotify_on = ['completed']",
+        "[[rules]]\nname = 'weekly'\naction = 'run'\ntask = 'Check.'\nnotify = ['phone']\nnotify_on = ['completed']\nrun = { approval_mode = 'ask' }",
         "unused",
         Harness::bare(registry),
         "guarded_tool",

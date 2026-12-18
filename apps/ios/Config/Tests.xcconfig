@@ -1,0 +1,3 @@
+// テストのターゲット。署名はアプリと同じにし、Bundle ID はアプリの下に分ける。
+#include "App.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = $(ANO_BUNDLE_ID).$(TARGET_NAME)

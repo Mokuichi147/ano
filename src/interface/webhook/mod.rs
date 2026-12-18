@@ -1,4 +1,4 @@
-//! Signed webhook server that queues tasks as jobs in named environments,
+//! Signed webhook server that queues tasks as jobs run with `[webhook.run]`,
 //! and runs the automation of `[automation]`: posted events that become
 //! notifications or jobs.
 
@@ -28,10 +28,11 @@ use crate::{
         ports::{ApprovalHandler, McpGateway, ResponsesApi},
         registry::ToolRegistry,
     },
-    config::AppConfig,
+    config::{AppConfig, ModelRequest},
     domain::{
         automation::Trust,
         plan::{RunOutcome, TaskGoal},
+        run::RunSettings,
         text::cut,
     },
     harness::{
@@ -84,8 +85,6 @@ struct WebhookTaskRequest {
     task: String,
     #[serde(default = "default_user")]
     user: String,
-    #[serde(default = "default_environment")]
-    environment: String,
     #[serde(default)]
     images: Vec<WebhookImage>,
     #[serde(default)]
@@ -112,7 +111,11 @@ struct WebhookAudio {
 /// A job to run: from a signed task request or from automation.
 struct JobSpec {
     user: String,
-    environment: String,
+    /// Where the job came from, kept with its conversation: `webhook` or
+    /// `automation`.
+    label: &'static str,
+    /// What the job may do, from `[webhook.run]` or the rule's `run`.
+    run: RunSettings,
     input: Vec<InputPart>,
     goal: Option<String>,
     /// What approvals are judged against, when not the input's text.
@@ -124,17 +127,13 @@ fn default_user() -> String {
     "default".to_string()
 }
 
-fn default_environment() -> String {
-    "default".to_string()
-}
-
 struct WebhookState {
     /// The tools and stores every job's agent shares.
     harness: Harness,
     config: AppConfig,
     /// The client of the default provider (`AppConfig::default_provider`).
     client: Arc<dyn ResponsesApi>,
-    /// Clients of the other providers that environments and roles use.
+    /// Clients of the other providers that runs and roles use.
     connections: Connections,
     /// MCP connections shared by every job.
     mcp: Arc<dyn McpGateway>,
@@ -154,9 +153,9 @@ struct WebhookState {
 
 /// Start the inbound webhook server and run until Ctrl+C.
 ///
-/// The server accepts a signed JSON task, queues it, and runs the agent in a
-/// named environment from configuration. It intentionally does not allow the
-/// caller to submit a raw filesystem path or tool allowlist.
+/// The server accepts a signed JSON task, queues it, and runs the agent with
+/// `[webhook.run]` from configuration. It intentionally does not allow the
+/// caller to submit a filesystem path, permissions, or a tool allowlist.
 ///
 /// Every job shares `mcp`. The caller owns it and shuts it down after this
 /// returns. `[automation]` can use the kinds of sources and notifiers in
@@ -197,19 +196,19 @@ pub async fn serve(
         eprintln!("warning: webhook authentication is disabled (loopback only)");
     }
 
-    // Connect to every provider an environment or a role uses up front, so a
-    // missing login or API key fails at startup instead of in a job. An
-    // environment whose provider or model is disabled fails in its jobs.
+    // Connect to every provider a run or a role uses up front, so a missing
+    // login or API key fails at startup instead of in a job. A run whose
+    // provider or model is disabled fails in its jobs.
     let client: Arc<dyn ResponsesApi> = Arc::new(client);
     let mut connections = Connections::default();
     connections.insert(config.default_provider(), Arc::clone(&client));
-    for name in config.environments.keys() {
-        let base = [config.environment_request(name)?];
+    for (label, run) in config.runs() {
+        let base = [ModelRequest::from(run)];
         let Ok(selection) = config.select_model(&base) else {
             continue;
         };
         RunModels::resolve(&config, &base, &selection, &mut connections)
-            .with_context(|| format!("failed to connect the providers of environment '{name}'"))?;
+            .with_context(|| format!("failed to connect the providers of {label}"))?;
     }
     let harness = Harness::with_registry(registry, &config)?;
     let automation_registry = automation;
@@ -312,9 +311,6 @@ async fn create_job(
     if !state.config.has_user(&request.user) {
         return error_response(StatusCode::BAD_REQUEST, "unknown user");
     }
-    if let Err(error) = state.config.environment_for(&request.environment) {
-        return error_response(StatusCode::BAD_REQUEST, &error.to_string());
-    }
 
     let mut input = vec![InputPart::Text(request.task)];
     input.extend(
@@ -332,7 +328,8 @@ async fn create_job(
     }));
     let spec = JobSpec {
         user: request.user,
-        environment: request.environment,
+        label: "webhook",
+        run: state.config.webhook.run.clone(),
         input,
         goal: request.goal,
         approval_request: None,
@@ -406,7 +403,6 @@ async fn admit_job(
                 id: id.clone(),
                 status: JobState::Queued,
                 user: spec.user.clone(),
-                environment: spec.environment.clone(),
                 created_at_unix: unix_now(),
                 started_at_unix: None,
                 finished_at_unix: None,
@@ -734,7 +730,7 @@ async fn execute_job(
 ) -> Result<AgentResult> {
     let mut profile = state
         .config
-        .execution_profile(&spec.user, &spec.environment, &[])?;
+        .execution_profile(&spec.user, spec.label, &spec.run, &[]);
     if let Some(trigger) = &spec.trigger {
         let instructions = &mut profile.settings.instructions;
         instructions.push_str("\n\n");
@@ -749,7 +745,7 @@ async fn execute_job(
             profile.without_personal_context();
         }
     }
-    let base = [state.config.environment_request(&spec.environment)?];
+    let base = [ModelRequest::from(&spec.run)];
     let selection = profile.choose_model(&state.config, &base)?;
     let mut connections = state.connections.clone();
     // The default provider's client, which `serve` was given.
@@ -814,6 +810,7 @@ async fn execute_job(
             context: profile.context,
             goal: spec.goal.as_deref().map(TaskGoal::from_user).transpose()?,
             approval_request: spec.approval_request,
+            instructions: None,
         })
         .await
 }

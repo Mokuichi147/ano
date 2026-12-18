@@ -1,0 +1,4 @@
+// Local.xcconfig にコピーして、自分の Team ID に書き換える（Xcode の Signing & Capabilities で選んでも可）。
+DEVELOPMENT_TEAM = XXXXXXXXXX
+// 無料の個人チームなどで Bundle ID が重複する場合は変更する。
+// ANO_BUNDLE_ID = com.example.ano

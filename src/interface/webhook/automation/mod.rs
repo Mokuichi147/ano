@@ -114,7 +114,7 @@ impl Automation {
         triage: ModelTarget,
     ) -> Result<Self> {
         let settings = config.automation.clone();
-        let parts = settings.build(registry, &config.environments)?;
+        let parts = settings.build(registry)?;
         let path = match &settings.state_file {
             Some(path) => path.clone(),
             None => default_state_file()
@@ -222,7 +222,7 @@ async fn act(automation: &Automation, state: &Arc<WebhookState>, event: Automati
             send_all(&notifiers, &notification).await;
         }
         TriageAction::Run => {
-            let (Some(task), Some(environment)) = (&rule.task, &rule.environment) else {
+            let Some(task) = &rule.task else {
                 return;
             };
             let request = event_run_request(task, &event);
@@ -237,7 +237,8 @@ async fn act(automation: &Automation, state: &Arc<WebhookState>, event: Automati
             });
             let spec = JobSpec {
                 user: rule.user.clone().unwrap_or_else(|| "default".into()),
-                environment: environment.clone(),
+                label: "automation",
+                run: rule.run.clone(),
                 input: vec![InputPart::Text(request.input)],
                 goal: rule.goal.clone(),
                 approval_request: Some(approval_request),

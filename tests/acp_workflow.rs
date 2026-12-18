@@ -373,10 +373,11 @@ async fn variables_of_the_login_shell_reach_the_mcp_settings() {
     assert!(!with.contains("ANO_TEST_MCP_HOST"), "{with}");
 }
 
-/// An environment's approval mode stays when the editor switches presets.
+/// The approval mode of the command line stays when the editor switches
+/// presets.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_environments_approval_mode_survives_a_preset_switch() {
+async fn the_approval_mode_survives_a_preset_switch() {
     let (endpoint, requests) = responses(vec![
         search_shell(),
         exec_call("call_locked", "echo locked"),
@@ -388,26 +389,26 @@ async fn an_environments_approval_mode_survives_a_preset_switch() {
     let mut editor = Editor::start_with(
         &workspace,
         &endpoint,
-        "[presets.other]\nmodel = 'other-model'\n[environments.locked]\nallow_exec = true\napproval_mode = 'deny'\n",
-        &["--environment", "locked"],
+        "[presets.other]\nmodel = 'other-model'\n",
+        &["--allow-exec", "--approval-mode", "deny"],
     );
     let (session_id, session) = open_session(&mut editor, &workspace).await;
-    // The editor cannot change the mode, only the preset.
-    assert!(session.get("modes").is_none_or(Value::is_null), "{session}");
+    assert_eq!(session["modes"]["currentModeId"], "deny", "{session}");
     let ids: Vec<&str> = session["configOptions"]
         .as_array()
         .unwrap()
         .iter()
         .map(|option| option["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["preset"]);
+    assert_eq!(ids, ["approval_mode", "preset"]);
     let switched = editor
         .call(
             "session/set_config_option",
             json!({"sessionId": session_id, "configId": "preset", "value": "other"}),
         )
         .await;
-    assert_eq!(switched["configOptions"][0]["currentValue"], "other");
+    assert_eq!(switched["configOptions"][0]["currentValue"], "deny");
+    assert_eq!(switched["configOptions"][1]["currentValue"], "other");
 
     let prompt = editor
         .request(

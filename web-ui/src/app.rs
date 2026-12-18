@@ -1,10 +1,12 @@
-//! The page: a header with the session's state and controls, and below it
-//! either the form that starts a session or the session itself.
+//! The page: a sidebar with the sessions and what ano keeps (the feed,
+//! objectives, routines, spaces, what it remembers), and beside it a header
+//! with the session's state and controls above either the form that starts a
+//! session, a page, or the session itself.
 
 use crate::{api, chat::Chat, home, settings, setup};
 use naui::{
-    web::WebWidgetExt, Align, Button, DialogButtons, DialogResponse, Label, Length, Orientation,
-    Padding, ProgressBar, Sizing, Stack, Tasks, TextColor, TextStyle, Ui,
+    Align, Button, DialogButtons, DialogResponse, Label, Length, Orientation, Padding, ProgressBar,
+    Scroll, Sizing, Stack, Tasks, TextColor, Ui, Widget, Window,
 };
 use serde_json::Value;
 use std::{
@@ -15,103 +17,235 @@ use std::{
 
 pub struct App {
     pub ui: Ui,
+    pub window: Window,
     tasks: Tasks,
+    /// The session's folder, model, and state, with its line below; hidden
+    /// without a session.
+    header: Stack,
+    header_divider: naui::Separator,
     summary: Label,
     status: Label,
     /// Moves while a turn runs.
     busy: ProgressBar,
     stop: Button,
-    end: Button,
-    /// Opens the list of sessions.
-    list: Button,
-    /// Opens the home page.
-    home: Button,
-    /// Opens the settings.
-    settings: Button,
+    /// Deletes the session shown, in the browser, where a phone cannot open
+    /// the sidebar's menu.
+    delete: Button,
+    /// Starting a session, the sessions, and what ano keeps.
+    pub sidebar: naui::Sidebar,
+    /// What goes over the page: the settings.
+    pages: naui::PageStack,
+    /// What the settings page holds, while it is shown.
+    settings: RefCell<Option<Stack>>,
+    /// What the sidebar's items do, in their order.
+    entries: RefCell<Vec<Entry>>,
+    /// The sessions, most recently used first.
+    sessions: RefCell<Vec<Value>>,
+    /// What `/api/home` returned last.
+    home: RefCell<Value>,
+    /// The key of the sidebar's item the content shows, if any.
+    shown: RefCell<Option<String>>,
+    /// Settings, and in the app reading replies aloud.
+    _toolbar: naui::Toolbar,
     /// Holds the form or the session.
     content: Stack,
+    /// Shows what the Swift side reports as a problem.
+    #[cfg(target_os = "ios")]
+    _problems: crate::host::Subscription,
+    /// Shows on the toolbar whether replies are read aloud.
+    #[cfg(target_os = "ios")]
+    _reading: crate::host::Subscription,
     /// What the server offers for new sessions, once read.
     options: RefCell<Option<Rc<Value>>>,
     chat: RefCell<Option<Rc<Chat>>>,
+    /// Whether the session shown runs a turn, to list the sessions again
+    /// when it ends.
+    running: Cell<bool>,
     /// Counts the views shown in `content`, so a view whose contents arrive
     /// after a later one was asked for is dropped.
     view: Cell<u64>,
 }
 
+#[cfg(target_arch = "wasm32")]
 pub fn build(ui: &Ui) -> naui::Result<()> {
     // The stylesheet lets the window fill the page.
     let window = ui.window("ano", 1600.0, 600.0)?;
+    build_in(ui, &window)?;
+    window.show();
+    Ok(())
+}
+
+/// What a sidebar item does.
+pub type Action = Rc<dyn Fn(&Rc<App>)>;
+
+/// An item of the sidebar and what it does: chosen, and from its menu.
+pub struct Entry {
+    /// Tells it apart across refills, to keep it marked.
+    pub key: String,
+    pub item: naui::SidebarItem,
+    pub open: Action,
+    /// One for each entry of the item's menu.
+    pub menu: Vec<Action>,
+}
+
+impl Entry {
+    pub fn new(key: String, label: &str, open: impl Fn(&Rc<App>) + 'static) -> Self {
+        Self {
+            key,
+            item: naui::SidebarItem::new(label),
+            open: Rc::new(open),
+            menu: Vec::new(),
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.item = self.item.detail(detail);
+        self
+    }
+
+    pub fn icon(mut self, icon: naui::ToolbarIcon) -> Self {
+        self.item = self.item.icon(icon);
+        self
+    }
+
+    /// Add `label` to the item's menu, doing `f`.
+    pub fn action(mut self, label: &str, f: impl Fn(&Rc<App>) + 'static) -> Self {
+        let mut menu = std::mem::take(&mut self.item.menu);
+        menu.push(naui::PopupItem::new(label));
+        self.item = self.item.menu(menu);
+        self.menu.push(Rc::new(f));
+        self
+    }
+}
+
+/// The key of starting a session.
+const NEW_SESSION: &str = "new";
+
+fn session_key(id: &str) -> String {
+    format!("session:{id}")
+}
+
+/// What the toolbar's items do, in their order: settings at the end.
+/// Home and the sessions are in the sidebar.
+#[derive(Clone, Copy)]
+enum ToolbarAction {
+    /// Reading replies aloud, in the app.
+    #[cfg(target_os = "ios")]
+    Speaker,
+    Settings,
+}
+
+const TOOLBAR: &[ToolbarAction] = &[
+    #[cfg(target_os = "ios")]
+    ToolbarAction::Speaker,
+    ToolbarAction::Settings,
+];
+
+/// The toolbar's items; the speaker shows whether replies are read aloud.
+fn toolbar_items(
+    #[cfg_attr(not(target_os = "ios"), allow(unused))] reads_replies: bool,
+) -> Vec<naui::ToolbarItem> {
+    TOOLBAR
+        .iter()
+        .map(|action| match action {
+            #[cfg(target_os = "ios")]
+            ToolbarAction::Speaker => crate::device::speaker_item(reads_replies),
+            ToolbarAction::Settings => naui::ToolbarItem::new(
+                naui::ToolbarIcon::Settings,
+                "設定：設定ファイルの内容を変更します",
+            ),
+        })
+        .collect()
+}
+
+/// The widest the pages other than the conversation get.
+pub const PAGE_WIDTH: f64 = 760.0;
+
+/// Build the page in `window`, in place of what it showed.
+pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
     let root = ui.stack(Orientation::Vertical)?;
     root.set_sizing(Sizing::fill());
     root.set_align(Align::Fill);
-    root.add_class("app");
 
     let header = ui.stack(Orientation::Horizontal)?;
     header.set_spacing(12.0);
     header.set_padding(Padding::symmetric(8.0, 16.0));
     header.set_align(Align::Center);
-    header.add_class("topbar");
-    let brand = ui.label("ano")?;
-    brand.set_style(TextStyle::Heading);
     let summary = ui.label("")?;
     summary.set_color(TextColor::Secondary);
     summary.set_sizing(Sizing::fill_width());
-    summary.add_class("summary");
     let status = ui.label("")?;
     status.set_color(TextColor::Secondary);
-    status.add_class("status");
     let busy = ui.progress_bar()?;
     busy.set_indeterminate(true);
     busy.set_sizing(Sizing::new().width(Length::Fixed(64.0)));
     busy.set_accessible_label(Some("実行中"));
-    busy.add_class("busy");
     let stop = ui.button("停止")?;
     stop.set_tooltip(Some(
         "実行中のターンを止めます（入力欄で Esc でも止まります）",
     ));
-    let end = ui.button("削除")?;
-    end.set_tooltip(Some("このセッションと保存した会話を削除します"));
-    let list = ui.button("セッション一覧")?;
-    list.set_tooltip(Some("ほかのセッションを開くか、新しく始めます"));
-    let home = ui.button("ホーム")?;
-    home.set_tooltip(Some("フィード・目標・予定・スペース・覚えていること"));
-    let settings = ui.button("設定")?;
-    settings.set_tooltip(Some("設定ファイルの内容を変更します"));
-    header.append(&brand);
+    let delete = ui.button("削除")?;
+    delete.set_tooltip(Some("このセッションと保存した会話を削除します"));
     header.append(&summary);
     header.append(&status);
     header.append(&busy);
     header.append(&stop);
-    header.append(&home);
-    header.append(&settings);
-    header.append(&list);
-    header.append(&end);
+    header.append(&delete);
+    let toolbar = ui.toolbar()?;
+    #[cfg(target_os = "ios")]
+    let reads_replies = crate::device::reads_replies();
+    #[cfg(not(target_os = "ios"))]
+    let reads_replies = false;
+    toolbar.set_items(&toolbar_items(reads_replies));
+    window.set_toolbar(&toolbar);
+    let sidebar = ui.sidebar()?;
+    window.set_sidebar(&sidebar);
 
     let content = ui.stack(Orientation::Vertical)?;
     content.set_sizing(Sizing::fill());
     content.set_align(Align::Fill);
-    content.add_class("content");
+    let header_divider = ui.separator(Orientation::Horizontal)?;
     root.append(&header);
+    root.append(&header_divider);
     root.append(&content);
-    window.set_child(&root);
-    window.show();
+    // Settings go over the session, and back to it.
+    let pages = ui.page_stack()?;
+    pages.set_root(&root);
+    window.set_child(&pages);
 
     let app = Rc::new(App {
         ui: ui.clone(),
+        window: window.clone(),
         tasks: ui.tasks(),
+        header,
+        header_divider,
         summary,
         status,
         busy,
         stop: stop.clone(),
-        end: end.clone(),
-        list: list.clone(),
-        home: home.clone(),
-        settings: settings.clone(),
+        delete: delete.clone(),
+        sidebar: sidebar.clone(),
+        entries: RefCell::new(Vec::new()),
+        sessions: RefCell::new(Vec::new()),
+        home: RefCell::new(Value::Null),
+        shown: RefCell::new(None),
+        _toolbar: toolbar.clone(),
         content,
+        pages: pages.clone(),
+        settings: RefCell::new(None),
+        #[cfg(target_os = "ios")]
+        _problems: crate::device::show_problems(ui),
+        #[cfg(target_os = "ios")]
+        _reading: crate::device::on_reading_change({
+            let toolbar = toolbar.clone();
+            move |reads_replies| toolbar.set_items(&toolbar_items(reads_replies))
+        }),
         options: RefCell::new(None),
         chat: RefCell::new(None),
+        running: Cell::new(false),
         view: Cell::new(0),
     });
+    app.fill_sidebar();
     app.show_header(None);
     // The callbacks keep the app alive for the page's lifetime.
     stop.on_click({
@@ -122,33 +256,67 @@ pub fn build(ui: &Ui) -> naui::Result<()> {
             }
         }
     });
-    end.on_click({
-        let app = Rc::clone(&app);
-        move || app.confirm_end()
-    });
-    list.on_click({
+    delete.on_click({
         let app = Rc::clone(&app);
         move || {
-            let app = Rc::clone(&app);
-            app.clone().spawn(async move { app.show_sessions().await });
+            if let Some(chat) = app.chat() {
+                app.confirm_delete(chat.id(), app.running.get());
+            }
         }
     });
-    home.on_click({
-        let app = Rc::clone(&app);
+    pages.on_back({
+        let app = Rc::downgrade(&app);
         move || {
-            let app = Rc::clone(&app);
-            app.clone().spawn(async move { app.show_home().await });
+            if let Some(app) = app.upgrade() {
+                app.settings.borrow_mut().take();
+            }
         }
     });
-    settings.on_click({
+    // Look the action up first: it may fill the sidebar again.
+    sidebar.on_select({
         let app = Rc::clone(&app);
-        move || {
-            let app = Rc::clone(&app);
-            app.clone().spawn(async move { app.show_settings().await });
+        move |index| {
+            // What is chosen shows instead of the settings.
+            app.close_settings();
+            let open = app
+                .entries
+                .borrow()
+                .get(index)
+                .map(|entry| entry.open.clone());
+            if let Some(open) = open {
+                open(&app);
+            }
+        }
+    });
+    sidebar.on_menu_select({
+        let app = Rc::clone(&app);
+        move |index, path| {
+            let action = app.entries.borrow().get(index).and_then(|entry| {
+                path.first()
+                    .and_then(|first| entry.menu.get(*first))
+                    .cloned()
+            });
+            if let Some(action) = action {
+                action(&app);
+            }
+        }
+    });
+    toolbar.on_activate({
+        let app = Rc::clone(&app);
+        move |index| {
+            let shown = Rc::clone(&app);
+            match TOOLBAR.get(index) {
+                #[cfg(target_os = "ios")]
+                Some(ToolbarAction::Speaker) => crate::device::toggle_reading(&app.ui),
+                Some(ToolbarAction::Settings) => {
+                    app.spawn(async move { shown.show_settings().await })
+                }
+                None => {}
+            }
         }
     });
     let started = Rc::clone(&app);
-    app.spawn(async move { started.resume().await });
+    app.spawn(async move { started.start().await });
     Ok(())
 }
 
@@ -161,148 +329,249 @@ impl App {
         self.chat.borrow().clone()
     }
 
+    /// Let go of the conversation shown, and of its layout for the
+    /// window's width.
+    fn close_chat(&self) {
+        if self.chat.borrow_mut().take().is_some() {
+            self.window.on_resize(|_| {});
+        }
+    }
+
+    /// Show `page` as the content: see [`App::page_scroll`].
+    pub fn put_page(&self, page: &dyn Widget, max_width: f64) {
+        match self.page_scroll(page, max_width) {
+            Ok(scroll) => self.content.append(&scroll),
+            Err(_) => self.content.append(page),
+        }
+    }
+
+    /// `page` scrolling as a whole, no wider than `max_width` and in the
+    /// middle of a wider window.
+    pub fn page_scroll(&self, page: &dyn Widget, max_width: f64) -> naui::Result<Scroll> {
+        let column = self.ui.stack(Orientation::Vertical)?;
+        column.set_sizing(Sizing::fill_width());
+        column.set_align(Align::Center);
+        page.set_sizing(Sizing::fill_width().max_width(max_width));
+        column.append(page);
+        let scroll = self.ui.scroll()?;
+        scroll.set_policy(naui::ScrollPolicy::Never, naui::ScrollPolicy::Auto);
+        scroll.set_sizing(Sizing::fill());
+        scroll.set_child(&column);
+        Ok(scroll)
+    }
+
+    /// Start: in the iOS app, with the connection when there is no config
+    /// file yet; in an app whose ano could not start, with why; otherwise
+    /// with the session used last.
+    async fn start(self: Rc<Self>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let settings = api::get("/api/settings").await;
+            match settings {
+                #[cfg(target_os = "ios")]
+                Ok(settings) if settings["exists"] == false => {
+                    crate::device::show(&self, true).await;
+                    return;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    crate::failure::show_failure(&self, &error);
+                    return;
+                }
+            }
+        }
+        self.resume().await;
+    }
+
+    /// Start a view of the app's own, in place of what the content shows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn begin_view(&self) -> u64 {
+        let view = self.next_view();
+        self.close_chat();
+        self.show(None);
+        self.show_header(None);
+        self.content.clear();
+        view
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn is_view(&self, view: u64) -> bool {
+        self.view.get() == view
+    }
+
     /// Open the session used last (the one this page had open, when it is
     /// still there), or the form when there is none.
     pub async fn resume(self: Rc<Self>) {
         let current = self.chat().map(|chat| chat.id().to_string());
-        match api::get("/api/sessions").await {
+        let (sessions, home) = (api::get("/api/sessions").await, api::get("/api/home").await);
+        if let Ok(home) = home {
+            *self.home.borrow_mut() = home;
+        }
+        match sessions {
             Ok(Value::Array(sessions)) if !sessions.is_empty() => {
                 let open = current
                     .and_then(|id| sessions.iter().find(|session| session["id"] == id.as_str()))
-                    .unwrap_or(&sessions[0]);
-                self.open_session(open);
+                    .unwrap_or(&sessions[0])
+                    .clone();
+                *self.sessions.borrow_mut() = sessions;
+                self.fill_sidebar();
+                self.open_session(&open);
             }
-            Ok(_) => self.show_setup(None),
+            Ok(_) => {
+                self.sessions.borrow_mut().clear();
+                self.fill_sidebar();
+                self.show_setup(None);
+            }
             Err(error) => self.show_setup(Some(Message::error(error))),
         }
     }
 
-    /// The home page: the feed, objectives, routines, spaces, and what is
-    /// remembered.
-    pub async fn show_home(self: Rc<Self>) {
-        let view = self.next_view();
-        let home = api::get("/api/home").await;
-        if self.view.get() != view {
-            return;
+    /// Fill the sidebar again, as the server has the sessions and the rest
+    /// now.
+    pub async fn refresh_sidebar(self: Rc<Self>) {
+        let (sessions, home) = (api::get("/api/sessions").await, api::get("/api/home").await);
+        if let Ok(Value::Array(sessions)) = sessions {
+            *self.sessions.borrow_mut() = sessions;
         }
-        self.chat.borrow_mut().take();
+        if let Ok(home) = home {
+            *self.home.borrow_mut() = home;
+        }
+        self.fill_sidebar();
+    }
+
+    /// Put starting a session, the sessions (most recently used first),
+    /// and what ano keeps in the sidebar, and mark what the content shows.
+    fn fill_sidebar(&self) {
+        // The fixed items first, then the sessions, which can be many.
+        let mut fixed =
+            vec![
+                Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
+                    app.show_setup(None)
+                })
+                .icon(naui::ToolbarIcon::Add),
+            ];
+        fixed.extend(home::entries(&self.home.borrow()));
+        let sessions = self
+            .sessions
+            .borrow()
+            .iter()
+            .map(session_entry)
+            .collect::<Vec<_>>();
+        let mut groups: Vec<(Option<&str>, Vec<Entry>)> =
+            vec![(None, fixed), (Some("セッション"), sessions)];
+        // No heading over nothing.
+        groups.retain(|(_, entries)| !entries.is_empty());
+        let sections = groups
+            .iter()
+            .map(|(title, entries)| {
+                let items = entries.iter().map(|entry| entry.item.clone());
+                match title {
+                    Some(title) => naui::SidebarSection::new(*title, items),
+                    None => naui::SidebarSection::untitled(items),
+                }
+            })
+            .collect::<Vec<_>>();
+        *self.entries.borrow_mut() = groups
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect();
+        self.sidebar.set_sections(&sections);
+        self.mark_sidebar();
+    }
+
+    /// The key of the sidebar's item the content shows.
+    pub fn shown_key(&self) -> Option<String> {
+        self.shown.borrow().clone()
+    }
+
+    /// What `/api/home` returned last.
+    pub fn home_value(&self) -> Value {
+        self.home.borrow().clone()
+    }
+
+    /// Note which sidebar item the content shows, and mark it.
+    pub fn show(&self, key: Option<String>) {
+        *self.shown.borrow_mut() = key;
+        self.mark_sidebar();
+    }
+
+    /// Select what the content shows in the sidebar, by its key: the
+    /// sessions' order changes as they are used.
+    fn mark_sidebar(&self) {
+        let shown = self.shown.borrow();
+        let index = shown.as_ref().and_then(|key| {
+            self.entries
+                .borrow()
+                .iter()
+                .position(|entry| &entry.key == key)
+        });
+        match index {
+            Some(index) => self.sidebar.set_selected(index),
+            None => self.sidebar.clear_selection(),
+        }
+    }
+
+    /// Show `page`, from the sidebar's item `key`, as the content.
+    pub fn show_page(&self, key: String, page: naui::Result<Stack>) {
+        self.next_view();
+        self.close_chat();
+        self.show(Some(key));
         self.show_header(None);
         self.content.clear();
-        let built = match home {
-            Ok(home) => home::build(&self, &home).map(|page| self.content.append(&page)),
-            Err(error) => self.ui.label(&error).map(|label| {
-                label.set_color(TextColor::Danger);
-                self.content.append(&label);
-            }),
-        };
-        if let Err(error) = built {
-            web_sys::console::error_1(&error.to_string().into());
+        match page {
+            Ok(page) => self.put_page(&page, PAGE_WIDTH),
+            Err(error) => crate::platform::log_error(&error.to_string()),
         }
     }
 
     /// The settings of the config file, to change and put into effect.
     pub async fn show_settings(self: Rc<Self>) {
-        let view = self.next_view();
         let settings = api::get("/api/settings").await;
-        if self.view.get() != view {
-            return;
-        }
-        self.chat.borrow_mut().take();
-        self.show_header(None);
-        self.content.clear();
-        let built = match settings {
-            Ok(settings) => {
-                settings::build(&self, &settings).map(|page| self.content.append(&page))
+        // Over the session, which stays as it is under it; shown again, the page
+        // is built again in place.
+        let shown = self.settings.borrow().clone();
+        let holder = match shown {
+            Some(holder) => holder,
+            None => {
+                let holder = match self.ui.stack(Orientation::Vertical) {
+                    Ok(holder) => holder,
+                    Err(error) => return crate::platform::log_error(&error.to_string()),
+                };
+                holder.set_sizing(Sizing::fill());
+                holder.set_align(Align::Fill);
+                if let Err(error) = self.pages.push("設定", &holder) {
+                    return crate::platform::log_error(&error.to_string());
+                }
+                *self.settings.borrow_mut() = Some(holder.clone());
+                holder
             }
+        };
+        holder.clear();
+        let built = match settings {
+            Ok(settings) => settings::build(&self, &settings).map(|page| holder.append(&page)),
             Err(error) => self.ui.label(&error).map(|label| {
                 label.set_color(TextColor::Danger);
                 label.set_selectable(true);
-                self.content.append(&label);
+                label.set_wrap(true);
+                holder.append(&label);
             }),
         };
         if let Err(error) = built {
-            web_sys::console::error_1(&error.to_string().into());
+            crate::platform::log_error(&error.to_string());
         }
     }
 
-    /// The sessions on the server, most recently used first, to open one or
-    /// start another.
-    pub async fn show_sessions(self: Rc<Self>) {
-        let view = self.next_view();
-        let sessions = api::get("/api/sessions").await;
-        if self.view.get() != view {
-            return;
+    /// Take the settings page off, showing what is under it.
+    pub fn close_settings(&self) {
+        if self.settings.borrow_mut().take().is_some() {
+            self.pages.pop_all();
         }
-        self.chat.borrow_mut().take();
-        self.show_header(None);
-        self.content.clear();
-        if let Err(error) = self.build_sessions(sessions) {
-            web_sys::console::error_1(&error.to_string().into());
-        }
-    }
-
-    fn build_sessions(self: &Rc<Self>, sessions: Result<Value, String>) -> naui::Result<()> {
-        let ui = &self.ui;
-        let page = ui.stack(Orientation::Vertical)?;
-        page.set_spacing(8.0);
-        page.set_padding(Padding::all(16.0));
-        page.set_align(Align::Fill);
-        page.add_class("sessions");
-        let heading = ui.label("セッション")?;
-        heading.set_style(TextStyle::Heading);
-        page.append(&heading);
-        let new = ui.button("＋ 新しいセッション")?;
-        new.on_click({
-            let app = Rc::clone(self);
-            move || app.show_setup(None)
-        });
-        page.append(&new);
-        match sessions {
-            Ok(Value::Array(sessions)) => {
-                if sessions.is_empty() {
-                    let none = ui.label("まだセッションはありません。")?;
-                    none.set_color(TextColor::Secondary);
-                    page.append(&none);
-                }
-                for session in sessions {
-                    let title = session["title"]
-                        .as_str()
-                        .filter(|title| !title.is_empty())
-                        .unwrap_or("（まだ会話なし）");
-                    let folder = session["workspace"]
-                        .as_str()
-                        .map_or("（作業フォルダなし）", folder_name);
-                    let running = if session["running"].as_bool() == Some(true) {
-                        "  ·  実行中"
-                    } else {
-                        ""
-                    };
-                    let button = ui.button(&format!("{title}　—　{folder}{running}"))?;
-                    button.set_tooltip(session["model"].as_str());
-                    button.add_class("session-item");
-                    button.on_click({
-                        let app = Rc::clone(self);
-                        move || app.open_session(&session)
-                    });
-                    page.append(&button);
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                let label = ui.label(&error)?;
-                label.set_color(TextColor::Danger);
-                label.set_selectable(true);
-                page.append(&label);
-            }
-        }
-        self.content.append(&page);
-        new.request_focus();
-        Ok(())
     }
 
     /// Show the form that starts a session, with `message` above its button.
     pub fn show_setup(self: &Rc<Self>, message: Option<Message>) {
-        self.chat.borrow_mut().take();
+        self.close_chat();
+        self.show(Some(NEW_SESSION.to_string()));
         self.show_header(None);
         self.content.clear();
         let view = self.next_view();
@@ -325,11 +594,11 @@ impl App {
             };
             match setup::build(&app, &options, message) {
                 Ok(form) => {
-                    app.content.append(&form);
+                    app.put_page(&form, PAGE_WIDTH);
                     // The first field: the working folder.
                     form.request_focus();
                 }
-                Err(error) => web_sys::console::error_1(&error.to_string().into()),
+                Err(error) => crate::platform::log_error(&error.to_string()),
             }
         });
     }
@@ -355,49 +624,88 @@ impl App {
         match Chat::open(self, status) {
             Ok(chat) => {
                 self.content.append(chat.view());
-                chat.focus();
+                // On a phone the keyboard would cover half of the conversation
+                // just opened, and shrink it after it was scrolled to the end.
+                if !crate::platform::IOS {
+                    chat.focus();
+                }
                 self.show_header(Some(status));
+                let id = chat.id().to_string();
                 *self.chat.borrow_mut() = Some(chat);
+                self.show(Some(session_key(&id)));
+                // A session just started is not in the sidebar yet.
+                if !self
+                    .sessions
+                    .borrow()
+                    .iter()
+                    .any(|session| session["id"] == id.as_str())
+                {
+                    let app = Rc::clone(self);
+                    self.spawn(async move { app.refresh_sidebar().await });
+                }
             }
             Err(error) => self.show_setup(Some(Message::error(error.to_string()))),
         }
     }
 
     /// The header for session `status`, or for no session.
+    ///
+    /// In the app the folder and model go in the navigation bar, which shows
+    /// the window's title anyway, and the header only shows while a turn
+    /// runs, with its progress and the stop button.
     fn show_header(&self, status: Option<&Value>) {
+        self.header.set_visible(status.is_some());
+        self.header_divider.set_visible(status.is_some());
         match status {
             Some(status) => {
                 let workspace = status["workspace"].as_str();
                 let model = status["model"].as_str().unwrap_or_default();
                 let folder = workspace.map_or("（作業フォルダなし）", folder_name);
-                self.summary.set_text(&format!("{folder}  ·  {model}"));
-                self.summary.set_tooltip(workspace);
-                self.set_running(status["running"].as_bool().unwrap_or(false));
-                self.list.set_visible(true);
-                self.home.set_visible(true);
-                self.settings.set_visible(true);
+                let summary = format!("{folder}  ·  {model}");
+                if crate::platform::IOS {
+                    self.window.set_title(&summary);
+                    self.summary.set_visible(false);
+                } else {
+                    self.summary.set_text(&summary);
+                    self.summary.set_tooltip(workspace);
+                }
+                self.show_running(status["running"].as_bool().unwrap_or(false));
+                // The app deletes from the sidebar's menu, with a long press.
+                self.delete.set_visible(!crate::platform::IOS);
             }
             None => {
+                if crate::platform::IOS {
+                    self.window.set_title("");
+                }
                 self.summary.set_text("");
                 self.summary.set_tooltip(None);
                 self.status.set_text("");
                 self.busy.set_visible(false);
                 self.stop.set_visible(false);
-                self.end.set_visible(false);
-                self.list.set_visible(true);
-                self.home.set_visible(true);
-                self.settings.set_visible(true);
             }
         }
     }
 
-    pub fn set_running(&self, running: bool) {
+    pub fn set_running(self: &Rc<Self>, running: bool) {
+        // A turn just ended may have named the session, or moved it up.
+        if self.running.get() && !running {
+            let app = Rc::clone(self);
+            self.spawn(async move { app.refresh_sidebar().await });
+        }
+        self.show_running(running);
+    }
+
+    /// Show whether the session shown runs a turn.
+    fn show_running(&self, running: bool) {
+        self.running.set(running);
         self.status
             .set_text(if running { "実行中…" } else { "待機中" });
         self.busy.set_visible(running);
         self.stop.set_visible(running);
-        // A phone's header has no room for both; stop the turn first.
-        self.end.set_visible(!running);
+        if crate::platform::IOS {
+            self.header.set_visible(running);
+            self.header_divider.set_visible(running);
+        }
     }
 
     /// Show what the model is doing while a turn runs.
@@ -405,35 +713,38 @@ impl App {
         self.status.set_text(text);
     }
 
-    fn confirm_end(self: &Rc<Self>) {
-        let Some(chat) = self.chat() else { return };
+    /// Ask before deleting session `id`, then list the sessions again, and
+    /// show another when it was the one shown.
+    fn confirm_delete(self: &Rc<Self>, id: &str, running: bool) {
         let Ok(dialog) = self.ui.dialog("このセッションを削除しますか？") else {
             return;
         };
-        dialog.set_message(if chat.is_running() {
+        dialog.set_message(if running {
             "実行中のターンを中断して削除します。保存した会話も消え、元に戻せません。"
         } else {
-            "保存した会話も消え、元に戻せません。ほかのセッションを開くには「セッション一覧」を使います。"
+            "保存した会話も消え、元に戻せません。"
         });
         dialog.set_buttons(DialogButtons::new().primary("削除").cancel("キャンセル"));
         let app = Rc::clone(self);
+        let path = format!("/api/sessions/{id}");
         dialog.on_response(move |response| {
             if response != DialogResponse::Primary {
                 return;
             }
-            let app = Rc::clone(&app);
-            let path = format!("/api/sessions/{}", chat.id());
+            let (app, path) = (Rc::clone(&app), path.clone());
             app.clone().spawn(async move {
-                match api::delete(&path).await {
-                    Ok(_) => app.clone().spawn(async move { app.show_sessions().await }),
-                    Err(error) => {
-                        if let Some(chat) = app.chat() {
-                            chat.notice(
-                                &format!("削除できませんでした: {error}"),
-                                TextColor::Danger,
-                            );
-                        }
+                if let Err(error) = api::delete(&path).await {
+                    if let Ok(dialog) = app.ui.dialog("削除できませんでした") {
+                        dialog.set_message(&error);
+                        dialog.open();
                     }
+                }
+                // The session shown is gone: show the next one, or the form.
+                let shown = app.chat().is_some_and(|chat| path.ends_with(chat.id()));
+                if shown {
+                    app.resume().await;
+                } else {
+                    app.refresh_sidebar().await;
                 }
             });
         });
@@ -454,6 +765,28 @@ impl Message {
             color: TextColor::Danger,
         }
     }
+}
+
+/// A session in the sidebar: its title, on one line so that many fit
+/// (its folder shows above the session once open), that it runs, and
+/// deleting it from the menu.
+fn session_entry(session: &Value) -> Entry {
+    let title = session["title"]
+        .as_str()
+        .filter(|title| !title.is_empty())
+        .unwrap_or("（まだ会話なし）");
+    let running = session["running"] == true;
+    let id = session["id"].as_str().unwrap_or_default().to_string();
+    let opened = session.clone();
+    let entry = Entry::new(session_key(&id), title, move |app| {
+        app.open_session(&opened)
+    });
+    let entry = if running {
+        entry.detail("実行中")
+    } else {
+        entry
+    };
+    entry.action("削除", move |app| app.confirm_delete(&id, running))
 }
 
 /// The last part of `path`, the folder's own name.

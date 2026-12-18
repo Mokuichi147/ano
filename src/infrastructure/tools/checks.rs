@@ -1,4 +1,4 @@
-//! `workspace_check`: run a validation command fixed by the environment.
+//! `workspace_check`: run a validation command fixed by the config file.
 
 use super::process::run_bounded;
 use crate::{
@@ -14,7 +14,7 @@ use tokio::process::Command;
 pub(super) fn register(registry: &ToolRegistry) -> Result<()> {
     registry.register_contextual(ToolDefinition::new(
         WORKSPACE_CHECK_NAME,
-        "Run a configured build, test, or validation check in the workspace. Use name=null to list available checks, then run an exact name. The program and arguments are fixed by the environment. Inspect success, exit_code, stdout and stderr; never claim validation passed when it failed.",
+        "Run a configured build, test, or validation check in the workspace. Use name=null to list available checks, then run an exact name. The program and arguments are fixed by the configuration. Inspect success, exit_code, stdout and stderr; never claim validation passed when it failed.",
         json!({"type":"object","properties":{"name":{"type":["string","null"]}},"required":["name"],"additionalProperties":false}),
     )
     // Without configured checks there is nothing to run, and a model offered
@@ -42,7 +42,11 @@ async fn run_check(arguments: Value, context: &ToolContext) -> Result<Value> {
     let name = name
         .as_str()
         .context("workspace_check.name must be a string or null")?;
-    let check = context.checks.get(name).with_context(|| format!("check '{name}' is not configured for this environment; list available checks with name=null"))?;
+    let check = context.checks.get(name).with_context(|| {
+        format!(
+            "check '{name}' is not configured for this run; list available checks with name=null"
+        )
+    })?;
     check.validate()?;
     let workspace = tokio::fs::canonicalize(
         context
@@ -79,7 +83,7 @@ async fn run_check(arguments: Value, context: &ToolContext) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::environment::CheckConfig;
+    use crate::domain::run::CheckConfig;
 
     #[test]
     fn checks_are_offered_only_when_the_environment_has_some_with_their_deadline() {

@@ -1,5 +1,7 @@
-//! `[webhook]` settings: listener, authentication, and job limits.
+//! `[webhook]` settings: listener, authentication, job limits, and what
+//! signed task requests may do.
 
+use crate::domain::run::RunSettings;
 use anyhow::{bail, Result};
 use serde::Deserialize;
 
@@ -38,6 +40,9 @@ pub struct WebhookSettings {
     pub max_retained_jobs: usize,
     /// Wall-clock limit for a running job, excluding queue time.
     pub job_timeout_secs: u64,
+    /// The workspace, permissions, and model of signed task requests
+    /// (`[webhook.run]`). A request cannot change them.
+    pub run: RunSettings,
 }
 
 impl Default for WebhookSettings {
@@ -53,6 +58,7 @@ impl Default for WebhookSettings {
             max_pending_jobs: 64,
             max_retained_jobs: 1000,
             job_timeout_secs: 1800,
+            run: RunSettings::default(),
         }
     }
 }

@@ -69,7 +69,6 @@ pub struct JobStatus {
     pub id: String,
     pub status: JobState,
     pub user: String,
-    pub environment: String,
     pub created_at_unix: u64,
     pub started_at_unix: Option<u64>,
     pub finished_at_unix: Option<u64>,

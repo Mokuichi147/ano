@@ -1,0 +1,27 @@
+[package]
+name = "ano-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Runs ano inside the apps: the iOS app calls it through a C interface, and the desktop app (apps/desktop) through `app::run`"
+license = "MIT"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ano = { path = "../.." }
+anyhow = "1.0"
+axum = "0.8"
+futures = "0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.0", features = ["full"] }
+toml_edit = "0.22"
+# The app's screens. naui's iOS backend is not on crates.io yet, so it comes
+# from naui's repository at a fixed commit.
+ano-web-ui = { path = "../../web-ui" }
+naui = { git = "https://github.com/Mokuichi147/naui", rev = "c9a3c00ff00379abf422d5dddca3c6cf4c8721b8" }
+
+[dev-dependencies]
+tempfile = "3.13"

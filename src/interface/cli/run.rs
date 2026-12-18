@@ -35,7 +35,7 @@ use std::{
 pub(super) struct PreparedAgent {
     pub(super) agent: Agent,
     pub(super) context: ToolContext,
-    /// Identifies the conversation's user, environment, and endpoint.
+    /// Identifies the conversation's user, where it runs, and its endpoint.
     pub(super) binding: SessionBinding,
     pub(super) session: Option<Session>,
     pub(super) mcp: Arc<dyn McpGateway>,
@@ -43,8 +43,8 @@ pub(super) struct PreparedAgent {
     pub(super) answer: Option<Arc<output::AnswerStream>>,
     /// The provider and model in use, to switch from in `ano chat`.
     pub(super) selection: ModelSelection,
-    /// The choice under the run's own: the environment's. `default` in
-    /// `ano chat` and in roles returns to it.
+    /// The choice under the run's own, which `default` in `ano chat` and in
+    /// roles returns to; none in the CLI, so `[agent]` and its roles.
     pub(super) base: Vec<ModelRequest>,
     /// Clients of the providers in use, shared when the model changes.
     pub(super) connections: Connections,
@@ -56,7 +56,7 @@ pub(super) struct PreparedAgent {
 struct RunContext {
     profile: ExecutionProfile,
     selection: ModelSelection,
-    /// The choice under the run's own (the environment's).
+    /// The choice under the run's own; none in the CLI.
     base: Vec<ModelRequest>,
     /// Whether `--preset`, `--provider`, `--model`, or `--reasoning-effort`
     /// chose the model. Only then is the choice saved to a session, or a
@@ -257,6 +257,7 @@ pub(super) async fn run_agent(
         context,
         goal,
         approval_request: None,
+        instructions: None,
     };
     let result = match &mut session {
         Some(session) => agent.run_in_session(request, session).await,
@@ -280,32 +281,22 @@ fn resolve_run_context(
     args: &AgentOptions,
 ) -> Result<RunContext> {
     let current_dir = || std::env::current_dir().context("failed to determine current directory");
-    let mut profile = match &args.environment {
-        Some(name) => {
-            let mut profile = config.execution_profile(user_id, name, &args.disabled_tools)?;
-            // An environment without a workspace works where the CLI was
-            // started; webhook jobs of that environment have none.
-            if profile.context.workspace.is_none() {
-                profile.context.workspace = Some(current_dir()?);
-            }
-            profile
-        }
-        None => config.ad_hoc_profile(
-            user_id,
-            "cli",
-            &args.disabled_tools,
-            Permissions {
-                workspace: Some(match &args.workspace {
-                    Some(path) => path.clone(),
-                    None => current_dir()?,
-                }),
-                allow_writes: args.allow_writes,
-                allow_exec: args.allow_exec,
-                // Set below, as for an environment.
-                approval_mode: None,
-            },
-        ),
-    };
+    let mut profile = config.ad_hoc_profile(
+        user_id,
+        "cli",
+        &args.disabled_tools,
+        Permissions {
+            workspace: Some(match &args.workspace {
+                Some(path) => path.clone(),
+                None => current_dir()?,
+            }),
+            allow_writes: args.allow_writes,
+            allow_exec: args.allow_exec,
+            // Set below.
+            approval_mode: None,
+        },
+    );
+    profile.context.checks = config.checks.clone();
     if args.non_interactive {
         profile.approval_mode = ApprovalMode::Deny;
     } else if args.auto_approve_mcp {
@@ -329,10 +320,7 @@ fn resolve_run_context(
         model: args.model.clone(),
         reasoning_effort: args.reasoning_effort.clone(),
     };
-    let base = match &args.environment {
-        Some(name) => vec![config.environment_request(name)?],
-        None => Vec::new(),
-    };
+    let base = Vec::new();
     // A resumed session keeps the model it was last switched to, unless the
     // command line chooses another; its effort alone applies over the saved one.
     let saved = match &args.session {
@@ -403,51 +391,27 @@ mod tests {
     }
 
     #[test]
-    fn profile_restrictions_apply_to_cli_runs() {
-        let config = AppConfig::parse("[environments.review]\nmodel = 'profile-model'\ninstructions = 'Review only'\nallowed_tools = ['workspace_*']\ndisabled_tools = ['workspace_write']\n[users.default]\nallowed_tools = ['workspace_read', 'echo']").unwrap();
-        let args = run_args(&[
-            "run",
-            "--environment",
-            "review",
-            "--disable-tool",
-            "echo",
-            "review",
-        ]);
+    fn user_policy_and_disabled_tools_apply_to_cli_runs() {
+        let config =
+            AppConfig::parse("[users.default]\nallowed_tools = ['workspace_read', 'echo']")
+                .unwrap();
+        let args = run_args(&["run", "--disable-tool", "echo", "review"]);
         let ExecutionProfile {
-            settings,
-            policy,
-            context,
-            approval_mode,
-            ..
+            policy, context, ..
         } = resolve_run_context(&config, "default", &args.agent)
             .unwrap()
             .profile;
-        assert_eq!(settings.model, "profile-model");
-        assert_eq!(settings.instructions, "Review only");
         assert!(policy.is_allowed("workspace_read"));
         assert!(!policy.is_allowed("workspace_list"));
-        assert!(!policy.is_allowed("echo"));
-        assert!(policy.is_disabled("workspace_write"));
         assert!(policy.is_disabled("echo"));
-        assert_eq!(context.environment, "review");
+        assert_eq!(context.environment, "cli");
         assert_eq!(context.workspace, Some(std::env::current_dir().unwrap()));
         assert!(!context.allow_writes);
         assert!(!context.allow_exec);
-        assert_eq!(approval_mode, ApprovalMode::Deny);
     }
 
     #[test]
-    fn cli_cannot_override_profile_permissions() {
-        for extra in [
-            vec!["--workspace", "."],
-            vec!["--allow-writes"],
-            vec!["--allow-exec"],
-            vec!["--auto-approve-mcp"],
-        ] {
-            let mut arguments = vec!["ano", "run", "--environment", "review", "review"];
-            arguments.extend(extra);
-            assert!(Cli::try_parse_from(arguments).is_err());
-        }
+    fn conflicting_approval_options_are_refused() {
         assert!(Cli::try_parse_from([
             "ano",
             "run",
@@ -456,13 +420,13 @@ mod tests {
             "--non-interactive"
         ])
         .is_err());
+        // The option was removed with named environments.
+        assert!(Cli::try_parse_from(["ano", "run", "--environment", "dev", "hello"]).is_err());
     }
 
     #[test]
-    fn invalid_environment_and_workspace_fail_before_api_call() {
+    fn invalid_workspace_fails_before_api_call() {
         let config = AppConfig::without_features();
-        let args = run_args(&["run", "--environment", "missing", "hello"]);
-        assert!(resolve_run_context(&config, "default", &args.agent).is_err());
         let directory = tempfile::tempdir().unwrap();
         let missing = directory.path().join("missing");
         let args = run_args(&["run", "--workspace", missing.to_str().unwrap(), "hello"]);
@@ -471,7 +435,7 @@ mod tests {
 
     #[test]
     fn provider_and_model_choices_carry_over_to_resumed_sessions() {
-        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\n[environments.dev]\nprovider = 'local'").unwrap();
+        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'").unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("session.json");
         let session = path.to_str().unwrap();
@@ -522,21 +486,11 @@ mod tests {
         unchosen.selection.api.base_url = "http://elsewhere.invalid/v1".into();
         let error = open(&unchosen).err().unwrap().to_string();
         assert!(error.contains("--provider"), "{error}");
-
-        let environment = resolve_run_context(
-            &config,
-            "default",
-            &run_args(&["run", "--environment", "dev", "hello"]).agent,
-        )
-        .unwrap();
-        assert_eq!(environment.selection.choice.provider, "local");
-        assert_eq!(environment.profile.settings.model, "qwen");
-        assert!(!environment.explicit);
     }
 
     #[test]
     fn presets_and_efforts_carry_over_to_resumed_sessions() {
-        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'\nreasoning_effort = 'low'\n[environments.dev]\npreset = 'quick'\nreasoning_effort = 'medium'").unwrap();
+        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'\nreasoning_effort = 'low'").unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("session.json");
         let session = path.to_str().unwrap();
@@ -591,22 +545,6 @@ mod tests {
         let default = context(&["--preset", "default"]);
         assert_eq!(default.selection.choice.provider, "api");
         assert_eq!(default.profile.settings.reasoning_effort, None);
-
-        let environment = resolve_run_context(
-            &config,
-            "default",
-            &run_args(&["run", "--environment", "dev", "hello"]).agent,
-        )
-        .unwrap();
-        assert_eq!(environment.selection.choice.model, "qwen");
-        assert_eq!(
-            environment.profile.settings.reasoning_effort.as_deref(),
-            Some("medium")
-        );
-        assert_eq!(
-            environment.base,
-            [config.environment_request("dev").unwrap()]
-        );
 
         let invalid = run_args(&["run", "--preset", "missing", "hello"]);
         assert!(resolve_run_context(&config, "default", &invalid.agent).is_err());

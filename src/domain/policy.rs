@@ -17,7 +17,7 @@ pub struct UserPolicy {
     /// Optional allowlist. When present, only matching local or MCP tool names
     /// are exposed to the model and accepted at execution time.
     pub allowed_tools: Option<Vec<String>>,
-    /// Additional allowlists layered on by an execution environment. A tool
+    /// Additional allowlists layered on by the `run` of an unattended run. A tool
     /// must be allowed by every layer.
     #[serde(skip)]
     extra_allowlists: Vec<Vec<String>>,
@@ -44,9 +44,8 @@ impl UserPolicy {
         policy
     }
 
-    /// Narrow this policy with an environment's allowlist and denylist. The
-    /// result never allows anything that either the user or the environment
-    /// forbids.
+    /// Narrow this policy with a run's allowlist and denylist. The result
+    /// never allows anything that either the user or the run forbids.
     pub fn with_restrictions(
         &self,
         allowed_tools: Option<&[String]>,

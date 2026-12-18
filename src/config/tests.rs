@@ -60,7 +60,7 @@ fn a_provider_brings_its_model_and_later_layers_override_it() {
     assert!(config.select_model(&[request(None, Some(" "))]).is_err());
 }
 
-const PRESETS: &str = "[agent]\nmodel = 'gpt-main'\nreasoning_effort = 'medium'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'lan'\nreasoning_effort = 'low'\n[presets.deep]\nmodel = 'gpt-big'\nreasoning_effort = 'high'\ndescription = 'Hard problems'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[environments.dev]\npreset = 'quick'\nmodel = 'qwen-small'\n";
+const PRESETS: &str = "[agent]\nmodel = 'gpt-main'\nreasoning_effort = 'medium'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'lan'\nreasoning_effort = 'low'\n[presets.deep]\nmodel = 'gpt-big'\nreasoning_effort = 'high'\ndescription = 'Hard problems'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[webhook.run]\npreset = 'quick'\nmodel = 'qwen-small'\n";
 
 fn choice(selection: super::ModelSelection) -> (String, String, Option<String>) {
     let choice = selection.choice;
@@ -96,7 +96,7 @@ fn presets_apply_their_provider_model_and_effort_over_lower_layers() {
     };
     assert_eq!(chosen(&[with_effort]), owned("lan", "qwen", "high"));
     assert_eq!(
-        chosen(&[config.environment_request("dev").unwrap()]),
+        chosen(&[ModelRequest::from(&config.webhook.run)]),
         owned("lan", "qwen-small", "low")
     );
     // `default` adds nothing to the layers under it.
@@ -134,7 +134,7 @@ fn the_default_preset_and_the_presets_of_roles() {
     assert_eq!(role("lighter"), owned("lan", "gpt-big", "minimal"));
     // ...and `default` returns to the configured choice.
     assert_eq!(role("default"), owned("lan", "qwen", "low"));
-    let base = [config.environment_request("dev").unwrap()];
+    let base = [ModelRequest::from(&config.webhook.run)];
     assert_eq!(
         choice(config.select_role(&base, &current, "default").unwrap()),
         owned("lan", "qwen-small", "low")
@@ -155,8 +155,8 @@ fn presets_and_their_references_are_validated() {
         "[agent.roles]\ndefault = 'missing'",
         "[agent.roles]\nreview = 'missing'",
         "[agent.roles]\nplanner = 'default'",
-        "[environments.dev]\npreset = 'missing'",
-        "[environments.dev]\nreasoning_effort = 'hight'",
+        "[webhook.run]\npreset = 'missing'",
+        "[webhook.run]\nreasoning_effort = 'hight'",
     ] {
         assert!(AppConfig::parse(text).is_err(), "{text}");
     }
@@ -215,13 +215,13 @@ fn provider_names_and_references_are_validated() {
         "[providers.local]\nmodel = ''",
         "[providers.local]\ntimeout_secs = 0",
         "[providers.local]\nunknown = 1",
-        "[environments.dev]\nprovider = 'missing'",
-        "[environments.dev]\nprovider = ''",
+        "[webhook.run]\nprovider = 'missing'",
+        "[webhook.run]\nprovider = ''",
     ] {
         assert!(AppConfig::parse(text).is_err(), "{text}");
     }
-    assert!(AppConfig::parse("[providers.local]\n[environments.dev]\nprovider = 'local'").is_ok());
-    assert!(AppConfig::parse("[environments.dev]\nprovider = 'api'").is_ok());
+    assert!(AppConfig::parse("[providers.local]\n[webhook.run]\nprovider = 'local'").is_ok());
+    assert!(AppConfig::parse("[webhook.run]\nprovider = 'api'").is_ok());
 }
 
 #[test]
@@ -282,8 +282,7 @@ fn default_config_is_valid() {
 
 #[test]
 fn example_config_parses_and_validates() {
-    let config = AppConfig::parse(include_str!("../../config.example.toml")).unwrap();
-    assert!(config.environments.contains_key("default"));
+    AppConfig::parse(include_str!("../../config.example.toml")).unwrap();
 }
 
 #[test]
@@ -680,16 +679,13 @@ fn moving_config_into_a_symlinked_ano_keeps_the_legacy_history_queue() {
 }
 
 #[test]
-fn resolves_environment_paths_relative_to_config_file() {
+fn resolves_run_workspaces_relative_to_config_file() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("config.toml");
-    std::fs::write(&path, "[environments.project]\nworkspace = 'repo'\n[[mcp_servers]]\nlabel = 'local'\ntransport = 'stdio'\ncommand = 'node'\ncwd = 'servers'\n").unwrap();
+    std::fs::write(&path, "[webhook.run]\nworkspace = 'repo'\n[[mcp_servers]]\nlabel = 'local'\ntransport = 'stdio'\ncommand = 'node'\ncwd = 'servers'\n").unwrap();
     let config = AppConfig::load(&path).unwrap();
     let root = std::fs::canonicalize(directory.path()).unwrap();
-    assert_eq!(
-        config.environments["project"].workspace,
-        Some(root.join("repo"))
-    );
+    assert_eq!(config.webhook.run.workspace, Some(root.join("repo")));
     assert_eq!(config.mcp_servers[0].cwd, Some(root.join("servers")));
 }
 
@@ -713,13 +709,19 @@ fn server_urls_must_be_absolute_http_urls() {
 #[test]
 fn expands_home_in_workspace_cwd_and_command() {
     let directory = tempfile::tempdir().unwrap();
-    let mut config = AppConfig::parse("[environments.home]\nworkspace = '~'\n[environments.project]\nworkspace = '~/repo'\n[environments.literal]\nworkspace = '~user/repo'\n[[mcp_servers]]\nlabel = 'local'\ntransport = 'stdio'\ncommand = '~/bin/server'\ncwd = '~/servers'\n[[mcp_servers]]\nlabel = 'path'\ntransport = 'stdio'\ncommand = 'node'\n").unwrap();
+    let mut config = AppConfig::parse("[webhook.run]\nworkspace = '~'\n[automation.sources.s]\nkind = 'webhook'\n[[automation.rules]]\nname = 'project'\nrun = { workspace = '~/repo' }\n[[automation.rules]]\nname = 'literal'\nrun = { workspace = '~user/repo' }\n[[mcp_servers]]\nlabel = 'local'\ntransport = 'stdio'\ncommand = '~/bin/server'\ncwd = '~/servers'\n[[mcp_servers]]\nlabel = 'path'\ntransport = 'stdio'\ncommand = 'node'\n").unwrap();
     let home = Path::new("/home/alice");
     config.resolve_paths(directory.path(), Some(home)).unwrap();
-    let workspace = |name: &str| config.environments[name].workspace.clone().unwrap();
-    assert_eq!(workspace("home"), home);
-    assert_eq!(workspace("project"), home.join("repo"));
-    assert_eq!(workspace("literal"), directory.path().join("~user/repo"));
+    let rule = |index: usize| {
+        config.automation.rules[index]
+            .run
+            .workspace
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(config.webhook.run.workspace.as_deref(), Some(home));
+    assert_eq!(rule(0), home.join("repo"));
+    assert_eq!(rule(1), directory.path().join("~user/repo"));
     assert_eq!(config.mcp_servers[0].cwd, Some(home.join("servers")));
     assert_eq!(
         config.mcp_servers[0].command.as_deref().map(Path::new),
@@ -744,7 +746,7 @@ fn rejects_empty_models_and_zero_budgets() {
         "[agent]\ncompact_threshold_bytes = 16777217",
         "[api]\ntimeout_secs = 0",
         "[webhook]\njob_timeout_secs = 0",
-        "[environments.project]\nmodel = ''",
+        "[webhook.run]\nmodel = ''",
     ] {
         assert!(AppConfig::parse(text).is_err(), "accepted {text}");
     }
@@ -962,7 +964,7 @@ fn the_default_provider_brings_its_model_and_hides_an_unused_api() {
 
 #[test]
 fn renaming_api_moves_its_connection_to_a_named_provider() {
-    let text = "[api]\n# the subscription\nauth = 'chatgpt' # subscription\nmodels = ['gpt-5.6-luna']\ntimeout_secs = 30\n\n[agent]\nmodel = 'gpt-5.6-luna'\napproval_model = 'gpt-5.6-mini'\n\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\nfallback = ['api']\n\n[environments.review]\nprovider = 'api'\n";
+    let text = "[api]\n# the subscription\nauth = 'chatgpt' # subscription\nmodels = ['gpt-5.6-luna']\ntimeout_secs = 30\n\n[agent]\nmodel = 'gpt-5.6-luna'\napproval_model = 'gpt-5.6-mini'\n\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\nfallback = ['api']\n\n[webhook.run]\nprovider = 'api'\n\n[automation.sources.s]\nkind = 'webhook'\n\n[[automation.rules]]\nname = 'review'\nrun = { provider = 'api' }\n";
     let renamed = with_provider_renamed(text, "api", "chatgpt").unwrap();
     let config = AppConfig::parse(&renamed).unwrap();
     assert!(
@@ -985,8 +987,9 @@ fn renaming_api_moves_its_connection_to_a_named_provider() {
     );
     assert_eq!(config.default_provider(), "chatgpt");
     assert_eq!(config.providers["lan"].fallback, ["chatgpt"]);
+    assert_eq!(config.webhook.run.provider.as_deref(), Some("chatgpt"));
     assert_eq!(
-        config.environments["review"].provider.as_deref(),
+        config.automation.rules[0].run.provider.as_deref(),
         Some("chatgpt")
     );
     assert!(!config.listed_provider_names().any(|name| name == "api"));
@@ -1115,7 +1118,7 @@ fn the_settings_schema_names_every_key() {
         "providers.entry",
         "mcp_servers",
         "mcp_servers.tool_catalog",
-        "environments.entry.checks.entry",
+        "webhook.run.checks.entry",
         "automation.rules",
         "agenda",
     ] {
@@ -1228,4 +1231,71 @@ fn every_setting_with_a_default_is_in_the_schema() {
         }
     }
     check(&defaults(), SCHEMA, "");
+}
+
+#[test]
+fn configs_with_named_environments_say_how_to_move_them() {
+    let error = format!(
+        "{:#}",
+        AppConfig::parse("[environments.coding]\nallow_writes = true").unwrap_err()
+    );
+    assert!(error.contains("[environments] was removed"), "{error}");
+    assert!(error.contains("[webhook.run]"), "{error}");
+    let error = format!(
+        "{:#}",
+        AppConfig::parse("[automation.sources.s]\nkind = 'webhook'\n[[automation.rules]]\nname = 'a'\ntask = 'x'\nenvironment = 'coding'")
+            .unwrap_err()
+    );
+    assert!(
+        error.contains("automation.rules[0].environment was removed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_run_with_nothing_written_may_do_nothing_without_approval() {
+    let config = AppConfig::without_features();
+    let profile = config.execution_profile("default", "webhook", &config.webhook.run, &[]);
+    assert_eq!(profile.context.environment, "webhook");
+    assert_eq!(profile.context.workspace, None);
+    assert!(!profile.context.allow_writes);
+    assert!(!profile.context.allow_exec);
+    assert!(profile.context.checks.is_empty());
+    assert_eq!(
+        profile.approval_mode,
+        crate::domain::approval::ApprovalMode::Deny
+    );
+
+    let config = AppConfig::parse(
+        "[webhook.run]\nworkspace = '/'\nallow_writes = true\napproval_mode = 'auto'\nallowed_tools = ['workspace_*']\n[webhook.run.checks.test]\nprogram = 'cargo'\nargs = ['test']",
+    )
+    .unwrap();
+    let profile = config.execution_profile("default", "webhook", &config.webhook.run, &[]);
+    assert!(profile.context.allow_writes && !profile.context.allow_exec);
+    assert_eq!(
+        profile.approval_mode,
+        crate::domain::approval::ApprovalMode::Auto
+    );
+    assert!(profile.context.checks.contains_key("test"));
+    assert!(!profile.policy.is_allowed("echo"));
+}
+
+#[test]
+fn the_embedded_history_store_resolves_like_the_other_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::parse("[history]\nmode = 'embedded'\nstore_dir = 'store'").unwrap();
+    config
+        .resolve_paths(directory.path(), Some(home.path()))
+        .unwrap();
+    assert_eq!(
+        config.history.store_dir,
+        Some(directory.path().join("store"))
+    );
+    let mut config =
+        AppConfig::parse("[history]\nmode = 'embedded'\nstore_dir = '~/store'").unwrap();
+    config
+        .resolve_paths(directory.path(), Some(home.path()))
+        .unwrap();
+    assert_eq!(config.history.store_dir, Some(home.path().join("store")));
 }

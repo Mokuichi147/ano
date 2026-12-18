@@ -69,7 +69,7 @@ pub(super) async fn workspace_root(context: &ToolContext) -> Result<PathBuf> {
     let root = context
         .workspace
         .as_ref()
-        .context("no workspace is configured for this environment")?;
+        .context("no workspace is configured for this run")?;
     tokio::fs::canonicalize(root)
         .await
         .with_context(|| format!("workspace does not exist: {}", root.display()))

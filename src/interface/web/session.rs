@@ -21,7 +21,9 @@ use crate::{
         profile::{ExecutionProfile, Permissions},
         Harness,
     },
-    infrastructure::{memory_store::MemoryConversation, session_store::Session},
+    infrastructure::{
+        memory_store::MemoryConversation, session_store::Session, tools::CAN_START_PROCESSES,
+    },
 };
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -32,8 +34,7 @@ use std::{
 };
 use uuid::Uuid;
 
-/// The environment name of sessions that choose their workspace and
-/// permissions in the page instead of a configured environment.
+/// The label of web sessions in their records.
 pub(super) const WEB_ENVIRONMENT: &str = "web";
 
 /// How the page asks for a new session.
@@ -42,13 +43,14 @@ pub(super) const WEB_ENVIRONMENT: &str = "web";
 pub(super) struct NewSession {
     /// The working directory. `~` stands for the home directory, and a
     /// relative path starts at the server's workspace. Defaults to the
-    /// server's workspace; an environment with a workspace uses its own.
+    /// server's workspace.
     pub(super) workspace: Option<String>,
-    /// A configured environment, whose permissions and approval mode the
-    /// session takes.
+    /// A named environment, which ano no longer has. Read only so that a
+    /// session saved with one is refused instead of opening with other
+    /// permissions; one saved without it opens as before.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) environment: Option<String>,
-    /// A preset from `[presets]`; `default` is the environment's or
-    /// `[agent]`'s choice.
+    /// A preset from `[presets]`; `default` is `[agent]`'s choice.
     pub(super) preset: Option<String>,
     pub(super) allow_writes: bool,
     pub(super) allow_exec: bool,
@@ -125,8 +127,7 @@ pub(super) struct Workbench<'a> {
     /// The workspace of sessions that name none.
     pub(super) default_workspace: &'a Path,
     /// The folder, canonical, whose subfolders the page may choose as
-    /// workspaces; `None` allows any. Environments' own workspaces come from
-    /// the config and are not limited.
+    /// workspaces; `None` allows any.
     pub(super) workspace_root: Option<&'a Path>,
 }
 
@@ -141,19 +142,17 @@ impl WebSession {
         saved: Option<Arc<SavedSessions>>,
         existing: Option<SavedMeta>,
     ) -> Result<Arc<Self>> {
-        let (profile, selection, base) = resolve_profile(&bench, &request)?;
+        let (profile, selection) = resolve_profile(&bench, &request)?;
         // Kept as resolved, so a server started elsewhere opens the same
         // folder, and a missing folder is not created again.
-        if request.environment.is_none() {
-            request.workspace = profile
-                .context
-                .workspace
-                .as_ref()
-                .map(|workspace| workspace.display().to_string());
-        }
+        request.workspace = profile
+            .context
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.display().to_string());
         request.create_workspace = false;
         let opening =
-            Opening::prepare(bench.harness, bench.config, profile, selection, &base).await?;
+            Opening::prepare(bench.harness, bench.config, profile, selection, &[]).await?;
         let approval_mode = opening.profile.approval_mode;
         let endpoint = opening.endpoint.clone();
 
@@ -285,9 +284,11 @@ impl WebSession {
 
     /// Start a turn with the user's `text`. The returned future runs it to
     /// the end; the caller spawns it.
+    /// `instructions` are added to the agent's for this turn only.
     pub(super) fn start_turn(
         &self,
         text: String,
+        instructions: Option<String>,
     ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
         let turn = self.turns.start()?;
         self.log.start_turn(text.clone());
@@ -297,7 +298,9 @@ impl WebSession {
         let (saved, meta) = (self.saved.clone(), Arc::clone(&self.meta));
         let id = self.id().to_string();
         Ok(async move {
-            let (conversation, outcome) = turn.run(vec![InputPart::Text(text)], None).await;
+            let (conversation, outcome) = turn
+                .run(vec![InputPart::Text(text)], None, instructions)
+                .await;
             let store = conversation.store.as_ref();
             let finished = match outcome {
                 TurnOutcome::Completed(result) => {
@@ -361,13 +364,21 @@ fn turn_finished(
     }
 }
 
-/// The settings of a session's runs, its model, and the choice under it
-/// (the environment's), as `ano chat` resolves them from its options.
+/// The settings of a session's runs and its model, as `ano chat` resolves
+/// them from its options.
 fn resolve_profile(
     bench: &Workbench<'_>,
     request: &NewSession,
-) -> Result<(ExecutionProfile, ModelSelection, Vec<ModelRequest>)> {
+) -> Result<(ExecutionProfile, ModelSelection)> {
     let config = bench.config;
+    if let Some(name) = &request.environment {
+        bail!(
+            "named environments were removed; the session's environment '{name}' cannot be opened"
+        );
+    }
+    if request.allow_exec && !CAN_START_PROCESSES {
+        bail!("commands cannot be run on this device");
+    }
     let workspace = request
         .workspace
         .as_deref()
@@ -376,48 +387,27 @@ fn resolve_profile(
         .map(expand_home)
         .transpose()?
         .map(|path| bench.default_workspace.join(path));
-    // The config chose the workspace, not the page.
-    let mut configured = false;
-    let (mut profile, base) = match &request.environment {
-        Some(name) => {
-            if request.allow_writes || request.allow_exec || request.approval_mode.is_some() {
-                bail!("environment '{name}' sets the permissions and the approval mode");
-            }
-            let mut profile = config.execution_profile(bench.user, name, &[])?;
-            match (&profile.context.workspace, workspace) {
-                (Some(_), Some(_)) => bail!("environment '{name}' has its own workspace"),
-                (Some(_), None) => configured = true,
-                (None, workspace) => {
-                    profile.context.workspace =
-                        Some(workspace.unwrap_or_else(|| bench.default_workspace.to_path_buf()))
-                }
-            }
-            (profile, vec![config.environment_request(name)?])
-        }
-        None => (
-            config.ad_hoc_profile(
-                bench.user,
-                WEB_ENVIRONMENT,
-                &[],
-                Permissions {
-                    workspace: Some(
-                        workspace.unwrap_or_else(|| bench.default_workspace.to_path_buf()),
-                    ),
-                    allow_writes: request.allow_writes,
-                    allow_exec: request.allow_exec,
-                    approval_mode: request.approval_mode,
-                },
-            ),
-            Vec::new(),
-        ),
-    };
-    let mut layers = base.clone();
-    layers.extend(request.preset.as_deref().map(ModelRequest::preset));
+    let mut profile = config.ad_hoc_profile(
+        bench.user,
+        WEB_ENVIRONMENT,
+        &[],
+        Permissions {
+            workspace: Some(workspace.unwrap_or_else(|| bench.default_workspace.to_path_buf())),
+            allow_writes: request.allow_writes,
+            allow_exec: request.allow_exec,
+            approval_mode: request.approval_mode,
+        },
+    );
+    let layers: Vec<_> = request
+        .preset
+        .as_deref()
+        .map(ModelRequest::preset)
+        .into_iter()
+        .collect();
     let selection = profile.choose_model(config, &layers)?;
     if let Some(path) = profile.context.workspace.take() {
-        let root = bench.workspace_root.filter(|_| !configured);
         let inside_root = |canonical: &Path| {
-            match root {
+            match bench.workspace_root {
             Some(root) if !canonical.starts_with(root) => bail!(
                 "the workspace must be inside {} (start ano web with --allow-any-workspace to choose any folder): {}",
                 root.display(),
@@ -429,7 +419,7 @@ fn resolve_profile(
         let canonical = match std::fs::canonicalize(&path) {
             Ok(canonical) => canonical,
             // A folder the page chose may be created, where it may work.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !configured => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let target = new_folder(&path)?;
                 inside_root(&target)?;
                 if !request.create_workspace {
@@ -454,7 +444,7 @@ fn resolve_profile(
         inside_root(&canonical)?;
         profile.context.workspace = Some(canonical);
     }
-    Ok((profile, selection, base))
+    Ok((profile, selection))
 }
 
 /// Where the folder `path` would be created: its nearest existing ancestor,
@@ -501,7 +491,7 @@ mod tests {
         config: &AppConfig,
         default_workspace: &Path,
         request: NewSession,
-    ) -> Result<(ExecutionProfile, ModelSelection, Vec<ModelRequest>)> {
+    ) -> Result<(ExecutionProfile, ModelSelection)> {
         let harness = Harness::bare(ToolRegistry::new());
         let mcp: Arc<dyn McpGateway> = Arc::new(McpPool::new(Vec::new()));
         let bench = Workbench {
@@ -517,8 +507,7 @@ mod tests {
 
     #[test]
     fn missing_folders_are_created_only_when_asked_and_only_inside_the_root() {
-        let config =
-            AppConfig::parse("[environments.gone]\nworkspace = '/nonexistent-ano-test'").unwrap();
+        let config = AppConfig::without_features();
         let root = tempfile::tempdir().unwrap();
         let canonical_root = std::fs::canonicalize(root.path()).unwrap();
         let harness = Harness::bare(ToolRegistry::new());
@@ -561,20 +550,11 @@ mod tests {
             .unwrap()
             .join("ano-outside-test")
             .exists());
-
-        // The config's workspaces are not created.
-        let configured = NewSession {
-            environment: Some("gone".into()),
-            create_workspace: true,
-            ..NewSession::default()
-        };
-        assert!(resolve(configured).is_err());
-        assert!(!Path::new("/nonexistent-ano-test").exists());
     }
 
     #[test]
     fn the_page_chooses_workspaces_only_inside_the_root_unless_any_is_allowed() {
-        let config = AppConfig::parse("[environments.fixed]\nworkspace = '/'").unwrap();
+        let config = AppConfig::without_features();
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("project")).unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -616,23 +596,17 @@ mod tests {
             let error = resolve(limited, at(&escape)).unwrap_err().to_string();
             assert!(error.contains("--allow-any-workspace"), "{error}");
         }
-        // The config's environment may work anywhere.
-        let fixed = NewSession {
-            environment: Some("fixed".into()),
-            ..NewSession::default()
-        };
-        assert!(resolve(limited, fixed).is_ok());
         // Without a root, any folder.
         assert!(resolve(None, at(outside.path())).is_ok());
     }
 
     #[test]
     fn sessions_work_in_their_own_folder_with_the_permissions_chosen_for_them() {
-        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'\n[environments.review]\nallowed_tools = ['workspace_*']\n[environments.fixed]\nworkspace = '/'").unwrap();
+        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'").unwrap();
         let server = tempfile::tempdir().unwrap();
         let chosen = tempfile::tempdir().unwrap();
 
-        let (profile, selection, base) = resolve(
+        let (profile, selection) = resolve(
             &config,
             server.path(),
             NewSession {
@@ -654,7 +628,6 @@ mod tests {
         assert_eq!(profile.approval_mode, ApprovalMode::Auto);
         assert_eq!(selection.choice.provider, "local");
         assert_eq!(profile.settings.model, "qwen");
-        assert!(base.is_empty());
 
         let (profile, ..) = resolve(&config, server.path(), NewSession::default()).unwrap();
         assert_eq!(
@@ -664,33 +637,11 @@ mod tests {
         assert!(!profile.context.allow_writes);
         assert_eq!(profile.approval_mode, ApprovalMode::Auto);
 
-        let (profile, ..) = resolve(
-            &config,
-            server.path(),
-            NewSession {
-                environment: Some("review".into()),
-                workspace: Some(chosen.path().display().to_string()),
-                ..NewSession::default()
-            },
-        )
-        .unwrap();
-        assert_eq!(profile.context.environment, "review");
-        assert!(!profile.policy.is_allowed("echo"));
-        assert_eq!(profile.approval_mode, ApprovalMode::Deny);
-
         for invalid in [
+            // Saved before environments were removed: never opened with
+            // other permissions.
             NewSession {
                 environment: Some("review".into()),
-                allow_exec: true,
-                ..NewSession::default()
-            },
-            NewSession {
-                environment: Some("fixed".into()),
-                workspace: Some(chosen.path().display().to_string()),
-                ..NewSession::default()
-            },
-            NewSession {
-                environment: Some("missing".into()),
                 ..NewSession::default()
             },
             NewSession {

@@ -80,10 +80,12 @@ pub(super) async fn run(
                     list(&rule.sources),
                     list(&rule.kinds),
                     serde_json::to_value(rule.action)?.as_str().unwrap_or("?"),
-                    rule.environment
-                        .as_deref()
-                        .map(|environment| format!(", runs in {environment}"))
-                        .unwrap_or_default(),
+                    match (&rule.task, &rule.run.workspace) {
+                        (None, _) => String::new(),
+                        (Some(_), Some(workspace)) =>
+                            format!(", runs a task in {}", workspace.display()),
+                        (Some(_), None) => ", runs a task without a workspace".to_string(),
+                    },
                     if rule.notify.is_empty() {
                         String::new()
                     } else {
@@ -105,7 +107,7 @@ pub(super) async fn run(
             }
             if problems == 0 && automation.is_enabled() {
                 // The rules are checked against what the sources are.
-                if let Err(error) = automation.build(registry, &config.environments) {
+                if let Err(error) = automation.build(registry) {
                     problems += 1;
                     println!("error: {error:#}");
                 }

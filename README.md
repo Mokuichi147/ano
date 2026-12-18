@@ -24,12 +24,12 @@ mkdir -p ~/Library/Application\ Support/ano && cp config.example.toml ~/Library/
 # Linux
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/ano" && cp config.example.toml "${XDG_CONFIG_HOME:-$HOME/.config}/ano/config.toml"
 export OPENAI_API_KEY="sk-..."
-ano run --environment default "README とソースを読み、実装の概要を説明して"
+ano run "README とソースを読み、実装の概要を説明して"
 ```
 
 - Windows（PowerShell）では `New-Item -ItemType Directory -Force $env:APPDATA\ano\config; Copy-Item config.example.toml $env:APPDATA\ano\config\config.toml`、`$env:OPENAI_API_KEY = "sk-..."` のように読み替えてください。インストールせずに `cargo run -- run ...` でも実行できます。
 - ChatGPT の利用枠を使う場合は `ano auth login` でログインし、`[api]` に `auth = "chatgpt"` を追加します（[ChatGPT サブスクリプション](docs/chatgpt-subscription.md)）。
-- `config.example.toml` の `default` 環境は、カレントディレクトリを読み取り専用で調べる設定です。ファイルを編集させる場合は `allow_writes = true` の[実行環境](docs/cli.md#実行環境)を用意します。
+- 何も指定しない `ano run` は、カレントディレクトリを読み取り専用で調べます。ファイルを編集させる場合は `--allow-writes` を付けます（[権限と検証コマンド](docs/cli.md#権限と検証コマンド)）。
 
 ## 主なコマンド
 
@@ -46,7 +46,7 @@ ano run --environment default "README とソースを読み、実装の概要を
 | `ano auth` / `ano session` / `ano history` / `ano skills` / `ano character` / `ano memory` / `ano objectives` / `ano routines` / `ano feed` / `ano spaces` | ChatGPT へのログイン、保存した会話・履歴・スキル・キャラクター・記憶・目標・ルーティン・フィード・スペースの確認 |
 
 ```sh
-ano chat --environment coding --session .ano/review.json   # 会話を保存し、あとで再開
+ano chat --allow-writes --session .ano/review.json   # 会話を保存し、あとで再開
 ano run --allow-writes --allow-exec --goal "cargo test がすべて通る" "失敗しているテストを直して"
 ano run --json --quiet "実装の概要を説明して" | jq .outcome
 ```
@@ -71,7 +71,7 @@ model = "ロードしたモデル名"
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [docs/cli.md](docs/cli.md) | コマンドとオプション、対話モード、実行環境、出力とログ |
+| [docs/cli.md](docs/cli.md) | コマンドとオプション、対話モード、権限と検証コマンド、出力とログ |
 | [docs/configuration.md](docs/configuration.md) | 設定ファイルの場所とセクション、AGENTS.md、パスと API キー、ローカル AI |
 | [docs/providers.md](docs/providers.md) | 複数の接続先、接続先とモデルの管理、フォールバック、プリセットとロール |
 | [docs/tools.md](docs/tools.md) | 組み込み tool、コマンド実行、Web ページの取得、GitHub の Issue と Pull Request |
@@ -80,6 +80,8 @@ model = "ロードしたモデル名"
 | [docs/chatgpt-subscription.md](docs/chatgpt-subscription.md) | ChatGPT ログイン、利用枠による接続、認証情報の保存、対応範囲 |
 | [docs/chronotope-history.md](docs/chronotope-history.md) | 原文会話・ツール履歴の保存と再送、ローカル未送信キュー、`history_*` tool と `ano history` |
 | [docs/web.md](docs/web.md) | Web UI の起動とトークン、セッション、API、naui による画面のビルド |
+| [apps/ios/README.md](apps/ios/README.md) | iPhone / iPad アプリ（端末の中で動く ano、読み上げ、音声入力）のビルドと使い方、Mac との違い |
+| [apps/desktop/README.md](apps/desktop/README.md) | macOS・Windows・Linux のデスクトップアプリ（`ano web` の画面を各 OS の部品で動かす）の起動と使い方 |
 | [docs/acp.md](docs/acp.md) | エディタとの連携（Agent Client Protocol）の設定、セッション、承認、表示、エディタから渡される MCP server |
 | [docs/webhook.md](docs/webhook.md) | Webhook の API、署名方法（curl / PowerShell）、ジョブの状態と中止 |
 | [docs/automation.md](docs/automation.md) | 定期実行・GitHub・レポートへの反応、ルールとトリアージ、`notify_user` と通知先、状態の保存 |
@@ -100,8 +102,8 @@ cargo test
 
 - ano は起動したユーザーの OS 権限で動きます。`allow_writes`・`allow_exec`・検証コマンド・stdio MCP server は、信頼する workspace とコマンドにだけ設定してください。`workspace_exec` はサンドボックスではありません。
 - `approval_mode = "allow"` は確認なしにすべてを許可します。`allow_exec` との併用は、使い捨てのコンテナなど壊れても復元できる環境に限ってください。`auto` モードの判定は補助的な安全策で、完全ではありません。
-- 自動化（`[automation]`）で第三者の Issue やコメントに反応させる場合、作業の環境は `approval_mode = "auto"` か `deny` にし、書き込みとコマンド実行を必要な範囲に絞ってください（[docs/automation.md](docs/automation.md#セキュリティ)）。
+- 自動化（`[automation]`）で第三者の Issue やコメントに反応させる場合、ルールの `run` は `approval_mode = "auto"` か `deny` にし、書き込みとコマンド実行を必要な範囲に絞ってください（[docs/automation.md](docs/automation.md#セキュリティ)）。
 - リモート MCP server と `web_fetch` は外部へデータを送信できます。Web ページ・Issue・PR・コメントなど第三者が書いた文面に埋め込まれた指示でモデルが動く可能性があるため、公開リポジトリや信頼できない入力を扱う場合は `allow` を避け、tool を必要なものに絞ってください。
 - `AGENTS.md` とスキルはモデルへの指示として使われます。信頼できないリポジトリでは `project_instructions = []` にし、保存された `SKILL.md` は `ano skills` で確認してください。
 - `ano web` をループバック以外で待ち受けると、トークンと会話は暗号化されない HTTP で流れます（[docs/web.md](docs/web.md#セキュリティ)）。Webhook は必ず secret を設定して公開します（[docs/webhook.md](docs/webhook.md#セキュリティ)）。
-- 削除や中止は取り消せず、中止・タイムアウト・トークン上限による停止は完了済みの操作を巻き戻しません。書き込みを許可する環境は、Git などで復元できる workspace にしてください。
+- 削除や中止は取り消せず、中止・タイムアウト・トークン上限による停止は完了済みの操作を巻き戻しません。書き込みを許可する workspace は、Git などで復元できるものにしてください。

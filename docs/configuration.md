@@ -17,7 +17,7 @@
 
 すべての項目は `ano web` の「設定」画面からも変更できます（[docs/web.md](web.md#画面)）。変わった項目だけを書き換え、コメントはそのまま残します。
 
-スキル・キャラクター・記憶・目標・ルーティン・フィード・スペース・記事の出来事・予定の候補は、既定で有効です（`enabled = false` で無効にできます）。chronotope のサーバーが要る会話の履歴（`[history]`）だけは既定で無効で、記事の出来事はそれを有効にしたときに動きます。予定の候補はフィードかルーティンを無効にすると一緒に無効になります。
+スキル・キャラクター・記憶・目標・ルーティン・フィード・スペース・記事の出来事・予定の候補は、既定で有効です（`enabled = false` で無効にできます）。履歴が保存先に溜まり続ける会話の履歴（`[history]`）だけは既定で無効で、記事の出来事はそれを有効にしたときに動きます。予定の候補はフィードかルーティンを無効にすると一緒に無効になります。
 
 | セクション | 内容 | 詳細 |
 | --- | --- | --- |
@@ -25,12 +25,12 @@
 | `[providers.<name>]` | `[api]` とは別の名前付き接続先と、その既定モデル・使えるモデル・フォールバック先 | [接続先の切り替え](providers.md#複数の接続先を切り替える) |
 | `[presets.<name>]` / `[agent.roles]` | 接続先・モデル・推論の強さの組と、メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うプリセット | [プリセット](providers.md#プリセットとロール) |
 | `[agent]` | モデル・instructions・推論設定・プロジェクト指示・承認モード・実行ラウンド数・並行数・tool 出力の上限・圧縮・トークン上限 | [docs/agent-runtime.md](agent-runtime.md) |
-| `[environments.<name>]` | workspace・許可する tool・書き込み・コマンド実行・承認モード・検証コマンド | [実行環境](cli.md#実行環境) |
 | `[users.<id>]` | ユーザーごとの `allowed_tools` / `disabled_tools` | [ポリシーの名前空間](mcp.md#ポリシーの名前空間) |
+| `[checks.<name>]` | `ano run`・`ano chat` の `workspace_check` で実行する検証コマンド | [権限と検証コマンド](cli.md#権限と検証コマンド) |
 | `[[mcp_servers]]` | MCP server の接続方式・許可する tool・承認 | [docs/mcp.md](mcp.md) |
-| `[webhook]` | 待ち受けアドレス・署名・ジョブ数とタイムアウト | [docs/webhook.md](webhook.md) |
-| `[automation]` | 自動化のソース（POST されたイベントの受け取り）・ルール・通知先・状態ファイル | [docs/automation.md](automation.md) |
-| `[history]` | chronotope の接続先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
+| `[webhook]` | 待ち受けアドレス・署名・ジョブ数とタイムアウト・ジョブの権限（`[webhook.run]`） | [docs/webhook.md](webhook.md) |
+| `[automation]` | 自動化のソース（POST されたイベントの受け取り）・ルールとその権限（`run`）・通知先・状態ファイル | [docs/automation.md](automation.md) |
+| `[history]` | chronotope の場所（内蔵かサーバーか）・内蔵の保存先・接続先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
 | `[skills]` | スキルの有効化と保存先 | [スキル](agent-runtime.md#スキルskill_read--skill_save) |
 | `[memory]` | 記憶（ユーザーについての事実）の有効化と保存先 | [記憶](agent-runtime.md#記憶memory_save--memory_forget) |
 | `[objectives]` | 目標（長期の目標と進捗）の有効化と保存先 | [目標](agent-runtime.md#目標objective_set--objective_log--objective_read) |
@@ -51,7 +51,7 @@
 
 これまでプロジェクト直下の `config.toml` を使っていた場合は、`ano --config config.toml ...` で明示するか、`.ano/config.toml` に移動してください。明示したファイルが無い場合や未知のキーがある場合などの厳密な検証は変わりません。自動探索で選ばれる ano の設定が不正・読み取り不可・リンク切れの場合もエラーにし、別の設定や既定値へ黙って切り替えません。
 
-`environments.*.workspace`、MCP の `cwd`、`history.data_dir`、`skills.dir`、`character.dir`、`memory.dir`、`objectives.dir`、`routines.dir`、`feed.dir`、`spaces.dir`、API・provider の `chatgpt_auth_file` の相対パスは設定ファイルのあるディレクトリを基準に解決するため、移動時にはパスを調整してください。たとえば、プロジェクト直下の設定で `workspace = "."` としていた場合、`.ano/config.toml` では `workspace = ".."` とすると同じプロジェクトを指します。MCP の `cwd = "./mcp-servers/files"` も `cwd = "../mcp-servers/files"` に変更します。
+`run` の `workspace`（`[webhook.run]`・自動化のルール）、MCP の `cwd`、`history.data_dir`、`skills.dir`、`character.dir`、`memory.dir`、`objectives.dir`、`routines.dir`、`feed.dir`、`spaces.dir`、API・provider の `chatgpt_auth_file` の相対パスは設定ファイルのあるディレクトリを基準に解決するため、移動時にはパスを調整してください。たとえば、プロジェクト直下の設定で `workspace = "."` としていた場合、`.ano/config.toml` では `workspace = ".."` とすると同じプロジェクトを指します。MCP の `cwd = "./mcp-servers/files"` も `cwd = "../mcp-servers/files"` に変更します。
 
 CLI の `--workspace` は引き続き起動ディレクトリが基準です。`agent.project_instructions` は workspace 基準なので、workspace を維持する場合は変更しません。MCP の `command` は先頭の `~` だけを展開し、`args` はそのまま子プロセスに渡します。workspace 内で実行する検証コマンドのパスも、設定ファイルの移動だけでは変更する必要はありません。
 
@@ -71,7 +71,7 @@ project_instructions = ["AGENTS.md", "docs/agent-rules.md"]   # 既定は ["AGEN
 
 ## パスと API キー
 
-`environments.*.workspace` と MCP の `cwd` の相対パスは、設定ファイルのあるディレクトリを基準に解決します。OS 標準の設定ディレクトリに置いた設定では、絶対パスか `~/...` で指定してください。先頭の `~`（`~` と `~/...`）はホームディレクトリに展開します（MCP の `command` も同様）。CLI の `--workspace` は起動ディレクトリを基準にします。
+`run` の `workspace` と MCP の `cwd` の相対パスは、設定ファイルのあるディレクトリを基準に解決します。OS 標準の設定ディレクトリに置いた設定では、絶対パスか `~/...` で指定してください。先頭の `~`（`~` と `~/...`）はホームディレクトリに展開します（MCP の `command` も同様）。CLI の `--workspace` は起動ディレクトリを基準にします。
 
 API キーは設定ファイルに保存せず、`api_key_env` で指定した環境変数から読み込みます。環境変数は `.env` にも書けます。起動時にカレントディレクトリ（無ければ親ディレクトリ）の `.env`、続いて OS 標準の設定ディレクトリの `.env`（`config.toml` の隣）を読みます。すでに設定されている変数は上書きしないため、優先順はシェルの環境変数、カレントの `.env`、設定ディレクトリの `.env` の順です。設定ディレクトリの `.env` は、どのディレクトリから起動しても使う API キー（MCP の `url` が参照する変数を含む）の置き場所に向いています。秘密情報を含むので、所有者だけが読めるようにしてください（`chmod 600`）。`OPENAI_BASE_URL` を設定すると、設定ファイルの `[api]` の `base_url` より優先して endpoint を変更できます（モックサーバーなど）。`[providers]` の接続先と `wire_api = "anthropic"` の `[api]` は `OPENAI_BASE_URL` の影響を受けません。
 

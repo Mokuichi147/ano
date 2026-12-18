@@ -69,6 +69,9 @@ pub struct RunRequest {
     /// carries text a third party wrote, which must not count as something
     /// the user asked for.
     pub approval_request: Option<String>,
+    /// Appended to the agent's instructions for this run only, for example
+    /// how the reply will be presented. Not kept in the conversation.
+    pub instructions: Option<String>,
 }
 
 impl RunRequest {
@@ -79,6 +82,7 @@ impl RunRequest {
             context: ToolContext::default(),
             goal: None,
             approval_request: None,
+            instructions: None,
         }
     }
 
@@ -191,7 +195,8 @@ pub(super) struct RunOrigin<'a> {
     pub depth: usize,
     /// The role of a sub-agent, which picks its model from `SubagentModels`.
     pub role: Option<String>,
-    /// Appended to the agent's instructions for a sub-agent.
+    /// Appended to the agent's instructions: a sub-agent's role, or what
+    /// the caller asked for this run.
     pub instructions: Option<String>,
     /// Every call that needs approval is denied with this reason.
     pub deny_approvals: Option<String>,
@@ -376,12 +381,14 @@ impl Agent {
     }
 
     pub async fn run(&self, request: RunRequest) -> Result<AgentResult> {
-        self.run_inner(request, None, self.top_level_origin()).await
+        let origin = self.top_level_origin(&request);
+        self.run_inner(request, None, origin).await
     }
 
-    fn top_level_origin(&self) -> RunOrigin<'static> {
+    fn top_level_origin(&self, request: &RunRequest) -> RunOrigin<'static> {
         RunOrigin {
             token_limit: self.settings.max_total_tokens,
+            instructions: request.instructions.clone(),
             ..RunOrigin::default()
         }
     }
@@ -397,9 +404,8 @@ impl Agent {
         {
             bail!("run context does not match this session");
         }
-        let result = self
-            .run_inner(request, Some(&mut *session), self.top_level_origin())
-            .await;
+        let origin = self.top_level_origin(&request);
+        let result = self.run_inner(request, Some(&mut *session), origin).await;
         if let Err(error) = &result {
             if session.data().status == SessionStatus::Running {
                 session

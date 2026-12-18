@@ -1,0 +1,161 @@
+# generate.sh が Ano.xcodeproj を生成する設定（XcodeGen）。
+# TTS_SERVER_PATH は generate.sh が決める、手元の tts-server のフォルダ。
+name: Ano
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+packages:
+  TTSServer:
+    path: ${TTS_SERVER_PATH}
+  MarkdownUI:
+    url: https://github.com/gonzalezreal/swift-markdown-ui
+    from: 2.4.1
+targets:
+  Ano:
+    type: application
+    platform: iOS
+    sources:
+      - Ano
+    configFiles:
+      Debug: Config/App.xcconfig
+      Release: Config/App.xcconfig
+    preBuildScripts:
+      - name: ano をビルドする
+        script: '"$SRCROOT/build-bridge.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/ano-bridge/libano_bridge.a
+    dependencies:
+      - package: TTSServer
+        product: IrodoriServerCore
+      - package: MarkdownUI
+        product: MarkdownUI
+      - sdk: SystemConfiguration.framework
+      - sdk: Security.framework
+    settings:
+      base:
+        PRODUCT_NAME: Ano
+        TARGETED_DEVICE_FAMILY: "1,2"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
+        LIBRARY_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)/ano-bridge
+        OTHER_LDFLAGS: $(inherited) -lano_bridge
+    info:
+      path: Ano/Info.plist
+      properties:
+        CFBundleDisplayName: ano
+        CFBundleDevelopmentRegion: ja
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: &orientations
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad: *orientations
+        NSLocalNetworkUsageDescription: 同じネットワークの AI サーバー（LM Studio など）に接続します。
+        NSMicrophoneUsageDescription: 音声でメッセージを入力するために使います。音声は端末の外へ送りません。
+        NSSpeechRecognitionUsageDescription: 話した内容をメッセージにするために使います。音声は端末の外へ送りません。
+        # 作業フォルダと声のフォルダを、ファイルアプリから開けるようにする。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  AnoNaui:
+    type: application
+    platform: iOS
+    sources:
+      - AnoNaui
+      - Ano/Speech
+      - Ano/Core/Keychain.swift
+      - Ano/Core/AnoCore.swift
+    configFiles:
+      Debug: Config/Tests.xcconfig
+      Release: Config/Tests.xcconfig
+    preBuildScripts:
+      - name: ano をビルドする
+        script: '"$SRCROOT/build-bridge.sh"'
+        basedOnDependencyAnalysis: false
+        outputFiles:
+          - $(BUILT_PRODUCTS_DIR)/ano-bridge/libano_bridge.a
+    dependencies:
+      - package: TTSServer
+        product: IrodoriServerCore
+      - sdk: SystemConfiguration.framework
+      - sdk: Security.framework
+    settings:
+      base:
+        PRODUCT_NAME: AnoNaui
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "6.0"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
+        LIBRARY_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)/ano-bridge
+        OTHER_LDFLAGS: $(inherited) -lano_bridge $(ANO_BRIDGE_FRAMEWORKS)
+    info:
+      path: AnoNaui/Info.plist
+      properties:
+        CFBundleDisplayName: ano naui
+        CFBundleDevelopmentRegion: ja
+        CFBundleLocalizations: [ja, en]
+        CFBundleAllowMixedLocalizations: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: *orientations
+        UISupportedInterfaceOrientations~ipad: *orientations
+        NSLocalNetworkUsageDescription: 同じネットワークの AI サーバー（LM Studio など）に接続します。
+        NSMicrophoneUsageDescription: 音声でメッセージを入力するために使います。音声は端末の外へ送りません。
+        NSSpeechRecognitionUsageDescription: 話した内容をメッセージにするために使います。音声は端末の外へ送りません。
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  AnoTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - AnoTests
+    configFiles:
+      Debug: Config/Tests.xcconfig
+      Release: Config/Tests.xcconfig
+    dependencies:
+      - target: Ano
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
+  AnoUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: AnoUITests
+        excludes: ["*.py"]
+    configFiles:
+      Debug: Config/Tests.xcconfig
+      Release: Config/Tests.xcconfig
+    dependencies:
+      - target: Ano
+    settings:
+      base:
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+schemes:
+  Ano:
+    build:
+      targets:
+        Ano: all
+    test:
+      targets:
+        - AnoTests
+  AnoUITests:
+    build:
+      targets:
+        Ano: all
+    test:
+      targets:
+        - AnoUITests

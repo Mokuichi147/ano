@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
     io::{ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const META_FILE: &str = "meta.json";
@@ -48,7 +48,7 @@ pub(super) struct SavedSessions {
 
 impl SavedSessions {
     /// The sessions of `user` under `dir`.
-    pub(super) fn new(dir: &std::path::Path, user: &str) -> Result<Self> {
+    pub(super) fn new(dir: &Path, user: &str) -> Result<Self> {
         Ok(Self {
             root: user_directory(dir, user)?,
         })
@@ -73,6 +73,49 @@ impl SavedSessions {
         let mut bytes = serde_json::to_vec_pretty(meta)?;
         bytes.push(b'\n');
         atomic_write(&folder.join(META_FILE), &bytes, None)
+    }
+
+    /// Follow a data directory that moved from `from` to `to`, as an iOS
+    /// app's does when the app is updated: the workspaces kept under `from`
+    /// are the same folders under `to`. A session that cannot be rewritten
+    /// is reported and left as it is; then this returns false.
+    pub(super) fn relocate(&self, from: &Path, to: &Path) -> bool {
+        let mut moved = true;
+        for meta in self.list() {
+            if let Err(error) = self.relocate_session(meta, from, to) {
+                eprintln!("warning: cannot move a saved session: {error:#}");
+                moved = false;
+            }
+        }
+        moved
+    }
+
+    fn relocate_session(&self, mut meta: SavedMeta, from: &Path, to: &Path) -> Result<()> {
+        let moved = |path: &str| {
+            let inside = Path::new(path).strip_prefix(from).ok()?;
+            Some(to.join(inside).display().to_string())
+        };
+        let path = self.conversation_path(&meta.id)?;
+        match std::fs::read(&path) {
+            Ok(bytes) => {
+                let mut data: serde_json::Value = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("invalid session file {}", path.display()))?;
+                let workspace = data["binding"]["workspace"].as_str().and_then(moved);
+                if let Some(workspace) = workspace {
+                    data["binding"]["workspace"] = workspace.into();
+                    atomic_write(&path, &serde_json::to_vec(&data)?, None)?;
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", path.display()))
+            }
+        }
+        if let Some(workspace) = meta.request.workspace.as_deref().and_then(moved) {
+            meta.request.workspace = Some(workspace);
+            self.write_meta(&meta)?;
+        }
+        Ok(())
     }
 
     /// Every saved session, most recently used first. Folders whose

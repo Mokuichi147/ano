@@ -21,7 +21,11 @@ pub use selection::{ModelRequest, ModelSelection, PresetSettings, DEFAULT_PRESET
 
 use crate::{
     application::settings::validate_reasoning_effort,
-    domain::{environment::EnvironmentConfig, mcp::McpServerConfig, policy::UserPolicy},
+    domain::{
+        mcp::McpServerConfig,
+        policy::UserPolicy,
+        run::{CheckConfig, RunSettings},
+    },
     harness::{
         profile::{ExecutionProfile, Permissions},
         settings::AgentConfig,
@@ -124,16 +128,18 @@ fn config_path_is_missing(path: &Path) -> bool {
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
     pub api: ApiSettings,
-    /// `[api]` 以外の名前付き接続先。`--provider`・environment の `provider`・
-    /// `ano chat` の `/provider` で選ぶ。
+    /// `[api]` 以外の名前付き接続先。`--provider`・自動化のルールの `run` の
+    /// `provider`・`ano chat` の `/provider` で選ぶ。
     pub providers: BTreeMap<String, ProviderSettings>,
-    /// 接続先・モデル・推論の強さの名前付きの組。`--preset`・environment の
-    /// `preset`・`ano chat` の `/preset`・`[agent.roles]` で選ぶ。
+    /// 接続先・モデル・推論の強さの名前付きの組。`--preset`・自動化のルールの
+    /// `run` の `preset`・`ano chat` の `/preset`・`[agent.roles]` で選ぶ。
     pub presets: BTreeMap<String, PresetSettings>,
     pub agent: AgentConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub users: HashMap<String, UserPolicy>,
-    pub environments: HashMap<String, EnvironmentConfig>,
+    /// Trusted validation programs that `ano run` and `ano chat` offer
+    /// through `workspace_check`. Unattended runs have their own in `run`.
+    pub checks: BTreeMap<String, CheckConfig>,
     pub webhook: WebhookSettings,
     /// Events posted to `ano serve` that it reacts to by itself, such as
     /// reports, alerts, and runs started from cron.
@@ -175,7 +181,7 @@ impl Default for AppConfig {
             agent: Default::default(),
             mcp_servers: Default::default(),
             users: Default::default(),
-            environments: Default::default(),
+            checks: Default::default(),
             webhook: Default::default(),
             automation: Default::default(),
             history: Default::default(),
@@ -269,6 +275,9 @@ impl AppConfig {
                 }
             }
         }
+        if let Some(dir) = &mut self.history.store_dir {
+            *dir = resolve_path(dir, directory, home).context("invalid history.store_dir")?;
+        }
         if let Some(dir) = &mut self.skills.dir {
             *dir = resolve_path(dir, directory, home).context("invalid skills.dir")?;
         }
@@ -293,10 +302,10 @@ impl AppConfig {
         if let Some(file) = &mut self.automation.state_file {
             *file = resolve_path(file, directory, home).context("invalid automation.state_file")?;
         }
-        for (name, environment) in &mut self.environments {
-            if let Some(workspace) = &mut environment.workspace {
+        for (label, run) in self.runs_mut() {
+            if let Some(workspace) = &mut run.workspace {
                 *workspace = resolve_path(workspace, directory, home)
-                    .with_context(|| format!("invalid environments.{name}.workspace"))?;
+                    .with_context(|| format!("invalid {label}.workspace"))?;
             }
         }
         for server in &mut self.mcp_servers {
@@ -328,6 +337,7 @@ impl AppConfig {
 
     pub fn parse(text: &str) -> Result<Self> {
         let table: toml::Table = toml::from_str(text).context("failed to parse TOML")?;
+        reject_environments(&table)?;
         let mut config: Self = table.clone().try_into().context("failed to parse TOML")?;
         config.settle_features(|section| {
             table
@@ -444,35 +454,29 @@ impl AppConfig {
                     .with_context(|| format!("invalid {table}.fallback"))?;
             }
         }
-        for (name, environment) in &self.environments {
-            for (check_name, check) in &environment.checks {
-                if check_name.trim().is_empty() {
-                    bail!("environments.{name} has an empty check name");
-                }
-                check
-                    .validate()
-                    .with_context(|| format!("invalid environments.{name}.checks.{check_name}"))?;
+        for (name, check) in &self.checks {
+            if name.trim().is_empty() {
+                bail!("[checks] has an empty check name");
             }
-            environment
+            check
                 .validate()
-                .with_context(|| format!("invalid environments.{name}"))?;
-            if let Some(provider) = &environment.provider {
+                .with_context(|| format!("invalid checks.{name}"))?;
+        }
+        for (label, run) in self.runs() {
+            run.validate().with_context(|| format!("invalid {label}"))?;
+            if let Some(provider) = &run.provider {
                 self.provider_settings(provider)
-                    .with_context(|| format!("invalid environments.{name}.provider"))?;
+                    .with_context(|| format!("invalid {label}.provider"))?;
             }
-            if let Some(preset) = &environment.preset {
+            if let Some(preset) = &run.preset {
                 self.check_preset(preset)
-                    .with_context(|| format!("invalid environments.{name}.preset"))?;
+                    .with_context(|| format!("invalid {label}.preset"))?;
             }
-            if let Some(effort) = &environment.reasoning_effort {
-                validate_reasoning_effort(
-                    &format!("environments.{name}.reasoning_effort"),
-                    effort,
-                )?;
+            if let Some(effort) = &run.reasoning_effort {
+                validate_reasoning_effort(&format!("{label}.reasoning_effort"), effort)?;
             }
         }
-        self.automation
-            .validate(&self.environments, |user| self.has_user(user))?;
+        self.automation.validate(|user| self.has_user(user))?;
         let mut labels = HashSet::new();
         for server in &self.mcp_servers {
             server.validate()?;
@@ -497,10 +501,26 @@ impl AppConfig {
             .with_extra_disabled(extra_disabled.iter().cloned())
     }
 
-    pub fn environment_for(&self, name: &str) -> Result<&EnvironmentConfig> {
-        self.environments
-            .get(name)
-            .with_context(|| format!("unknown execution environment '{name}'"))
+    /// The settings of every unattended run the file sets up, each with
+    /// where it is written: `[webhook.run]`, then each rule's `run`.
+    pub fn runs(&self) -> impl Iterator<Item = (String, &RunSettings)> {
+        std::iter::once(("webhook.run".to_string(), &self.webhook.run)).chain(
+            self.automation
+                .rules
+                .iter()
+                .enumerate()
+                .map(|(index, rule)| (format!("automation.rules[{index}].run"), &rule.run)),
+        )
+    }
+
+    fn runs_mut(&mut self) -> impl Iterator<Item = (String, &mut RunSettings)> {
+        std::iter::once(("webhook.run".to_string(), &mut self.webhook.run)).chain(
+            self.automation
+                .rules
+                .iter_mut()
+                .enumerate()
+                .map(|(index, rule)| (format!("automation.rules[{index}].run"), &mut rule.run)),
+        )
     }
 
     /// Names of every provider, `api` (`[api]`) first.
@@ -518,9 +538,8 @@ impl AppConfig {
                 .values()
                 .any(|preset| preset.provider.as_deref() == Some(API_PROVIDER))
             || self
-                .environments
-                .values()
-                .any(|environment| environment.provider.as_deref() == Some(API_PROVIDER))
+                .runs()
+                .any(|(_, run)| run.provider.as_deref() == Some(API_PROVIDER))
             || self
                 .providers
                 .values()
@@ -559,24 +578,26 @@ impl AppConfig {
         }
     }
 
-    /// Resolve a run of `user_id` in the named environment.
+    /// Resolve an unattended run of `user_id` with `run`, under the label
+    /// `label` (such as `webhook`).
     pub fn execution_profile(
         &self,
         user_id: &str,
-        environment: &str,
+        label: &str,
+        run: &RunSettings,
         extra_disabled: &[String],
-    ) -> Result<ExecutionProfile> {
-        Ok(ExecutionProfile::for_environment(
+    ) -> ExecutionProfile {
+        ExecutionProfile::for_run(
             &self.agent,
             &self.policy_for(user_id, extra_disabled),
             user_id,
-            environment,
-            self.environment_for(environment)?,
-        ))
+            label,
+            run,
+        )
     }
 
-    /// The settings of a run of `user_id` that names no configured
-    /// environment, under the environment name `environment`.
+    /// The settings of a run of `user_id` whose permissions its command line
+    /// or client chose, under the label `environment`.
     pub fn ad_hoc_profile(
         &self,
         user_id: &str,
@@ -592,6 +613,25 @@ impl AppConfig {
             permissions,
         )
     }
+}
+
+/// Named environments were removed: an unattended run's permissions are
+/// written where it is set up. A file that still has them says how to move
+/// them, rather than failing on an unknown field.
+fn reject_environments(table: &toml::Table) -> Result<()> {
+    if table.contains_key("environments") {
+        bail!("[environments] was removed; write the workspace and permissions of an automation rule in its `run` table, and those of signed webhook tasks in [webhook.run]");
+    }
+    let rules = table
+        .get("automation")
+        .and_then(|automation| automation.get("rules"))
+        .and_then(toml::Value::as_array);
+    for (index, rule) in rules.into_iter().flatten().enumerate() {
+        if rule.get("environment").is_some() {
+            bail!("automation.rules[{index}].environment was removed; write the rule's workspace and permissions in its `run` table instead");
+        }
+    }
+    Ok(())
 }
 
 /// The name of the provider configured by `[api]`.

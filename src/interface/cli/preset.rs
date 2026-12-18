@@ -426,7 +426,8 @@ fn preset_changes(
     .collect()
 }
 
-/// Where the preset `name` is used: roles and environments.
+/// Where the preset `name` is used: roles and the runs of `[webhook.run]`
+/// and the automation rules.
 fn users_of(config: &AppConfig, name: &str) -> Vec<String> {
     let mut users = Vec::new();
     for (role, preset) in config.agent.roles.iter() {
@@ -434,17 +435,11 @@ fn users_of(config: &AppConfig, name: &str) -> Vec<String> {
             users.push(format!("agent.roles.{role}"));
         }
     }
-    let mut environments: Vec<&String> = config
-        .environments
-        .iter()
-        .filter(|(_, environment)| environment.preset.as_deref() == Some(name))
-        .map(|(environment, _)| environment)
-        .collect();
-    environments.sort();
     users.extend(
-        environments
-            .into_iter()
-            .map(|environment| format!("environments.{environment}.preset")),
+        config
+            .runs()
+            .filter(|(_, run)| run.preset.as_deref() == Some(name))
+            .map(|(label, _)| format!("{label}.preset")),
     );
     users
 }

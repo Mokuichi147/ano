@@ -20,12 +20,18 @@ use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Whether this platform lets ano start other programs. iOS does not, so the
+/// tools that run commands, checks, or git are left out there.
+pub const CAN_START_PROCESSES: bool = cfg!(not(target_os = "ios"));
+
 /// Register the built-in tools into `registry`. `git_commit_push` commits
 /// only files in the state of a review, which `harness::review::ReviewGate`
 /// records and hands to it: give every agent that uses these tools a gate.
 pub fn register_builtin_tools(registry: &ToolRegistry) -> Result<()> {
-    checks::register(registry)?;
-    exec::register(registry)?;
+    if CAN_START_PROCESSES {
+        checks::register(registry)?;
+        exec::register(registry)?;
+    }
     web::register(registry)?;
     registry.register(
         non_strict_definition(

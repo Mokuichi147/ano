@@ -34,7 +34,7 @@ ano は、特定の tool を知らない汎用のエージェント（実行ル�
                                ▼
 ┌──────────────────────────────────────────────────────────────────┐
 │ domain                                                           │
-│  plan  usage  policy  session  compaction  tool  mcp  environment│
+│  plan  usage  policy  session  compaction  tool  mcp  run        │
 │  automation（イベント・ルール・判断）                            │
 └──────────────────────────────────────────────────────────────────┘
 ```
@@ -75,7 +75,7 @@ ano は、特定の tool を知らない汎用のエージェント（実行ル�
 - **tool の定義。** 実行できる条件（`ToolDefinition::available_when`）、1回の呼び出しの期限（`with_deadline`）、引数が指す対象に作用するか（`targeted`。繰り返しの判定に使う）を、tool を登録する側が定義に持たせます。実行ループは tool の名前で分岐しません。
 - **拡張（`AgentExtension`）。** レジストリではなく拡張が処理するランタイム tool と、登録済みの tool の呼び出しの前に入る規則です。ランタイム tool は `ExtensionCall::run_subagent` でサブエージェントを起動できます。`review_changes` と `git_commit_push` のレビュー照合は、ハーネスの `ReviewGate` が拡張として加えます。
   - 拡張の tool は `delegate_task` と同じランタイム tool で、ポリシーのうち `disabled_tools` だけに従います（allowlist への追加は不要）。定義の実行条件・承認・期限は登録済みの tool と同じく適用します。名前は予約名・登録済みの tool・他の拡張と重なってはならず、重なると実行の開始時にエラーになります。
-  - 拡張が起動するサブエージェントは、呼び出した実行と同じ利用者・環境・workspace で動き、親にない権限（書き込み・コマンド実行・検証コマンド）は持てません。親が承認をすべて拒否する実行なら、子も拒否します。
+  - 拡張が起動するサブエージェントは、呼び出した実行と同じ利用者・権限・workspace で動き、親にない権限（書き込み・コマンド実行・検証コマンド）は持てません。親が承認をすべて拒否する実行なら、子も拒否します。
   - スキーマで追加の引数を禁じた登録済みの tool と拡張の tool（`additionalProperties: false`）では、宣言にない最上位の引数を実行前に捨てます。MCP tool の引数の検証はサーバーに任せます。`git_commit_push` のレビュー済みのファイル（`reviewed`）のように実行時に加える引数は、モデルからは渡せず、拡張の `prepare_call` だけが加えられます。
 - **サブエージェントのロール。** `SubagentModels` はロール名（`delegate`、ハーネスの `review` など）ごとのモデルを持ちます。
 - **instructions と設定。** 実行ループの `AgentSettings` は、ループ自身の tool（`task_plan`・`tool_search`・`delegate_task`）だけを前提にした既定の instructions を持ちます。`[agent]` を受けるハーネスの `AgentConfig` は、instructions を書かなければ workspace・git・web の tool の使い方を含むハーネスの既定（`DEFAULT_INSTRUCTIONS`）を使います。AGENTS.md とスキルの一覧もハーネスが instructions に加えます。
@@ -110,7 +110,7 @@ src/
 │   ├── space.rs            スペースの名前・題名・ページの検証
 │   ├── agenda.rs           予定の候補の tool 名と上限
 │   ├── event.rs            記事の出来事の tool 名と上限
-│   ├── environment.rs      実行環境と検証コマンドの設定
+│   ├── run.rs              無人の実行の権限（RunSettings）と検証コマンドの設定
 │   ├── text.rs             上限付きの文字列の切り詰め
 │   └── github.rs           git remote の URL から GitHub のリポジトリ名を読む
 ├── application/
@@ -133,7 +133,7 @@ src/
 │   ├── mod.rs              Harness（組み込み tool・原文履歴・スキル・キャラクター・記憶・目標・ルーティン・フィード・スペース・予定の候補の登録と、実行ごとの Agent の組み立て）
 │   ├── settings.rs         config.toml の [agent]（実行ループの設定と、AGENTS.md・承認・接続先・ロールの設定）
 │   ├── instructions.rs     既定の instructions（workspace・git・web の tool の使い方を含む）と、キャラクター・記憶・目標・ルーティン・フィード・スペース・予定の候補・AGENTS.md・スキル一覧の追記
-│   ├── profile.rs          実行環境（または実行環境を使わない実行の権限）から1回の実行設定を解決（ExecutionProfile）
+│   ├── profile.rs          run の設定（またはコマンドラインで選んだ権限）から1回の実行設定を解決（ExecutionProfile）
 │   ├── models.rs           接続先のクライアントと、メインのエージェント・ロールのモデルの解決、会話中のモデルの切り替え
 │   ├── conversation.rs     クライアントがターンごとに進める会話（ano web・ano acp で共有。開始・中断・終了）
 │   ├── approval.rs         承認モードから承認ハンドラーを作る（ApprovalFactory）
@@ -184,7 +184,10 @@ src/
     ├── web/                ano web のサーバー（セッションとその保存・SSE のイベント・ブラウザでの承認・Markdown の HTML 化）と、埋め込む画面
     └── webhook/            署名付き Webhook、ジョブ管理、自動化（automation/: 登録された種類のソースを動かし、振り分け・通知する）
 
-web-ui/                     ano web の画面。naui の DOM バックエンドで組み立てる wasm（build.sh で src/interface/web/assets/pkg/ へ出力）
+web-ui/                     ano web の画面。naui で組み立て、ブラウザ向けの wasm（build.sh で src/interface/web/assets/pkg/ へ出力）とアプリで共有
+apps/bridge/                ano web の処理と画面をアプリの中で動かすライブラリ（iOS には C の関数、デスクトップには app::run）
+apps/ios/                   iPhone / iPad アプリ（SwiftUI 版と naui 版）
+apps/desktop/               macOS・Windows・Linux のデスクトップアプリ（ano-app）
 ```
 
 ## 1回の実行の流れ
@@ -204,4 +207,5 @@ web-ui/                     ano web の画面。naui の DOM バックエンド�
 - **自動化の入力元と通知先は種類で差し替える。** ソースと通知先はトレイトで表し、`kind` の名前で登録します。設定のうち `kind` と `trust` 以外は種類に渡して種類自身が検証するため、新しい入力元（チャットの Bot、監視サービス、外部サービスの Webhook など）を足しても、イベントの重複の除外・ルール・判断・作業・通知の処理と設定の型は変わりません。組み込みの種類も同じ登録で動きます。
 - **自動化の入力は受け取るだけにする。** ソースは POST された要求を読むだけで、自分では取りに行きません。取得先ごとの API・認証・続きの読み方を ano の内側に持たずに済むよう、定期的な取得は cron などから送ったイベントで作業を起動し、作業の中で MCP の tool を使います。
 - **Web UI の画面は別の crate にする。** 画面（`web-ui/`）は wasm32 でだけビルドし、ブラウザの `fetch` と `EventSource` で `ano web` の API と話すので、ano の型を参照しません。workspace のメンバーにして依存のロックを共有しますが、既定のビルド対象から外し、ビルドした JS と wasm をコミットして埋め込むことで、`ano` のビルドに wasm のツールチェーンを要求しません。
-- **crate は分けない。** エージェントとハーネスは同じ crate のモジュールとして分け、依存の向きはテストで守らせています。crate に分けるには、実行ループのテストが使っている OpenAI・MCP・セッションのアダプターをエージェント側へ含めるかテストダブルに置き換え、`ToolContext` が持つ検証コマンドの設定（`domain::environment::CheckConfig`）をエージェント側の型にする必要があります。エージェントだけを使う利用者が現れたときに見直します。
+- **iOS アプリは `ano web` の処理をソケットなしで使う。** アプリの中の ano とは、`EmbeddedWeb` に要求を渡して応答を受け取る関数の呼び出しで話します。iOS は背面に回ったアプリのソケットを閉じることがあり、待ち受けるポートはほかのアプリからもつながるためです。API はブラウザと同じものなので、画面を足しても ano の側に別の入り口は増えません。プロセスを起動できない環境では、`workspace_exec`・検証コマンド・git の tool を登録しません（`CAN_START_PROCESSES`）。
+- **crate は分けない。** エージェントとハーネスは同じ crate のモジュールとして分け、依存の向きはテストで守らせています。crate に分けるには、実行ループのテストが使っている OpenAI・MCP・セッションのアダプターをエージェント側へ含めるかテストダブルに置き換え、`ToolContext` が持つ検証コマンドの設定（`domain::run::CheckConfig`）をエージェント側の型にする必要があります。エージェントだけを使う利用者が現れたときに見直します。

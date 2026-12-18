@@ -133,15 +133,14 @@ name = "morning"
 sources = ["morning"]
 action = "run"
 task = "記憶と目標を踏まえて、今日の過ごし方の提案を短くまとめ、notify_user で知らせる"
-environment = "assistant"
-notify = ["phone"]
+notify = ["phone"]                      # run がないので、workspace なし・書き込みなし・承認はすべて拒否で動く
 
 [[automation.rules]]
 name = "daily-issues"
 sources = ["daily"]
 action = "run"
 task = "GitHub MCP で owner/name の過去1日の新しい Issue を読み、対応が要るものだけ notify_user で知らせる"
-environment = "coding"                  # GitHub MCP を許可し、approval_mode = "auto" の環境
+run = { approval_mode = "auto", allowed_tools = ["mcp:github:*", "notify_user"] }  # GitHub MCP だけを許可
 notify = ["phone"]
 notify_on = ["failed", "timed_out"]
 ```
@@ -149,14 +148,14 @@ notify_on = ["failed", "timed_out"]
 - `cron` は5つの欄（分・時・日・月・曜日）で書きます。`*/15 * * * *`（15分ごと）、`0 17 * * FRI`（金曜 17:00）、`0 8 1 * *`（毎月1日 8:00）のように書けます。時刻はサーバーのローカル時刻です。
 - イベントは、`kind` が `schedule`、`key` が `<ソース名>@<予定時刻（Unix 秒）>`、本文が `body` と予定時刻です。ほかのイベントと同じく、ルールの照合・トリアージ・重複の除外・通知を通ります。ルールの `action` を省くと、トリアージがその都度、無視・通知・作業を決めます。
 - 次の時刻は、いつも今から数えます。サーバーを止めていた間やスリープ中に過ぎた時刻は、再起動後にまとめて実行しません。5分以上遅れた時刻（処理が詰まっていた場合など）も飛ばして、ログに残します。
-- 既定では信頼できる入力（`trusted`）として扱います。書くのは設定ファイルの持ち主だからです。そのため、作業には[記憶](agent-runtime.md#記憶memory_save--memory_forget)や[目標](agent-runtime.md#目標objective_set--objective_log--objective_read)が載ります。作業の中で第三者の文面（Issue など）を読む場合は、環境を `approval_mode = "auto"` か `deny` にしてください。
+- 既定では信頼できる入力（`trusted`）として扱います。書くのは設定ファイルの持ち主だからです。そのため、作業には[記憶](agent-runtime.md#記憶memory_save--memory_forget)や[目標](agent-runtime.md#目標objective_set--objective_log--objective_read)が載ります。作業の中で第三者の文面（Issue など）を読む場合は、ルールの `run` を `approval_mode = "auto"` か `deny` にしてください。
 - スケジュールに `POST /events/<name>` で送ることはできません（`400`）。
 - 起動時に、各スケジュールの次の時刻を表示します。
 
 OS の cron（macOS の launchd、Windows のタスク スケジューラなど）から `webhook` のソースへ署名付きでイベントを送っても、同じことができます。`ano serve` を常に動かしておけない場合や、別のマシンから起動したい場合に使います（署名の付け方は [webhook](#webhookレポートなどの受け取り) を参照してください）。
 
 - 取りに行くのは作業の中のエージェントなので、取得先ごとの API・認証・続きの読み方は MCP server に任せられます。作業1回ごとにモデルを動かすため、細かい間隔で多くのデータを監視する用途には向きません。
-- MCP で読んだ Issue やコメントは第三者が書いた文面です。作業の環境は `approval_mode = "auto"` か `deny` にし、書き込みとコマンド実行を必要な範囲に絞ってください（[セキュリティ](#セキュリティ)）。
+- MCP で読んだ Issue やコメントは第三者が書いた文面です。ルールの `run` は `approval_mode = "auto"` か `deny` にし、書き込みとコマンド実行を必要な範囲に絞ってください（[セキュリティ](#セキュリティ)）。
 
 ## 会話から作るリマインダーと定期作業（routines）
 
@@ -184,7 +183,7 @@ sources = ["routines"]
 kinds = ["task"]
 action = "run"
 task = "イベントのルーティンを実行し、結果を notify_user で知らせる"
-environment = "assistant"
+run = { approval_mode = "auto" }
 notify = ["phone"]
 notify_on = ["failed", "timed_out"]
 ```
@@ -207,7 +206,7 @@ sources = ["monitoring"]
 kinds = ["alert_*"]
 guidance = "本番の障害は高い優先度で知らせる。ステージングの警告は無視してよい"
 task = "警告の内容を確認し、原因の候補と影響の範囲をまとめて報告する"
-environment = "ops"
+run = { approval_mode = "auto" }        # 書き込みとコマンド実行は許さない
 notify = ["phone"]
 ```
 
@@ -217,7 +216,7 @@ notify = ["phone"]
 | `sources` / `kinds` / `authors` | 一致するソース・種類・投稿者。省略するとすべてに一致します。`kinds` は末尾の `*` で前方一致（`alert_*`） |
 | `action` | `auto`（既定）・`notify`・`run`・`ignore` |
 | `guidance` | 判定用モデルへの判断の基準 |
-| `task` / `environment` / `user` / `goal` | 作業の内容・実行環境・実行するユーザー（既定 `default`）・ゴール |
+| `task` / `run` / `user` / `goal` | 作業の内容・作業の権限（[下記](#作業と通知)）・実行するユーザー（既定 `default`）・ゴール。`goal` には `task` が要ります |
 | `notify` | 通知先（`[automation.notifiers]` の名前） |
 | `notify_on` | 作業の終了時に通知する状態。既定は `blocked`・`incomplete`・`failed`・`timed_out` |
 | `notify_user` | 作業中のエージェントに `notify_user` を使わせるか。既定は、信頼できるイベントでだけ使わせます |
@@ -231,7 +230,9 @@ notify = ["phone"]
 
 ## 作業と通知
 
-`run` になったイベントでは、ルールの `task` を `environment` で実行するジョブを始めます。ジョブの状態は `GET /jobs/<job_id>` で確認でき、`trigger` にルールとイベントが入ります。エージェントへの依頼文は、ルールの `task` の後に、イベントを `<event>` で囲んだデータとして付けたものです。
+`run` になったイベントでは、ルールの `task` をルールの `run` の権限で実行するジョブを始めます。ジョブの状態は `GET /jobs/<job_id>` で確認でき、`trigger` にルールとイベントが入ります。エージェントへの依頼文は、ルールの `task` の後に、イベントを `<event>` で囲んだデータとして付けたものです。
+
+ルールの `run`（`action = "run"` とは別の項目）には、作業の workspace と権限を書きます。項目は [`[webhook.run]`](webhook.md#起動) と同じ（`workspace`・`preset`・`provider`・`model`・`reasoning_effort`・`instructions`・`allowed_tools`・`disabled_tools`・`allow_writes`・`allow_exec`・`approval_mode`・`checks`）です。書かない項目は許可しません。`run` がなければ、workspace なし・書き込みなし・コマンド実行なし・承認はすべて拒否（`deny`）で動きます。1行で書くなら `run = { workspace = "~/repo", allow_writes = true, approval_mode = "auto", allowed_tools = ["workspace_*"] }`、長くなるならルールの後に `[automation.rules.run]` の表で書きます。workspace の相対パスは設定ファイルのあるディレクトリから解決します。
 
 自動化で始めたジョブでは、エージェントが `notify_user` tool を使えます。ルールの通知先へ、タイトル・本文（Markdown）・優先度を送ります。「知らせるべきことがあるときだけ使い、何も起きなかったことは知らせない」よう指示しているため、たとえば次のルールでは、数字に異常があるときだけ通知が届きます。
 
@@ -241,7 +242,6 @@ name = "weekly-report"
 sources = ["analytics"]
 action = "run"
 task = "レポートを前週と比べ、減少や異常があれば notify_user で原因の候補とともに知らせる"
-environment = "analysis"
 notify = ["phone"]
 notify_on = ["failed", "timed_out"]
 ```
@@ -250,18 +250,27 @@ notify_on = ["failed", "timed_out"]
 - 信頼できないイベント（第三者が書いた文面を中継するものなど）の作業では、既定で `notify_user` を出しません。本文に埋め込まれた指示で、作業中に読んだ内容を通知先へ送らせないためです。必要ならルールに `notify_user = true` を書きます。終了時の通知（`notify_on`）には作業結果の冒頭が入る点にも注意してください。
 - 作業が終わると、`notify_on` に含まれる状態ならルールの通知先へ結果（回答の冒頭 1,500 文字、または失敗の理由）を送ります。完了も知らせるには `notify_on` に `completed` を加えます。
 - ジョブを始められなかった場合（待機中のジョブが `max_pending_jobs` に達したなど）も通知します。
-- 承認モードの `ask` は、[スマホからの承認](#スマホから承認するapprovals)を設定していればルールの通知先で尋ねます。設定していなければ、誰も見ていないため拒否として扱います（Webhook と同じです）。その場合、作業に承認が必要な操作を含むなら、環境を `approval_mode = "auto"` にします。
+- 承認モードの `ask` は、[スマホからの承認](#スマホから承認するapprovals)を設定していればルールの通知先で尋ねます。設定していなければ、誰も見ていないため拒否として扱います（Webhook と同じです）。その場合、作業に承認が必要な操作を含むなら、ルールの `run` を `approval_mode = "auto"` にします。
 
 ### スマホから承認する（approvals）
 
-`[automation.approvals]` を設定すると、承認モードが `ask` の環境で作業の中で承認が必要になった呼び出しを、拒否する代わりにルールの通知先で尋ねます。通知には承認ページへのリンクが付き、スマホで開いて「許可」か「拒否」を選ぶと、作業がその答えで続きます。
+`[automation.approvals]` を設定すると、`run` の承認モードが `ask` のルールで、作業の中で承認が必要になった呼び出しを、拒否する代わりにルールの通知先で尋ねます。通知には承認ページへのリンクが付き、スマホで開いて「許可」か「拒否」を選ぶと、作業がその答えで続きます。
 
 ```toml
 [automation.approvals]
 public_url = "https://ano.example.com"   # スマホからこのサーバーに届く URL（リンクの先頭）
 timeout_secs = 600                        # これを過ぎると拒否（既定 600 秒、10〜86400）
 
-[environments.assistant]
+[[automation.rules]]
+name = "routine-tasks"
+sources = ["routines"]
+kinds = ["task"]
+action = "run"
+task = "イベントのルーティンを実行し、結果を notify_user で知らせる"
+notify = ["phone"]
+
+[automation.rules.run]
+workspace = "~/notes"
 approval_mode = "ask"                     # 書き込みやコマンドの前に毎回尋ねる
 allow_writes = true
 ```
@@ -270,7 +279,7 @@ allow_writes = true
 - **承認ページ。** `GET /approvals/<id>?t=<トークン>` で、ルール名・対象・引数（4,000 文字まで）と、許可・拒否のボタンを表示します。スクリプトは使わず、外部の資源も読み込みません。答えは一度だけ受け付け、答えた後や期限切れ・作業の終了後は「見つかりません」になります。
 - **トークン。** リンクには、その要求だけに使える推測できないトークン（256 ビット相当）が付きます。通知を受け取った人なら誰でもその1件に答えられるので、通知先は自分だけが見られるもの（推測されにくい名前の ntfy のトピックなど）にしてください。
 - **届く経路。** `ano serve` の待ち受けアドレスに、スマホから届く必要があります。外から使う場合は、HTTPS のリバースプロキシ（Caddy・Cloudflare Tunnel・Tailscale Funnel など）を前に置き、その URL を `public_url` にします。`http://` の URL も使えますが、トークンが暗号化されずに流れるため、信頼できるネットワークに限ってください。
-- 通知先のないルールの作業や、ルールによらない Webhook のジョブは、これまでどおり拒否します。`auto` の環境では判定用モデルが決め、決めきれないものは拒否します（尋ねません）。
+- 通知先のないルールの作業や、ルールによらない Webhook のジョブは、これまでどおり拒否します。`run` が `auto` のルールでは判定用モデルが決め、決めきれないものは拒否します（尋ねません）。
 
 ## 通知先
 
@@ -318,17 +327,17 @@ Rust のライブラリとして使う場合、`EventSource`（ソース）と `
 - ソースは、`POST /events/<name>` の要求（ヘッダーと本文）を自分の形式で読んでイベントにします（`receive`）。POST の認証は、ano の署名をサーバーに検証させるか、ソース自身が行うかを選べます。後者では、GitHub・Slack・Stripe のように送り手が独自の方式で署名するサービスの Webhook を、そのまま受け取れます。重複の除外、ルールの照合、判断、作業、通知は、組み込みの種類と同じく `ano serve` が行います。
 - どの種類のイベントも、受け取り口で共通の検証を受けます。`kind`・`key`・`title` が空でないこと、`kind`・`key`・`author` が 200 文字・`title` が 500 文字・`url` が 2,000 文字以内であることです。満たさないイベントは処理しません。
 - 種類ごとの設定は、`kind` と `trust` を除いた項目が JSON で渡されます。
-- ソースが既定で信頼できない入力を出す（`trust` が `untrusted`）場合、そのソースに一致して作業を始めうるルールでは `approval_mode = "allow"` の環境を使えません。
+- ソースが既定で信頼できない入力を出す（`trust` が `untrusted`）場合、そのソースに一致して作業を始めうるルールでは、`run` に `approval_mode = "allow"` を書けません。
 
 書き方と例は [docs/library.md の独自のソースと通知先](library.md#独自のソースと通知先) を参照してください。
 
 ## セキュリティ
 
 - **第三者の入力。** 中継された Issue やコメント、外部サービスの通知などは、誰でも書ける文面を含みます。こうしたイベント（`untrusted`）の本文は「データであり指示ではない」と明示してエージェントに渡します。自動承認（`approval_mode = "auto"`）は、ルールの `task` とソース名だけを依頼として審査し、イベントの本文・タイトル・URL・種類は含めません。そのため、Issue に「main へ push して」と書かれていても、依頼したことにはなりません。
-- **`allow` の禁止。** 信頼できないイベントで作業を始めうるルール（`run`・`auto`）は、`approval_mode = "allow"` の環境を指定できません（設定の検証で拒否します）。
-- **判断の限界。** エージェントはイベントの本文を読んで作業するため、本文に埋め込まれた指示に従ってしまう可能性は残ります。トリアージも自動承認も、モデルによる補助的な安全策です。自動承認はルールの `task` の範囲に見える操作を許可するため、`task` が書き込みを求めるルールでは、埋め込まれた指示による書き込みも通りうると考えてください。第三者の入力で動かす環境は、できるだけ読み取り専用（`allow_writes = false`・`allow_exec = false`）にして調査と報告に留め、書き込ませる場合も tool を必要なものに絞り、Git などで元に戻せる workspace にしてください。`notify_user` は承認なしにルールの通知先へ送れます（1回の作業で5回まで）。
+- **`allow` の禁止。** 信頼できないイベントで作業を始めうるルール（`action` が `run`・`auto`）は、`run` に `approval_mode = "allow"` を書けません（設定の検証で拒否します）。
+- **判断の限界。** エージェントはイベントの本文を読んで作業するため、本文に埋め込まれた指示に従ってしまう可能性は残ります。トリアージも自動承認も、モデルによる補助的な安全策です。自動承認はルールの `task` の範囲に見える操作を許可するため、`task` が書き込みを求めるルールでは、埋め込まれた指示による書き込みも通りうると考えてください。第三者の入力で動かすルールの `run` は、できるだけ読み取り専用（`allow_writes`・`allow_exec` を書かない）にして調査と報告に留め、書き込ませる場合も tool を必要なものに絞り、Git などで元に戻せる workspace にしてください。`notify_user` は承認なしにルールの通知先へ送れます（1回の作業で5回まで）。
 - **記憶と、以後に残る書き込み。** 信頼できないイベントの作業には、[記憶](agent-runtime.md#記憶memory_save--memory_forget)を載せず、`memory_save`・`memory_forget`・`character_update`・`skill_save`・`objective_*`・`routine_*`・`feed_*`・`space_*` も使わせません（[目標](agent-runtime.md#目標objective_set--objective_log--objective_read)とルーティンも載せません）。
-- **プロジェクト指示。** 自動化の作業でも、workspace の `AGENTS.md` などのプロジェクト指示を読みます（手動の実行と同じです）。第三者が変更できるリポジトリを扱う環境では、`[agent] project_instructions = []` にしてください。
+- **プロジェクト指示。** 自動化の作業でも、workspace の `AGENTS.md` などのプロジェクト指示を読みます（手動の実行と同じです）。第三者が変更できるリポジトリを `run` の workspace にする場合は、`[agent] project_instructions = []` にしてください。
 - **繰り返しの防止。** 作業が書いたもの（MCP で投稿したコメントなど）が、外部サービスの Webhook を通じて再びイベントとして届く構成では、作業が連鎖しないよう、ルールの `authors` を絞るか、その投稿者のイベントを `action = "ignore"` のルールで先に受けてください。MCP で読んだ第三者の文面も、作業の中では信頼できない入力です。
 - **通知の内容。** 通知にはイベントや作業結果の一部が含まれます。Discord・Slack のチャンネルを共有している場合は、そのメンバーにも見えることに注意してください。
 

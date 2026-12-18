@@ -6,10 +6,13 @@
 //! of the file. Saved settings take effect when the server restarts, which
 //! the page offers to do.
 
-use crate::{api, app::App};
+use crate::{
+    api,
+    app::{App, PAGE_WIDTH},
+};
 use naui::{
-    web::WebWidgetExt, Align, Button, DialogButtons, DialogResponse, Label, Orientation, Padding,
-    Sizing, Stack, TextColor, TextStyle,
+    Align, Button, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing, Stack,
+    TextColor, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::{
@@ -79,8 +82,8 @@ fn reach<'a>(value: &'a mut Value, path: &[Step]) -> &'a mut Value {
 
 pub struct Settings {
     app: Rc<App>,
-    /// The page, which scrolls.
-    page: Stack,
+    /// Scrolls the page under the bar.
+    scroll: naui::Scroll,
     schema: Value,
     defaults: Value,
     values: RefCell<Value>,
@@ -108,12 +111,10 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     page.set_spacing(10.0);
     page.set_padding(Padding::all(16.0));
     page.set_align(Align::Fill);
-    page.add_class("settings");
 
-    let heading = ui.label("設定")?;
-    heading.set_style(TextStyle::Heading);
-    heading.add_class("home-title");
-    page.append(&heading);
+    // The title is the page's own, over the session (`App::show_settings`).
+    #[cfg(target_os = "ios")]
+    page.append(&crate::device::entry(app)?);
     let file = ui.label("")?;
     file.set_style(TextStyle::Caption);
     file.set_color(TextColor::Secondary);
@@ -124,7 +125,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let bar = ui.stack(Orientation::Horizontal)?;
     bar.set_spacing(8.0);
     bar.set_align(Align::Center);
-    bar.add_class("settings-bar");
+    bar.set_padding(Padding::symmetric(8.0, 16.0));
     let save = ui.button("保存")?;
     let restart = ui.button("再起動して反映")?;
     restart.set_tooltip(Some(
@@ -142,16 +143,26 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     bar.append(&restart);
     bar.append(&reload);
     bar.append(&status);
-    page.append(&bar);
 
     let body = ui.stack(Orientation::Vertical)?;
     body.set_spacing(8.0);
     body.set_align(Align::Fill);
     page.append(&body);
 
+    // The bar stays in view above the page, which scrolls.
+    let layout = ui.stack(Orientation::Vertical)?;
+    layout.set_sizing(Sizing::fill());
+    layout.set_align(Align::Center);
+    bar.set_sizing(Sizing::fill_width().max_width(PAGE_WIDTH));
+    layout.append(&bar);
+    let divider = ui.separator(Orientation::Horizontal)?;
+    layout.append(&divider);
+    let scroll = app.page_scroll(&page, PAGE_WIDTH)?;
+    layout.append(&scroll);
+
     let this = Rc::new(Settings {
         app: Rc::clone(app),
-        page: page.clone(),
+        scroll,
         schema: settings["schema"].clone(),
         defaults: settings["defaults"].clone(),
         values: RefCell::new(Value::Null),
@@ -182,7 +193,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
             app.clone().spawn(async move { app.show_settings().await });
         }
     });
-    Ok(page)
+    Ok(layout)
 }
 
 impl Settings {
@@ -212,12 +223,20 @@ impl Settings {
     /// Build the sections again from the values, keeping open what was open
     /// and where the page was scrolled to.
     fn render(self: &Rc<Self>) {
-        let top = crate::dom::scroll_top(&self.page);
+        let top = self.scroll.metrics().y;
         self.body.clear();
         if let Err(error) = self.build_groups() {
-            web_sys::console::error_1(&error.to_string().into());
+            crate::platform::log_error(&error.to_string());
         }
-        crate::dom::set_scroll_top(&self.page, top);
+        // After the new sections are laid out: before that the page is not
+        // tall enough to scroll that far, and the position would stop at 0.
+        let scroll = self.scroll.clone();
+        self.app
+            .ui
+            .tasks()
+            .after(std::time::Duration::ZERO, move || {
+                scroll.scroll_to(0.0, top)
+            });
     }
 
     /// The tables under headings of what they are about: the features as a
@@ -260,7 +279,6 @@ impl Settings {
         card.set_spacing(8.0);
         card.set_padding(Padding::all(10.0));
         card.set_align(Align::Fill);
-        card.add_class("settings-section");
         let switches = ui.flow()?;
         switches.set_spacing(20.0, 6.0);
         let details = ui.stack(Orientation::Vertical)?;
@@ -317,7 +335,7 @@ impl Settings {
         expander.set_child(&details);
         self.remember(&expander, &vec![Step::Key("features".into())]);
         card.append(&expander);
-        Ok(card)
+        self.framed(&card)
     }
 
     /// A checkbox for the switch at `path`, which leaves the key out of the
@@ -416,7 +434,6 @@ impl Settings {
         let ui = &self.app.ui;
         let wrapper = ui.stack(Orientation::Vertical)?;
         wrapper.set_align(Align::Fill);
-        wrapper.add_class("settings-section");
         let expander = ui.expander(field["label"].as_str().unwrap_or_default())?;
         expander.set_sizing(Sizing::fill_width());
         expander.set_tooltip(field["help"].as_str());
@@ -428,7 +445,18 @@ impl Settings {
         expander.set_child(&inner);
         self.remember(&expander, path);
         wrapper.append(&expander);
-        Ok(wrapper)
+        self.framed(&wrapper)
+    }
+
+    /// `content` in a frame of its own: a section, a table, an entry.
+    fn framed(&self, content: &Stack) -> naui::Result<Stack> {
+        let frame = self.app.ui.group("")?;
+        frame.set_padding(Padding::all(4.0));
+        frame.set_child(content);
+        let outer = self.app.ui.stack(Orientation::Vertical)?;
+        outer.set_align(Align::Fill);
+        outer.append(&frame);
+        Ok(outer)
     }
 
     /// Keep `expander` open across builds while the user keeps it open.
@@ -486,22 +514,26 @@ impl Settings {
                 group.set_spacing(6.0);
                 group.set_padding(Padding::all(10.0));
                 group.set_align(Align::Fill);
-                group.add_class("settings-group");
                 let caption = self.caption(label)?;
                 caption.set_tooltip(help);
                 group.append(&caption);
                 self.fill(&group, field, path, defaults)?;
-                Ok(group)
+                self.framed(&group)
             }
             kind => {
-                let row = ui.stack(Orientation::Horizontal)?;
-                row.set_spacing(12.0);
+                // The name to the left of the input, above it on a narrow
+                // screen.
+                let row = ui.stack(Orientation::Vertical)?;
+                row.set_spacing(4.0);
                 row.set_align(Align::Fill);
-                row.add_class("settings-row");
+                row.set_sizing(Sizing::fill_width());
+                row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
                 row.set_tooltip(help);
-                let name = ui.label(if kind == "bool" { "" } else { label })?;
+                let name = ui.label(label)?;
                 name.set_color(TextColor::Secondary);
-                name.add_class("settings-name");
+                name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
+                // A switch says its name itself.
+                name.set_visible(kind != "bool");
                 row.append(&name);
                 if kind == "bool" {
                     row.append(&self.checkbox(label, path, defaults, false)?);
@@ -574,9 +606,8 @@ impl Settings {
                     (_, Some(value)) => value.as_str().unwrap_or_default().to_string(),
                 };
                 let area = ui.text_area(&text)?;
-                area.set_sizing(Sizing::fill_width());
+                area.set_sizing(Sizing::fill_width().min_height(80.0));
                 area.set_accessible_label(field["label"].as_str());
-                area.add_class("settings-area");
                 let placeholder = match (kind, &default) {
                     ("strings", Some(default)) => lines(default),
                     ("strings", None) => "1行に1つ".to_string(),
@@ -786,7 +817,6 @@ impl Settings {
         let ui = &self.app.ui;
         let wrapper = ui.stack(Orientation::Vertical)?;
         wrapper.set_align(Align::Fill);
-        wrapper.add_class("settings-entry");
         let expander = ui.expander(name)?;
         expander.set_sizing(Sizing::fill_width());
         let inner = ui.stack(Orientation::Vertical)?;
@@ -805,14 +835,13 @@ impl Settings {
         expander.set_child(&inner);
         self.remember(&expander, path);
         wrapper.append(&expander);
-        Ok(wrapper)
+        self.framed(&wrapper)
     }
 
     /// The heading of a group of tables.
     fn heading(&self, text: &str) -> naui::Result<Label> {
         let label = self.app.ui.label(text)?;
-        label.set_style(TextStyle::Heading);
-        label.add_class("settings-heading");
+        label.set_style(TextStyle::Subtitle);
         Ok(label)
     }
 
@@ -906,11 +935,15 @@ impl Settings {
                 return;
             }
             for _ in 0..60 {
-                sleep(1000).await;
+                this.app
+                    .ui
+                    .tasks()
+                    .sleep(std::time::Duration::from_secs(1))
+                    .await;
                 if let Ok(options) = api::get("/api/options").await {
                     let now = options["instance"].as_str().map(str::to_string);
                     if now.is_some() && now != before {
-                        crate::dom::reload();
+                        crate::platform::reload();
                         return;
                     }
                 }
@@ -947,7 +980,7 @@ const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed
 /// The other tables, under the heading of what they are about.
 const GROUPS: &[(&str, &[&str])] = &[
     ("モデル", &["agent", "api", "providers", "presets"]),
-    ("実行", &["environments", "mcp_servers", "users"]),
+    ("実行", &["checks", "mcp_servers", "users"]),
     ("ano serve", &["webhook", "automation"]),
 ];
 
@@ -967,14 +1000,4 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
         Step::Key(key) => value.get_mut(key),
         Step::Index(index) => value.get_mut(index),
     })
-}
-
-/// Wait `ms` milliseconds.
-async fn sleep(ms: i32) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
-        }
-    });
-    let _ = js_sys::futures::JsFuture::from(promise).await;
 }

@@ -1,47 +1,16 @@
-/* The page around naui's controls. naui lays them out with inline styles
-   and leaves their look to the browser; this sheet adds the frames of the
-   chat (bubbles, rows, the approval card) by the classes web-ui/ sets. */
-
-:root {
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --surface-2: #f0f2f5;
-  --border: #dde1e7;
-  --user: #e8f0fe;
-  --code: #f3f4f6;
-  --warn: #b26a00;
-  --accent: #2f6fdf;
-  --radius: 10px;
-}
-
-/* Safari on iOS zooms into a focused field whose text is under 16px.
-   Keep this in the base styles: an iPad with a mouse/trackpad can report
-   hover/fine pointer capabilities even when a field is tapped. Override
-   naui's inline fonts without disabling the user's pinch-to-zoom. */
-input, textarea, select { font-size: 16px !important; }
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #15181c;
-    --surface: #1d2126;
-    --surface-2: #252a30;
-    --border: #333a42;
-    --user: #22324d;
-    --code: #262b31;
-    --warn: #e0a040;
-    --accent: #5b8ff0;
-  }
-}
+/* The page around naui's window. The screens are naui's widgets alone, the
+   same as in the iOS app, so nothing here styles them: this sheet only lets
+   the window fill the page, and styles the page shown without the token. */
 
 html, body { height: 100%; }
 
 body {
   margin: 0;
-  background: var(--bg);
   font: 15px/1.6 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  color-scheme: light dark;
 }
 
-/* The window fills the page; the timeline scrolls inside it. */
+/* The window fills the page; its pages scroll inside it. */
 [data-naui-window] {
   height: 100vh;
   /* What is visible now: on iOS, 100vh also counts the area under the
@@ -50,110 +19,12 @@ body {
   max-width: none !important;
   min-height: 0 !important;
 }
-.app, .content, .chat, .main, .setup { min-height: 0; min-width: 0; }
-.app { height: 100%; }
 
-.topbar { background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.topbar > * { flex-shrink: 0; white-space: nowrap; }
-.topbar > .summary { flex-shrink: 1; }
-/* The list of sessions: one full-width row each, the title first. */
-.sessions { max-width: 760px; width: 100%; box-sizing: border-box; margin: 0 auto; overflow-y: auto; }
-.home { max-width: 760px; width: 100%; box-sizing: border-box; margin: 0 auto; overflow-y: auto; }
-/* The settings: a long page of folded sections, the save bar kept in view. */
-.settings { max-width: 860px; width: 100%; box-sizing: border-box; margin: 0 auto; overflow-y: auto; }
-.settings > * { flex-shrink: 0; }
-.settings-bar { position: sticky; top: 0; z-index: 1; background: var(--bg); padding: 6px 0; flex-wrap: wrap; }
-.settings-section { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-sizing: border-box; padding: 4px 8px; }
-.settings-group, .settings-entry { border: 1px solid var(--border); border-radius: var(--radius); box-sizing: border-box; }
-.settings-entry { padding: 2px 8px; background: var(--surface-2); }
-.settings-area textarea, textarea.settings-area { min-height: 4.5em; font: inherit; resize: vertical; }
-/* A key: its name in a column on the left, its input on the right; the two
-   stack on a narrow screen. */
-.settings-heading { margin-top: 10px; }
-.settings-row { flex-wrap: wrap; align-items: center; row-gap: 2px; }
-.settings-name { width: 210px; flex-shrink: 0; font-size: 14px; }
-@media (max-width: 600px) { .settings-name { width: 100%; } .settings-name:empty { display: none; } }
-/* The page scrolls; its rows keep their height. */
-.home > *, .sessions > * { flex-shrink: 0; }
-.home .home-title { font-size: 1.4em; }
-.home .home-section { margin-top: 14px; font-size: 1.1em; }
-.home .feed-item { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-sizing: border-box; }
-.home .feed-actions { flex-wrap: wrap; }
-.home .session-item, .sessions .session-item { justify-content: flex-start; text-align: left; white-space: normal; box-sizing: border-box; max-width: 100%; }
-.summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
-.status { font-size: 13px; white-space: nowrap; }
-/* Moves while a turn runs. */
-.busy { height: 6px; accent-color: var(--accent); }
+/* Safari on iOS zooms into a focused field whose text is under 16px.
+   Keep this in the base styles: an iPad with a mouse/trackpad can report
+   hover/fine pointer capabilities even when a field is tapped. Override
+   naui's inline fonts without disabling the user's pinch-to-zoom. */
+input, textarea, select { font-size: 16px !important; }
 
-.setup { overflow-y: auto; }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-sizing: border-box; }
-
-.composer { background: var(--surface); border-top: 1px solid var(--border); flex-shrink: 0; }
-.composer textarea { font: inherit; resize: vertical; }
-.side { background: var(--surface); border-left: 1px solid var(--border); flex-shrink: 0; }
-.side .value { overflow-wrap: anywhere; }
-.info > * { align-self: start !important; }
-
-.timeline { box-sizing: border-box; }
-
-.bubble { max-width: 860px; border-radius: var(--radius); overflow-wrap: anywhere; box-sizing: border-box; }
-.bubble.user { align-self: flex-end; background: var(--user); white-space: pre-wrap; }
-.bubble.assistant { align-self: stretch; background: var(--surface); border: 1px solid var(--border); }
-.bubble.streaming span { white-space: pre-wrap; }
-.markdown { display: block !important; min-width: 0; max-width: 100%; }
-.markdown > :first-child { margin-top: 0; }
-.markdown > :last-child { margin-bottom: 0; }
-.markdown pre { background: var(--code); padding: 10px; border-radius: 6px; overflow-x: auto; }
-.markdown code { background: var(--code); padding: 1px 4px; border-radius: 4px; font-size: .92em; }
-.markdown pre code { background: none; padding: 0; }
-.markdown table { border-collapse: collapse; }
-.markdown th, .markdown td { border: 1px solid var(--border); padding: 4px 8px; }
-.markdown a { color: var(--accent); }
-.bubble .copy {
-  font-size: 12px !important;
-  padding: 1px 10px;
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  color: GrayText;
-  cursor: pointer;
-}
-.bubble .copy:hover { color: CanvasText; background: var(--surface-2); }
-
-.event { background: var(--surface-2); border-radius: 6px; padding: 2px 10px; font-size: 13px; box-sizing: border-box; }
-.event summary { cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.code {
-  display: block;
-  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-height: 360px;
-  overflow-y: auto;
-  background: var(--code);
-  border-radius: 6px;
-  padding: 8px;
-  margin: 4px 0;
-}
-.line { font-size: 13px; padding: 0 10px; }
-
-/* The work between messages: thinking, tool calls, and decisions. */
-.work { border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; font-size: 13px; box-sizing: border-box; }
-.work > summary { cursor: pointer; color: GrayText; }
-.work[open] > summary { margin-bottom: 6px; }
-.thought { display: block; white-space: pre-wrap; overflow-wrap: anywhere; color: GrayText; max-height: 360px; overflow-y: auto; margin: 4px 0; }
-
-.approval { background: var(--surface); border: 1px solid var(--warn); border-radius: var(--radius); box-sizing: border-box; }
-.approval.resolved { border-color: var(--border); }
-
+/* The page shown without the token (LOCKED_HTML). */
 .locked main { max-width: 520px; margin: 80px auto; padding: 0 16px; color: CanvasText; }
-
-@media (max-width: 860px) {
-  .side { display: none !important; }
-}
-
-/* A phone's header also holds the stop button while a turn runs. */
-@media (max-width: 480px) {
-  .busy { width: 32px !important; }
-  /* Room for the buttons; the session's folder and model are in its list. */
-  .topbar > .summary { display: none; }
-}

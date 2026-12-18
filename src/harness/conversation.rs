@@ -276,10 +276,13 @@ impl Turn {
     /// Run the turn with `input` until it ends or is cancelled. A cancelled
     /// turn is recorded as interrupted. Returns the conversation, which stays
     /// taken until it is dropped, with how the turn ended.
+    ///
+    /// `instructions` are added to the agent's for this turn only.
     pub async fn run(
         self,
         input: Vec<InputPart>,
         approval_request: Option<String>,
+        instructions: Option<String>,
     ) -> (OwnedMutexGuard<Conversation>, TurnOutcome) {
         let Self {
             mut conversation,
@@ -298,6 +301,7 @@ impl Turn {
             context: context.clone(),
             goal: None,
             approval_request,
+            instructions,
         };
         // A dropped sender cancels as well. Cancellation comes first, so a
         // turn cancelled before it ran does not start.
@@ -362,7 +366,7 @@ mod tests {
 
         // Cancelled before it ran, the turn does not start.
         assert!(turns.cancel());
-        let (conversation, outcome) = turn.run(Vec::new(), None).await;
+        let (conversation, outcome) = turn.run(Vec::new(), None, None).await;
         assert!(matches!(outcome, TurnOutcome::Cancelled(None)));
         assert_eq!(conversation.store.data().status, SessionStatus::Ready);
         drop(conversation);
@@ -382,7 +386,7 @@ mod tests {
             .unwrap();
         let turn = turns.start().unwrap();
         turns.cancel();
-        let (conversation, outcome) = turn.run(Vec::new(), None).await;
+        let (conversation, outcome) = turn.run(Vec::new(), None, None).await;
         assert!(matches!(outcome, TurnOutcome::Cancelled(None)));
         assert_eq!(conversation.store.data().status, SessionStatus::Failed);
     }

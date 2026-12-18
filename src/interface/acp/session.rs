@@ -33,8 +33,7 @@ use std::{
     sync::{Arc, Mutex, RwLock},
 };
 
-/// The environment name of sessions that take their permissions from the
-/// command line instead of a configured environment.
+/// The label of ACP sessions in their records.
 pub(super) const ACP_ENVIRONMENT: &str = "acp";
 /// The ids of the session's settings the editor may change.
 pub(super) const APPROVAL_OPTION: &str = "approval_mode";
@@ -52,17 +51,11 @@ pub(super) struct AcpSession {
     notifier: Notifier,
     updates: Arc<Mutex<Updates>>,
     turns: Turns,
-    /// The approval mode, which the editor may change at any time; `None`
-    /// when the session's environment sets it.
-    mode: Option<Arc<RwLock<ApprovalMode>>>,
-    /// The environment's approval mode, which `mode` leaves fixed.
-    fixed_mode: ApprovalMode,
+    /// The approval mode, which the editor may change at any time.
+    mode: Arc<RwLock<ApprovalMode>>,
     ask_user: Arc<dyn ApprovalHandler>,
-    /// The preset chosen in the editor, `default` for the environment's or
-    /// `[agent]`'s choice.
+    /// The preset chosen in the editor, `default` for `[agent]`'s choice.
     preset: Mutex<String>,
-    /// What the `default` preset stands for: the environment's choice.
-    base: Vec<ModelRequest>,
     /// The session's own MCP gateway, when the editor gave servers.
     own_mcp: Option<Arc<dyn McpGateway>>,
 }
@@ -76,10 +69,9 @@ impl AcpSession {
         cwd: &Path,
         mcp_servers: &[McpServer],
     ) -> Result<Arc<Self>> {
-        let (profile, selection, base) = resolve_profile(&bench, cwd)?;
+        let (profile, selection) = resolve_profile(&bench, cwd)?;
         let opening =
-            Opening::prepare(bench.harness, bench.config, profile, selection, &base).await?;
-        let fixed_mode = opening.profile.approval_mode;
+            Opening::prepare(bench.harness, bench.config, profile, selection, &[]).await?;
         let workspace = opening.profile.context.workspace.clone();
 
         let updates = Arc::new(Mutex::new(Updates::new(workspace.clone())));
@@ -87,8 +79,8 @@ impl AcpSession {
             notifier: notifier.clone(),
             updates: Arc::clone(&updates),
         });
-        let mode = (bench.options.environment.is_none()).then(|| Arc::new(RwLock::new(fixed_mode)));
-        let approval = approval_factory(&mode, fixed_mode, &ask_user, &opening.models.approval);
+        let mode = Arc::new(RwLock::new(opening.profile.approval_mode));
+        let approval = approval_factory(&mode, &ask_user, &opening.models.approval);
         let own_mcp = session_mcp(bench.config, mcp_servers, workspace.as_deref());
         let mcp = own_mcp.clone().unwrap_or_else(|| Arc::clone(bench.mcp));
         let events = (notifier.clone(), Arc::clone(&updates));
@@ -115,7 +107,6 @@ impl AcpSession {
             updates,
             turns: Turns::new(conversation),
             mode,
-            fixed_mode,
             ask_user,
             preset: Mutex::new(
                 bench
@@ -124,7 +115,6 @@ impl AcpSession {
                     .clone()
                     .unwrap_or_else(|| DEFAULT_PRESET.to_string()),
             ),
-            base,
             own_mcp,
         }))
     }
@@ -142,7 +132,7 @@ impl AcpSession {
         let session = Arc::clone(self);
         Ok(async move {
             lock(&session.updates).start_turn();
-            let (_conversation, outcome) = turn.run(input, approval_request).await;
+            let (_conversation, outcome) = turn.run(input, approval_request, None).await;
             for update in lock(&session.updates).finish_turn() {
                 session.notifier.update(update);
             }
@@ -175,11 +165,12 @@ impl AcpSession {
         }
     }
 
-    /// The approval modes, as ACP session modes; `None` when the
-    /// environment sets the mode.
+    /// The approval modes, as ACP session modes.
     pub(super) fn modes(&self) -> Option<SessionModeState> {
-        let mode = self.mode.as_ref()?;
-        let current = *mode.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = *self
+            .mode
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Some(SessionModeState::new(
             current.as_str(),
             ApprovalMode::NAMES
@@ -189,31 +180,28 @@ impl AcpSession {
         ))
     }
 
-    /// The settings the editor may change: the approval mode, unless the
-    /// environment sets it, and the preset, when the config has presets.
+    /// The settings the editor may change: the approval mode, and the
+    /// preset, when the config has presets.
     pub(super) fn config_options(&self, config: &AppConfig) -> Vec<SessionConfigOption> {
-        let mut options = Vec::new();
-        if let Some(mode) = &self.mode {
-            let current = *mode.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-            options.push(
-                SessionConfigOption::select(
-                    APPROVAL_OPTION,
-                    "Approval",
-                    current.as_str(),
-                    ApprovalMode::NAMES
-                        .iter()
-                        .map(|name| {
-                            SessionConfigSelectOption::new(*name, *name)
-                                .description(mode_description(name))
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .category(SessionConfigOptionCategory::Mode),
-            );
-        }
+        let current = *self
+            .mode
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut options = vec![SessionConfigOption::select(
+            APPROVAL_OPTION,
+            "Approval",
+            current.as_str(),
+            ApprovalMode::NAMES
+                .iter()
+                .map(|name| {
+                    SessionConfigSelectOption::new(*name, *name).description(mode_description(name))
+                })
+                .collect::<Vec<_>>(),
+        )
+        .category(SessionConfigOptionCategory::Mode)];
         if !config.presets.is_empty() {
             let default = config
-                .select_model(&self.base)
+                .select_model(&[])
                 .map(|selection| selection.describe())
                 .unwrap_or_default();
             let presets = std::iter::once(
@@ -244,11 +232,9 @@ impl AcpSession {
     /// Change the approval mode, from the next request on, even within a
     /// running turn.
     pub(super) fn set_mode(&self, name: &str) -> Result<()> {
-        let Some(mode) = &self.mode else {
-            bail!("the session's environment sets the approval mode");
-        };
         let next: ApprovalMode = name.parse().map_err(anyhow::Error::msg)?;
-        *mode
+        *self
+            .mode
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
         Ok(())
@@ -257,7 +243,7 @@ impl AcpSession {
     /// Continue the conversation with `preset`'s model. The roles follow
     /// it. Only between turns; nothing changes when a step fails.
     pub(super) fn set_preset(&self, config: &AppConfig, preset: &str) -> Result<()> {
-        let mut layers = self.base.clone();
+        let mut layers = Vec::new();
         if preset != DEFAULT_PRESET {
             config.preset(preset)?;
             layers.push(ModelRequest::preset(preset));
@@ -273,46 +259,36 @@ impl AcpSession {
         conversation.selection = switch_model(
             config,
             &layers,
-            &self.base,
+            &[],
             &mut conversation.connections,
             &mut conversation.agent,
             conversation.store.as_mut(),
-            |reviewer| {
-                approval_factory(&self.mode, self.fixed_mode, &self.ask_user, &reviewer)
-                    .build(reviewer)
-            },
+            |reviewer| approval_factory(&self.mode, &self.ask_user, &reviewer).build(reviewer),
         )?;
         *lock(&self.preset) = preset.to_string();
         Ok(())
     }
 }
 
-/// Builds the session's approval handler. A session whose mode the editor
-/// may change gets one that follows the mode; otherwise the environment's.
+/// Builds the session's approval handler, which follows the mode the
+/// editor chooses.
 fn approval_factory(
-    mode: &Option<Arc<RwLock<ApprovalMode>>>,
-    fixed: ApprovalMode,
+    mode: &Arc<RwLock<ApprovalMode>>,
     ask_user: &Arc<dyn ApprovalHandler>,
     reviewer: &ModelTarget,
 ) -> ApprovalFactory {
-    match mode {
-        Some(mode) => ApprovalFactory {
-            mode: ApprovalMode::Ask,
-            ask_user: Arc::new(SwitchableApproval {
-                mode: Arc::clone(mode),
-                handlers: ApprovalMode::ALL.map(|each| {
-                    ApprovalFactory {
-                        mode: each,
-                        ask_user: Arc::clone(ask_user),
-                    }
-                    .build(reviewer.clone())
-                }),
+    ApprovalFactory {
+        mode: ApprovalMode::Ask,
+        ask_user: Arc::new(SwitchableApproval {
+            mode: Arc::clone(mode),
+            handlers: ApprovalMode::ALL.map(|each| {
+                ApprovalFactory {
+                    mode: each,
+                    ask_user: Arc::clone(ask_user),
+                }
+                .build(reviewer.clone())
             }),
-        },
-        None => ApprovalFactory {
-            mode: fixed,
-            ask_user: Arc::clone(ask_user),
-        },
+        }),
     }
 }
 
@@ -366,12 +342,12 @@ fn stop_reason(result: &AgentResult) -> StopReason {
     }
 }
 
-/// The settings of a session's runs, its model, and the choice under it
-/// (the environment's), from the command line of `ano acp`.
+/// The settings of a session's runs and its model, from the command line
+/// of `ano acp`.
 fn resolve_profile(
     bench: &Workbench<'_>,
     cwd: &Path,
-) -> Result<(ExecutionProfile, ModelSelection, Vec<ModelRequest>)> {
+) -> Result<(ExecutionProfile, ModelSelection)> {
     let config = bench.config;
     let options = bench.options;
     if !cwd.is_absolute() {
@@ -392,51 +368,25 @@ fn resolve_profile(
             cwd.display()
         );
     }
-    let (mut profile, base) = match &options.environment {
-        Some(name) => {
-            let mut profile =
-                config.execution_profile(&options.user, name, &options.disabled_tools)?;
-            match &profile.context.workspace {
-                // The config chose the workspace; the editor must open it.
-                Some(workspace) => {
-                    let canonical = std::fs::canonicalize(workspace).with_context(|| {
-                        format!(
-                            "workspace of environment '{name}' cannot be accessed: {}",
-                            workspace.display()
-                        )
-                    })?;
-                    if canonical != cwd {
-                        bail!(
-                            "environment '{name}' works in {}, not {}",
-                            canonical.display(),
-                            cwd.display()
-                        );
-                    }
-                    profile.context.workspace = Some(canonical);
-                }
-                None => profile.context.workspace = Some(cwd),
-            }
-            (profile, vec![config.environment_request(name)?])
-        }
-        None => (
-            config.ad_hoc_profile(
-                &options.user,
-                ACP_ENVIRONMENT,
-                &options.disabled_tools,
-                Permissions {
-                    workspace: Some(cwd),
-                    allow_writes: options.allow_writes,
-                    allow_exec: options.allow_exec,
-                    approval_mode: options.approval_mode,
-                },
-            ),
-            Vec::new(),
-        ),
-    };
-    let mut layers = base.clone();
-    layers.extend(options.preset.as_deref().map(ModelRequest::preset));
+    let mut profile = config.ad_hoc_profile(
+        &options.user,
+        ACP_ENVIRONMENT,
+        &options.disabled_tools,
+        Permissions {
+            workspace: Some(cwd),
+            allow_writes: options.allow_writes,
+            allow_exec: options.allow_exec,
+            approval_mode: options.approval_mode,
+        },
+    );
+    let layers: Vec<_> = options
+        .preset
+        .as_deref()
+        .map(ModelRequest::preset)
+        .into_iter()
+        .collect();
     let selection = profile.choose_model(config, &layers)?;
-    Ok((profile, selection, base))
+    Ok((profile, selection))
 }
 
 /// The session's own MCP gateway: the configured servers and the ones the
@@ -636,7 +586,6 @@ mod tests {
     fn options() -> AcpOptions {
         AcpOptions {
             user: "default".into(),
-            environment: None,
             allow_writes: false,
             allow_exec: false,
             approval_mode: None,
@@ -649,7 +598,7 @@ mod tests {
         config: &AppConfig,
         options: &AcpOptions,
         cwd: &Path,
-    ) -> Result<(ExecutionProfile, ModelSelection, Vec<ModelRequest>)> {
+    ) -> Result<(ExecutionProfile, ModelSelection)> {
         let harness = Harness::bare(ToolRegistry::new());
         let mcp: Arc<dyn McpGateway> = Arc::new(McpPool::new(Vec::new()));
         let bench = Workbench {
@@ -663,7 +612,7 @@ mod tests {
 
     #[test]
     fn sessions_work_in_the_editors_folder_with_the_command_lines_permissions() {
-        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'\n[environments.review]\nallowed_tools = ['workspace_*']\n[environments.fixed]\nworkspace = '/'").unwrap();
+        let config = AppConfig::parse("[agent]\nmodel = 'gpt-main'\n[providers.local]\nbase_url = 'http://127.0.0.1:1234/v1'\nmodel = 'qwen'\n[presets.quick]\nprovider = 'local'").unwrap();
         let folder = tempfile::tempdir().unwrap();
         let canonical = std::fs::canonicalize(folder.path()).unwrap();
 
@@ -673,30 +622,13 @@ mod tests {
             preset: Some("quick".into()),
             ..options()
         };
-        let (profile, selection, base) = resolve(&config, &asked, folder.path()).unwrap();
+        let (profile, selection) = resolve(&config, &asked, folder.path()).unwrap();
         assert_eq!(profile.context.workspace, Some(canonical.clone()));
         assert_eq!(profile.context.environment, ACP_ENVIRONMENT);
         assert!(profile.context.allow_writes && !profile.context.allow_exec);
         assert_eq!(profile.approval_mode, ApprovalMode::Ask);
         assert_eq!(selection.choice.provider, "local");
-        assert!(base.is_empty());
 
-        let review = AcpOptions {
-            environment: Some("review".into()),
-            ..options()
-        };
-        let (profile, ..) = resolve(&config, &review, folder.path()).unwrap();
-        assert_eq!(profile.context.environment, "review");
-        assert_eq!(profile.context.workspace, Some(canonical));
-        assert!(!profile.policy.is_allowed("echo"));
-
-        // An environment with its own workspace works only there.
-        let fixed = AcpOptions {
-            environment: Some("fixed".into()),
-            ..options()
-        };
-        assert!(resolve(&config, &fixed, folder.path()).is_err());
-        assert!(resolve(&config, &fixed, Path::new("/")).is_ok());
         assert!(resolve(&config, &options(), Path::new("relative")).is_err());
         assert!(resolve(&config, &options(), &folder.path().join("missing")).is_err());
     }

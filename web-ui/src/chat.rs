@@ -4,14 +4,13 @@
 use crate::{
     api,
     app::App,
-    dom,
     events::EventStream,
+    platform,
     timeline::{self, one_line, pretty},
 };
 use naui::{
-    web::WebWidgetExt, Align, Button, EventResponse, Expander, GridCell, Key, KeyEvent, Label,
-    Orientation, Padding, Scroll, ScrollPolicy, Sizing, Stack, TextArea, TextColor, TextStyle,
-    Timer, Track, Widget,
+    Align, Button, EventResponse, Expander, GridCell, Key, KeyEvent, Label, Orientation, Padding,
+    Scroll, ScrollPolicy, Sizing, Stack, TextArea, TextColor, TextStyle, Timer, Track, Widget,
 };
 use serde_json::{json, Value};
 use std::{
@@ -49,7 +48,12 @@ pub struct Chat {
     sending: Cell<bool>,
     /// Stopping the turn was asked and it has not finished yet.
     cancelling: Cell<bool>,
+    /// The reply to the message sent from here is read aloud (in the iOS
+    /// app, when it reads replies).
+    speaking: Cell<bool>,
     stream: RefCell<Option<EventStream>>,
+    /// The copy and read-aloud buttons, which only the latest reply shows.
+    reply_actions: RefCell<Option<Stack>>,
 }
 
 struct Live {
@@ -71,6 +75,7 @@ struct Thought {
 }
 
 struct Approval {
+    frame: naui::Group,
     card: Stack,
     buttons: Stack,
     allow: Button,
@@ -88,29 +93,31 @@ impl Chat {
         timeline.set_padding(Padding::symmetric(20.0, 24.0));
         timeline.set_sizing(Sizing::fill_width());
         timeline.set_align(Align::Fill);
-        timeline.add_class("timeline");
         let scroll = ui.scroll()?;
         scroll.set_policy(ScrollPolicy::Never, ScrollPolicy::Auto);
         scroll.set_sizing(Sizing::fill());
         scroll.set_child(&timeline);
 
         let prompt = ui.text_area("")?;
-        prompt.set_placeholder("メッセージ（Enter で送信、Shift+Enter で改行）");
+        prompt.set_placeholder(if platform::IOS {
+            "メッセージ"
+        } else {
+            "メッセージ（Enter で送信、Shift+Enter で改行）"
+        });
         prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
         let send = ui.button("送信")?;
         let composer = ui.stack(Orientation::Horizontal)?;
         composer.set_spacing(10.0);
         composer.set_padding(Padding::symmetric(12.0, 24.0));
         composer.set_align(Align::End);
-        composer.add_class("composer");
         composer.append(&prompt);
         composer.append(&send);
 
         let main = ui.stack(Orientation::Vertical)?;
         main.set_sizing(Sizing::fill());
         main.set_align(Align::Fill);
-        main.add_class("main");
         main.append(&scroll);
+        main.append(&ui.separator(Orientation::Horizontal)?);
         main.append(&composer);
 
         let plan = ui.stack(Orientation::Vertical)?;
@@ -134,13 +141,14 @@ impl Chat {
         side_scroll.set_policy(ScrollPolicy::Never, ScrollPolicy::Auto);
         side_scroll.set_sizing(Sizing::fill_height().width(naui::Length::Fixed(300.0)));
         side_scroll.set_child(&side);
-        side_scroll.add_class("side");
+        let divider = ui.separator(Orientation::Vertical)?;
 
         let view = ui.stack(Orientation::Horizontal)?;
         view.set_sizing(Sizing::fill());
-        view.add_class("chat");
         view.append(&main);
+        view.append(&divider);
         view.append(&side_scroll);
+        narrow_side(app, &divider, &side_scroll)?;
 
         let chat = Rc::new(Self {
             app: Rc::downgrade(app),
@@ -159,7 +167,9 @@ impl Chat {
             running: Cell::new(false),
             sending: Cell::new(false),
             cancelling: Cell::new(false),
+            speaking: Cell::new(false),
             stream: RefCell::new(None),
+            reply_actions: RefCell::new(None),
         });
         chat.render_plan(&status["plan"]);
         chat.usage.set_text(&timeline::usage(&status["usage"]));
@@ -177,21 +187,25 @@ impl Chat {
         // Enter sends and Shift+Enter breaks the line; Esc stops the turn.
         // naui does not pass on the keys of an IME conversion, so Enter that
         // confirms one stays with the IME.
-        prompt.on_key_down({
-            let weak = weak.clone();
-            move |event: &KeyEvent| {
-                let Some(chat) = weak.upgrade() else {
-                    return EventResponse::Continue;
-                };
-                match event.key {
-                    Key::Enter if !event.modifiers.shift => chat.submit(),
-                    Key::Escape if chat.running.get() => chat.cancel(),
-                    _ => return EventResponse::Continue,
+        // A phone's keyboard has no Shift+Enter: Return breaks the line.
+        if !platform::IOS {
+            prompt.on_key_down({
+                let weak = weak.clone();
+                move |event: &KeyEvent| {
+                    let Some(chat) = weak.upgrade() else {
+                        return EventResponse::Continue;
+                    };
+                    match event.key {
+                        Key::Enter if !event.modifiers.shift => chat.submit(),
+                        Key::Escape if chat.running.get() => chat.cancel(),
+                        _ => return EventResponse::Continue,
+                    }
+                    EventResponse::Handled
                 }
-                EventResponse::Handled
-            }
-        });
+            });
+        }
         let stream = EventStream::open(
+            &app.ui.tasks(),
             &chat.id,
             {
                 let weak = weak.clone();
@@ -216,6 +230,14 @@ impl Chat {
         Ok(chat)
     }
 
+    /// Stop reading the reply aloud.
+    fn stop_speaking(&self) {
+        if self.speaking.replace(false) {
+            #[cfg(target_os = "ios")]
+            crate::device::stop_speaking();
+        }
+    }
+
     pub fn view(&self) -> &Stack {
         &self.view
     }
@@ -227,10 +249,6 @@ impl Chat {
 
     pub fn id(&self) -> &str {
         &self.id
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.running.get()
     }
 
     fn set_running(&self, running: bool) {
@@ -256,11 +274,18 @@ impl Chat {
         };
         // Until the turn starts (`turn_started`) or the request fails.
         self.sending.set(true);
+        self.stop_speaking();
         self.send.set_enabled(false);
         let chat = Rc::clone(self);
         app.spawn(async move {
             let path = format!("/api/sessions/{}/messages", chat.id);
-            match api::post(&path, &json!({ "text": text })).await {
+            // When replies are read aloud, ask for one that sounds right spoken.
+            #[cfg(target_os = "ios")]
+            let spoken = crate::device::reads_replies();
+            #[cfg(not(target_os = "ios"))]
+            let spoken = false;
+            let body = json!({ "text": text, "spoken": spoken });
+            match api::post(&path, &body).await {
                 // Keep what was typed while the message was being sent.
                 Ok(_) if chat.prompt.text() == text => chat.prompt.set_text(""),
                 Ok(_) => {}
@@ -282,6 +307,7 @@ impl Chat {
             return;
         };
         self.cancelling.set(true);
+        self.stop_speaking();
         let chat = Rc::clone(self);
         app.spawn(async move {
             let path = format!("/api/sessions/{}/cancel", chat.id);
@@ -335,7 +361,6 @@ impl Chat {
             body.set_sizing(Sizing::fill_width());
             expander.set_child(&body);
             expander.set_sizing(Sizing::fill_width());
-            expander.add_class("work");
             self.timeline.append(&expander);
             *work = Some(Work {
                 expander,
@@ -375,10 +400,12 @@ impl Chat {
             };
             label.set_wrap(true);
             label.set_selectable(true);
-            label.add_class("thought");
-            expander.set_child(&label);
+            label.set_color(TextColor::Secondary);
+            let Ok(capped) = capped(app, &label) else {
+                return;
+            };
+            expander.set_child(&capped);
             expander.set_sizing(Sizing::fill_width());
-            expander.add_class("event");
             self.add_work(app, &expander);
             *self.thought.borrow_mut() = Some(Thought {
                 expander,
@@ -431,13 +458,14 @@ impl Chat {
             "user_message" => {
                 self.live.borrow_mut().take();
                 self.end_work();
-                if let Ok(bubble) = bubble(&app, &["user"]) {
-                    if let Ok(label) = app.ui.label(text) {
-                        label.set_wrap(true);
-                        label.set_selectable(true);
-                        bubble.append(&label);
-                    }
-                    self.append(&bubble);
+                // The message sent from here: read its reply aloud.
+                #[cfg(target_os = "ios")]
+                if self.sending.get() {
+                    self.speaking.set(true);
+                    crate::device::begin_reply();
+                }
+                if let Ok(message) = user_message(&app, text) {
+                    self.append(&message);
                 }
             }
             "turn_started" => self.set_running(true),
@@ -470,7 +498,7 @@ impl Chat {
             }
             "reasoning_partial" => self.stream_thought(&app, text, false),
             "thinking" => self.show_thought(&app, text),
-            "message" => self.show_message(&app, event["html"].as_str().unwrap_or_default(), text),
+            "message" => self.show_message(&app, text),
             "agent" => self.agent_event(&app, &event["event"]),
             "approval_requested" => self.ask_approval(&app, event),
             "approval_resolved" => self.resolve_approval(
@@ -483,7 +511,7 @@ impl Chat {
                 // Replacing the view drops this stream, which must not
                 // happen inside its own callback.
                 let app = Rc::clone(&app);
-                app.clone().spawn(async move { app.show_sessions().await });
+                app.clone().spawn(async move { app.resume().await });
             }
             _ => {}
         }
@@ -491,12 +519,20 @@ impl Chat {
 
     /// Show streamed `text`, added to or replacing what came so far.
     fn stream_text(&self, app: &App, text: &str, append: bool) {
+        self.stream_text_shown(app, text, append);
+        #[cfg(target_os = "ios")]
+        if self.speaking.get() {
+            if let Some(live) = self.live.borrow().as_ref() {
+                crate::device::reply(&live.text, false);
+            }
+        }
+    }
+
+    fn stream_text_shown(&self, app: &App, text: &str, append: bool) {
         let mut live = self.live.borrow_mut();
         if live.is_none() {
             self.end_work();
-            let (Ok(bubble), Ok(label)) =
-                (bubble(app, &["assistant", "streaming"]), app.ui.label(""))
-            else {
+            let (Ok(bubble), Ok(label)) = (bubble(app), app.ui.label("")) else {
                 return;
             };
             label.set_wrap(true);
@@ -521,19 +557,22 @@ impl Chat {
         }
     }
 
-    /// A complete message, as HTML, with a button that copies its Markdown
-    /// `text`; it takes the place of the streamed text.
-    fn show_message(&self, app: &App, html: &str, text: &str) {
+    /// A complete message, its Markdown `text` laid out, with a button that
+    /// copies it; it takes the place of the streamed text.
+    fn show_message(&self, app: &App, text: &str) {
+        #[cfg(target_os = "ios")]
+        if self.speaking.get() {
+            crate::device::reply(text, true);
+        }
         self.end_work();
         let following = self.following();
         let bubble = match self.live.borrow_mut().take() {
             Some(live) => {
                 live.bubble.clear();
-                live.bubble.remove_class("streaming");
                 live.bubble
             }
             None => {
-                let Ok(bubble) = bubble(app, &["assistant"]) else {
+                let Ok(bubble) = bubble(app) else {
                     return;
                 };
                 self.timeline.append(&bubble);
@@ -542,15 +581,29 @@ impl Chat {
         };
         if let Ok(body) = app.ui.stack(Orientation::Vertical) {
             body.set_sizing(Sizing::fill_width());
-            body.add_class("markdown");
-            dom::set_html(&body, html);
+            body.set_align(Align::Fill);
+            platform::show_markdown(&app.ui, &body, text);
             bubble.append(&body);
         }
         // The browser allows the clipboard only on https and this computer;
         // elsewhere the reader selects the text.
-        if dom::secure_context() {
-            if let Ok(copy) = copy_button(app, text) {
-                bubble.append(&copy);
+        let buttons = app.ui.stack(Orientation::Horizontal);
+        if let Ok(buttons) = buttons {
+            buttons.set_spacing(8.0);
+            if platform::can_copy() {
+                if let Ok(copy) = copy_button(app, text) {
+                    buttons.append(&copy);
+                }
+            }
+            #[cfg(target_os = "ios")]
+            if let Ok(speak) = crate::device::speak_button(app, text) {
+                buttons.append(&speak);
+            }
+            if !buttons.is_empty() {
+                bubble.append(&buttons);
+                if let Some(earlier) = self.reply_actions.borrow_mut().replace(buttons) {
+                    earlier.set_visible(false);
+                }
             }
         }
         if following {
@@ -564,7 +617,6 @@ impl Chat {
             return;
         };
         expander.set_sizing(Sizing::fill_width());
-        expander.add_class("event");
         if let Ok(label) = code(app, body) {
             expander.set_child(&label);
         }
@@ -674,19 +726,17 @@ impl Chat {
         self.end_work();
         let id = event["id"].as_str().unwrap_or_default().to_string();
         let build = || -> naui::Result<Approval> {
-            let card = app.ui.stack(Orientation::Vertical)?;
-            card.set_spacing(6.0);
-            card.set_padding(Padding::symmetric(10.0, 14.0));
-            card.set_sizing(Sizing::fill_width());
-            card.set_align(Align::Start);
-            card.add_class("approval");
-            let heading = app.ui.label(if event["mcp"] == true {
+            let frame = app.ui.group(if event["mcp"] == true {
                 "MCP の呼び出しの承認"
             } else {
                 "tool の実行の承認"
             })?;
-            heading.set_style(TextStyle::Heading);
-            card.append(&heading);
+            frame.set_sizing(Sizing::fill_width());
+            let card = app.ui.stack(Orientation::Vertical)?;
+            card.set_spacing(6.0);
+            card.set_sizing(Sizing::fill_width());
+            card.set_align(Align::Start);
+            frame.set_child(&card);
             let target = app.ui.label(&format!(
                 "対象: {}",
                 event["target"].as_str().unwrap_or_default()
@@ -719,6 +769,7 @@ impl Chat {
             buttons.append(&deny);
             card.append(&buttons);
             Ok(Approval {
+                frame,
                 card,
                 buttons,
                 allow,
@@ -726,7 +777,7 @@ impl Chat {
             })
         };
         if let Ok(approval) = build() {
-            self.append(&approval.card);
+            self.append(&approval.frame);
             // Once the card is in the page, where it can take the focus.
             approval.allow.request_focus();
             self.approvals.borrow_mut().insert(id, approval);
@@ -759,7 +810,6 @@ impl Chat {
         let Some(approval) = self.approvals.borrow_mut().remove(id) else {
             return;
         };
-        approval.card.add_class("resolved");
         let card = &approval.card;
         if let Some(index) = (0..card.len()).last() {
             card.remove(index);
@@ -782,9 +832,7 @@ impl Chat {
 
     fn finish_turn(self: &Rc<Self>, event: &Value) {
         self.end_work();
-        if let Some(live) = self.live.borrow_mut().take() {
-            live.bubble.remove_class("streaming");
-        }
+        self.live.borrow_mut().take();
         self.set_running(false);
         self.usage.set_text(&timeline::usage(&event["usage"]));
         if event["cancelled"] == true {
@@ -885,6 +933,46 @@ impl Chat {
     }
 }
 
+impl Drop for Chat {
+    fn drop(&mut self) {
+        // Another view takes the place of this one.
+        self.stop_speaking();
+    }
+}
+
+/// On a narrow screen (a phone), only the conversation: the plan, usage,
+/// and settings beside it are left out.
+fn narrow_side(app: &App, divider: &naui::Separator, side_scroll: &Scroll) -> naui::Result<()> {
+    const WIDE: f64 = 760.0;
+    let layout = {
+        let (divider, side_scroll) = (divider.clone(), side_scroll.clone());
+        move |width: f64| {
+            let wide = width >= WIDE;
+            divider.set_visible(wide);
+            side_scroll.set_visible(wide);
+        }
+    };
+    // The sidebar beside the conversation takes its share of the window.
+    let width = {
+        let (window, sidebar) = (app.window.clone(), app.sidebar.clone());
+        move || {
+            let beside = if sidebar.is_collapsed() {
+                0.0
+            } else {
+                sidebar.width()
+            };
+            window.size().0 - beside
+        }
+    };
+    layout(width());
+    app.window.on_resize({
+        let (layout, width) = (layout.clone(), width.clone());
+        move |_| layout(width())
+    });
+    app.sidebar.on_collapse(move |_| layout(width()));
+    Ok(())
+}
+
 fn heading(app: &App, text: &str) -> naui::Result<Label> {
     let label = app.ui.label(text)?;
     label.set_style(TextStyle::Heading);
@@ -892,16 +980,48 @@ fn heading(app: &App, text: &str) -> naui::Result<Label> {
     Ok(label)
 }
 
-fn bubble(app: &App, classes: &[&str]) -> naui::Result<Stack> {
+/// A reply: the width of the timeline, without a frame.
+fn bubble(app: &App) -> naui::Result<Stack> {
     let bubble = app.ui.stack(Orientation::Vertical)?;
     bubble.set_spacing(6.0);
-    bubble.set_padding(Padding::symmetric(10.0, 14.0));
-    bubble.set_align(Align::Start);
-    bubble.add_class("bubble");
-    for class in classes {
-        bubble.add_class(class);
-    }
+    bubble.set_sizing(Sizing::fill_width());
+    bubble.set_align(Align::Fill);
     Ok(bubble)
+}
+
+/// The widest a message the user sent gets, so that it sits on the right.
+const USER_MESSAGE_WIDTH: f64 = 520.0;
+
+/// A message the user sent: in a frame, which the replies have not, on the
+/// right and as wide as its text.
+fn user_message(app: &App, text: &str) -> naui::Result<Stack> {
+    let label = app.ui.label(text)?;
+    label.set_wrap(true);
+    label.set_selectable(true);
+    let frame = app.ui.group("")?;
+    frame.set_sizing(Sizing::new().max_width(USER_MESSAGE_WIDTH));
+    frame.set_child(&label);
+    let row = app.ui.stack(Orientation::Vertical)?;
+    row.set_sizing(Sizing::fill_width());
+    row.set_align(Align::End);
+    // A long message keeps a margin on the left, so it still reads as the
+    // user's on a narrow screen.
+    row.set_padding(Padding {
+        start: 48.0,
+        ..Padding::ZERO
+    });
+    row.append(&frame);
+    Ok(row)
+}
+
+/// `widget` with its height capped, scrolling inside past that: a long
+/// thought or a tool's output does not push the conversation away.
+fn capped(app: &App, widget: &dyn Widget) -> naui::Result<Scroll> {
+    let scroll = app.ui.scroll()?;
+    scroll.set_policy(ScrollPolicy::Never, ScrollPolicy::Auto);
+    scroll.set_sizing(Sizing::fill_width().max_height(360.0));
+    scroll.set_child(widget);
+    Ok(scroll)
 }
 
 /// A line of text in the timeline or the work log, which the reader can
@@ -911,17 +1031,16 @@ fn line(app: &App, text: &str, color: TextColor) -> naui::Result<Label> {
     label.set_wrap(true);
     label.set_selectable(true);
     label.set_color(color);
-    label.add_class("line");
     Ok(label)
 }
 
-/// `text` in a monospaced block: a tool's arguments or output.
-fn code(app: &App, text: &str) -> naui::Result<Label> {
+/// `text` in a block of its own: a tool's arguments or output.
+fn code(app: &App, text: &str) -> naui::Result<Scroll> {
     let label = app.ui.label(text)?;
     label.set_wrap(true);
     label.set_selectable(true);
-    label.add_class("code");
-    Ok(label)
+    label.set_style(TextStyle::Caption);
+    capped(app, &label)
 }
 
 /// How long the copy button says how copying went.
@@ -930,9 +1049,11 @@ const COPY_TOOLTIP: &str = "回答を Markdown でコピーします";
 
 /// A button that copies `text` and says for a moment whether it could.
 fn copy_button(app: &App, text: &str) -> naui::Result<Button> {
-    let button = app.ui.button("コピー")?;
+    // アイコンだけのボタン。名前は読み上げソフトに、説明はポインタに出す。
+    let button = app.ui.button("")?;
+    button.set_icon(Some(naui::ToolbarIcon::Copy));
+    button.set_accessible_label(Some("コピー"));
     button.set_tooltip(Some(COPY_TOOLTIP));
-    button.add_class("copy");
     let clipboard = app.ui.clipboard();
     let tasks = app.ui.tasks();
     let text = text.to_string();
@@ -956,7 +1077,7 @@ fn copy_button(app: &App, text: &str) -> naui::Result<Button> {
                 }
                 let restored = button.clone();
                 *reset.borrow_mut() = Some(tasks.after(COPY_FEEDBACK, move || {
-                    restored.set_text("コピー");
+                    restored.set_text("");
                     restored.set_tooltip(Some(COPY_TOOLTIP));
                 }));
             });
@@ -976,7 +1097,6 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .join("・");
     let rows = [
         ("作業フォルダ", text("workspace")),
-        ("環境", text("environment")),
         ("モデル", text("model")),
         ("接続先", text("endpoint")),
         (
@@ -995,7 +1115,9 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
     ];
     let grid = app.ui.grid()?;
     grid.set_spacing(10.0, 4.0);
-    grid.add_class("info");
+    // In the browser an `Auto` column of labels that do not wrap gets no
+    // width, so the names' column has one of its own.
+    grid.set_column_track(0, Track::Fixed(96.0));
     grid.set_column_track(1, Track::FILL);
     grid.set_sizing(Sizing::fill_width());
     for (row, (name, value)) in rows.into_iter().enumerate() {
@@ -1004,7 +1126,6 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         let value = app.ui.label(&value)?;
         value.set_wrap(true);
         value.set_selectable(true);
-        value.add_class("value");
         grid.attach(&name, GridCell::new(0, row));
         grid.attach(&value, GridCell::new(1, row));
     }

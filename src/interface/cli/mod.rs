@@ -114,7 +114,7 @@ enum Command {
     Spaces(spaces::SpacesArgs),
 }
 
-/// Options shared by `run` and `chat`: environment, permissions, model, and
+/// Options shared by `run` and `chat`: workspace, permissions, model, and
 /// conversation persistence.
 #[derive(Debug, Args)]
 struct AgentOptions {
@@ -181,12 +181,16 @@ struct AgentOptions {
     #[arg(
         long,
         value_name = "MODE",
-        conflicts_with_all = ["auto_approve_mcp", "non_interactive", "environment"],
+        conflicts_with_all = ["auto_approve_mcp", "non_interactive"],
         help = "How MCP approval requests are answered: ask, auto (a reviewer model decides and asks only when unsure), allow, or deny"
     )]
     approval_mode: Option<ApprovalMode>,
 
-    #[arg(long, conflicts_with_all = ["non_interactive", "environment"], help = "Approve remote MCP calls automatically (same as --approval-mode allow)")]
+    #[arg(
+        long,
+        conflicts_with = "non_interactive",
+        help = "Approve remote MCP calls automatically (same as --approval-mode allow)"
+    )]
     auto_approve_mcp: bool,
 
     #[arg(long, help = "Deny remote MCP approval requests without prompting")]
@@ -195,31 +199,21 @@ struct AgentOptions {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Workspace root exposed to workspace tools",
-        conflicts_with = "environment"
+        help = "Workspace root exposed to workspace tools"
     )]
     workspace: Option<PathBuf>,
 
     #[arg(
         long,
-        conflicts_with = "environment",
         help = "Allow workspace_write, workspace_edit, workspace_move, and workspace_delete to modify files"
     )]
     allow_writes: bool,
 
     #[arg(
         long,
-        conflicts_with = "environment",
         help = "Allow workspace_exec to run shell commands in the workspace (each command needs approval)"
     )]
     allow_exec: bool,
-
-    #[arg(
-        long,
-        value_name = "NAME",
-        help = "Use a configured environment and its tool restrictions"
-    )]
-    environment: Option<String>,
 
     #[arg(
         long,
@@ -285,13 +279,6 @@ struct SessionArgs {
 struct ToolsArgs {
     #[arg(long = "disable-tool", value_name = "NAME")]
     disabled_tools: Vec<String>,
-
-    #[arg(
-        long,
-        value_name = "NAME",
-        help = "Filter tools using a configured environment"
-    )]
-    environment: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -354,21 +341,12 @@ struct WebArgs {
 struct AcpArgs {
     #[arg(
         long,
-        value_name = "NAME",
-        help = "Use a configured environment's permissions, tool restrictions, and approval mode"
-    )]
-    environment: Option<String>,
-
-    #[arg(
-        long,
-        conflicts_with = "environment",
         help = "Allow workspace_write, workspace_edit, workspace_move, and workspace_delete to modify files"
     )]
     allow_writes: bool,
 
     #[arg(
         long,
-        conflicts_with = "environment",
         help = "Allow workspace_exec to run shell commands in the workspace (each command needs approval)"
     )]
     allow_exec: bool,
@@ -376,7 +354,6 @@ struct AcpArgs {
     #[arg(
         long,
         value_name = "MODE",
-        conflicts_with = "environment",
         help = "How calls that need approval are answered at first: ask (in the editor), auto, allow, or deny; the editor can change it per session"
     )]
     approval_mode: Option<ApprovalMode>,
@@ -601,7 +578,6 @@ fn restart_web(token: Option<String>) -> Result<()> {
 async fn acp(config: AppConfig, user: String, args: AcpArgs, registry: ToolRegistry) -> Result<()> {
     let options = acp::AcpOptions {
         user,
-        environment: args.environment,
         allow_writes: args.allow_writes,
         allow_exec: args.allow_exec,
         approval_mode: args.approval_mode,

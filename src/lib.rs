@@ -54,10 +54,10 @@ pub use config::{
 pub use domain::{
     automation::{AutomationEvent, Priority, Trust},
     compaction::CompactionRecord,
-    environment::{CheckConfig, EnvironmentConfig},
     mcp::{McpApprovalMode, McpServerConfig, McpToolCatalog, McpTransport},
     plan::{PlanStep, RunOutcome, StepStatus, TaskPlan, TASK_PLAN_NAME},
     policy::UserPolicy,
+    run::{CheckConfig, RunSettings},
     session::{ModelChoice, SessionBinding, SessionData, SessionStatus},
     tool::{ToolContext, ToolDefinition, DELEGATE_TASK_NAME, TOOL_SEARCH_NAME},
     usage::{ApiOperation, StopReason, UsageSummary},

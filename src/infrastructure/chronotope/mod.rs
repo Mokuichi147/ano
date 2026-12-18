@@ -1,5 +1,6 @@
 //! chronotope の原文履歴。ローカルへの保存を先に確定し、HTTP で再送可能な同期を行う。
 
+mod embedded;
 mod journal;
 #[cfg(test)]
 mod tests;
@@ -29,11 +30,28 @@ use std::{
     time::Duration,
 };
 
+/// Where the history goes: a chronotope server, or chronotope opened in
+/// ano's own process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryMode {
+    /// chronotope opened in the process, keeping its data in `store_dir`.
+    Embedded,
+    /// The chronotope server at `base_url`.
+    Server,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HistorySettings {
     pub enabled: bool,
+    /// Omitted, ano sends to the server; the iOS app opens chronotope itself
+    /// while `base_url` is the default.
+    pub mode: Option<HistoryMode>,
     pub base_url: String,
+    /// Where the embedded chronotope keeps its data. Omitted, the OS's data
+    /// directory (`default_store_dir`).
+    pub store_dir: Option<PathBuf>,
     /// 未送信イベントのキュー。省略時は OS のデータディレクトリの `history`
     /// （[`default_history_dir`]）。
     pub data_dir: Option<PathBuf>,
@@ -48,7 +66,9 @@ impl Default for HistorySettings {
             // Off unless turned on: it needs a chronotope server, and
             // without one the raw history piles up in the data directory.
             enabled: false,
+            mode: None,
             base_url: "http://127.0.0.1:7878".into(),
+            store_dir: None,
             data_dir: None,
             principal: "ano".into(),
             token_env: None,
@@ -75,14 +95,31 @@ impl HistorySettings {
         HeaderValue::from_str(&self.principal)
             .context("history.principal がヘッダーに使用できません")?;
         if self.timeout_secs == 0
-            || self
-                .data_dir
-                .as_ref()
-                .is_some_and(|dir| dir.as_os_str().is_empty())
+            || [&self.data_dir, &self.store_dir]
+                .into_iter()
+                .flatten()
+                .any(|dir| dir.as_os_str().is_empty())
         {
-            bail!("history.timeout_secs は正の数、data_dir は空でないパスにしてください");
+            bail!(
+                "history.timeout_secs は正の数、data_dir と store_dir は空でないパスにしてください"
+            );
         }
         Ok(())
+    }
+
+    /// Whether chronotope is opened in the process rather than asked at `base_url`.
+    pub fn embedded(&self) -> bool {
+        self.mode == Some(HistoryMode::Embedded)
+    }
+
+    /// `store_dir`, or the default when it is omitted.
+    pub fn store_dir(&self) -> Result<PathBuf> {
+        match &self.store_dir {
+            Some(dir) => Ok(dir.clone()),
+            None => default_store_dir().context(
+                "OS のデータディレクトリを取得できません。history.store_dir を指定してください",
+            ),
+        }
     }
 
     /// `data_dir`, or the default when it is omitted.
@@ -114,9 +151,23 @@ pub fn default_history_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "ano").map(|dirs| dirs.data_dir().join("history"))
 }
 
+/// The OS's data directory's `chronotope`, where the embedded chronotope
+/// keeps its data, shared by the ano commands and the desktop app.
+pub fn default_store_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "ano").map(|dirs| dirs.data_dir().join("chronotope"))
+}
+
+/// iOS がアプリのデータの場所を `from` から `to` に移したとき、`settings` の保存先にある
+/// 会話の作業フォルダを付け替える。
+pub fn relocate_history(settings: &HistorySettings, from: &Path, to: &Path) -> Result<()> {
+    journal::relocate(&settings.data_dir()?, from, to)
+}
+
 pub struct Chronotope {
     settings: HistorySettings,
     data_dir: PathBuf,
+    /// The embedded chronotope's data, when it is opened in the process.
+    store_dir: Option<PathBuf>,
     client: Client,
 }
 
@@ -124,13 +175,19 @@ impl Chronotope {
     pub fn new(settings: HistorySettings) -> Result<Self> {
         settings.validate()?;
         let data_dir = settings.data_dir()?;
+        let store_dir = if settings.embedded() {
+            Some(std::path::absolute(settings.store_dir()?)?)
+        } else {
+            None
+        };
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-chronotope-principal",
             HeaderValue::from_str(&settings.principal)?,
         );
         headers.insert("x-chronotope-kind", HeaderValue::from_static("agent"));
-        if let Some(name) = &settings.token_env {
+        // 内蔵ではトークンを送らないので、環境変数が無くても止めない。
+        if let Some(name) = settings.token_env.as_ref().filter(|_| store_dir.is_none()) {
             let token = std::env::var(name)
                 .with_context(|| format!("履歴用の認証環境変数 {name} がありません"))?;
             if token.is_empty() {
@@ -150,6 +207,7 @@ impl Chronotope {
         Ok(Self {
             settings,
             data_dir,
+            store_dir,
             client,
         })
     }
@@ -191,18 +249,42 @@ impl Chronotope {
     }
 
     async fn post(&self, user: &str, path: &str, body: &Value) -> Result<Value> {
-        let response = self
-            .client
-            .post(format!(
-                "{}/v1/{path}",
-                self.settings.base_url.trim_end_matches('/')
-            ))
-            .header("x-chronotope-on-behalf-of", HeaderValue::from_str(user)?)
-            .json(body)
-            .send()
-            .await
-            .context("chronotope に接続できません")?;
-        let status = response.status();
+        let user = HeaderValue::from_str(user)?;
+        let (status, bytes) = match &self.store_dir {
+            Some(dir) => {
+                let headers = [
+                    ("x-chronotope-principal", self.settings.principal.as_str()),
+                    ("x-chronotope-kind", "agent"),
+                    ("x-chronotope-on-behalf-of", user.to_str()?),
+                ];
+                embedded::post(dir, path, &headers, serde_json::to_vec(body)?).await?
+            }
+            None => {
+                let response = self
+                    .client
+                    .post(format!(
+                        "{}/v1/{path}",
+                        self.settings.base_url.trim_end_matches('/')
+                    ))
+                    .header("x-chronotope-on-behalf-of", user)
+                    .json(body)
+                    .send()
+                    .await
+                    .context("chronotope に接続できません")?;
+                let status = response.status().as_u16();
+                // 失敗した応答の本文は読まない。
+                let bytes = if response.status().is_success() {
+                    response
+                        .bytes()
+                        .await
+                        .context("chronotope の応答を読めません")?
+                        .to_vec()
+                } else {
+                    Vec::new()
+                };
+                (axum::http::StatusCode::from_u16(status)?, bytes)
+            }
+        };
         // エラー本文に履歴や認証情報が含まれていてもログへ流さない。
         if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
             return Err(Rejected(status.as_u16()).into());
@@ -210,10 +292,8 @@ impl Chronotope {
         if !status.is_success() {
             bail!("chronotope が HTTP {} を返しました", status.as_u16());
         }
-        let value: Value = response
-            .json()
-            .await
-            .context("chronotope の JSON 応答が不正です")?;
+        let value: Value =
+            serde_json::from_slice(&bytes).context("chronotope の JSON 応答が不正です")?;
         if value.get("error").is_some_and(|v| !v.is_null()) {
             bail!("chronotope が操作エラーを返しました");
         }

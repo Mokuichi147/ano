@@ -166,7 +166,9 @@ pub(super) fn register(registry: &ToolRegistry) -> Result<()> {
     )?;
     // Moves, deletes, and commits share the lock, so they never race an edit.
     super::manage::register(registry, Arc::clone(&mutations))?;
-    super::git::register(registry, mutations)?;
+    if super::CAN_START_PROCESSES {
+        super::git::register(registry, mutations)?;
+    }
     Ok(())
 }
 
@@ -534,7 +536,7 @@ async fn workspace_edit(
     guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<Value> {
     if !context.allow_writes {
-        bail!("workspace_edit requires allow_writes for this environment");
+        bail!("workspace_edit requires allow_writes for this run");
     }
     let relative = relative_path(
         arguments["path"]

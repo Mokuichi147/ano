@@ -133,7 +133,7 @@ const AGENT: &[Field] = &[
     field(
         "approval_mode",
         "承認モード",
-        "MCP の呼び出しとコマンド実行の承認の答え方（環境を使わない実行と ano web の既定）",
+        "MCP の呼び出しとコマンド実行の承認の答え方（ano run・ano chat と ano web の既定）",
         Kind::Choice {
             options: APPROVAL_MODES,
         },
@@ -293,16 +293,16 @@ const CHECK: &[Field] = &[
     field("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
 ];
 
-const ENVIRONMENT: &[Field] = &[
-    field("workspace", "作業フォルダ", "相対パスは設定ファイルのフォルダから。空欄は CLI の実行フォルダ", Kind::Text),
+/// What an unattended run may do: the `run` of a rule and of `[webhook]`.
+const RUN: &[Field] = &[
+    field("workspace", "作業フォルダ", "相対パスは設定ファイルのフォルダから。空欄は作業フォルダなし", Kind::Text),
     field("preset", "プリセット", "", Kind::Text),
     field("provider", "接続先", "", Kind::Text),
     field("model", "モデル", "", Kind::Text),
     field("reasoning_effort", "推論の強さ", "", Kind::Choice { options: REASONING_EFFORTS }),
     field("allow_writes", "ファイルの書き込み", "", Kind::Bool),
     field("allow_exec", "コマンドの実行", "workspace_exec でシェルのコマンドを実行します（サンドボックスなし）", Kind::Bool),
-    field("approval_mode", "承認モード", "環境の既定は deny（Webhook の作業には尋ねる相手がいないため）", Kind::Choice { options: APPROVAL_MODES }),
-    field("auto_approve_mcp", "MCP を自動で承認", "", Kind::Bool),
+    field("approval_mode", "承認モード", "既定は deny（無人の作業には尋ねる相手がいないため）", Kind::Choice { options: APPROVAL_MODES }),
     field("allowed_tools", "使ってよい tool", "空欄は制限なし", Kind::Strings),
     field("disabled_tools", "使わない tool", "", Kind::Strings),
     field("instructions", "追加の指示", "", Kind::LongText),
@@ -447,6 +447,12 @@ const WEBHOOK: &[Field] = &[
         "",
         Kind::Integer,
     ),
+    field(
+        "run",
+        "署名付きの依頼の作業",
+        "POST で届いた作業が使う作業フォルダ・権限・モデル。依頼の側からは変えられません",
+        Kind::Table { fields: RUN },
+    ),
 ];
 
 const APPROVALS: &[Field] = &[
@@ -532,7 +538,12 @@ const RULE: &[Field] = &[
         Kind::LongText,
     ),
     field("goal", "完了条件", "", Kind::Text),
-    field("environment", "環境", "作業を実行する環境", Kind::Text),
+    field(
+        "run",
+        "作業の権限",
+        "作業が使う作業フォルダ・権限・モデル。書かないものは許しません",
+        Kind::Table { fields: RUN },
+    ),
     field("user", "ユーザー", "", Kind::Text),
     field("notify", "通知先", "", Kind::Strings),
     field(
@@ -581,8 +592,10 @@ const AUTOMATION: &[Field] = &[
 ];
 
 const HISTORY: &[Field] = &[
-    field("enabled", "使う", "chronotope のサーバーが要るため、ほかの機能と違って既定は無効です。有効にすると記事の出来事も動きます", Kind::Bool),
-    field("base_url", "chronotope の URL", "", Kind::Text),
+    field("enabled", "使う", "履歴が保存先に溜まり続けるため、ほかの機能と違って既定は無効です。有効にすると記事の出来事も動きます", Kind::Bool),
+    field("mode", "chronotope の場所", "embedded は ano の中で chronotope を開き、store_dir に保存します（サーバーは要りません）。server は base_url の chronotope に送ります。空欄はサーバー（iOS アプリでは、base_url が既定のままなら内蔵）", Kind::Choice { options: &["embedded", "server"] }),
+    field("store_dir", "内蔵の保存先", "mode = embedded のときの chronotope のデータ。空欄は OS 標準のデータディレクトリ。ano のほかのコマンドやアプリ、chronotope serve と同じ場所を同時に使えます", Kind::Text),
+    field("base_url", "chronotope の URL", "mode = server のときの送り先", Kind::Text),
     field("principal", "主体", "", Kind::Text),
     field("token_env", "トークンの環境変数", "", Kind::Text),
     field("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
@@ -610,7 +623,6 @@ pub const SCHEMA: &[Field] = &[
     field("api", "既定の接続先 [api]", "[providers] で名前を付けない接続先", Kind::Table { fields: API }),
     field("providers", "接続先", "名前を付けた接続先。--provider・/provider・プリセットで選びます", Kind::Named { fields: PROVIDER }),
     field("presets", "プリセット", "接続先・モデル・推論の強さの組", Kind::Named { fields: PRESET }),
-    field("environments", "環境", "ano run --environment と Webhook の作業が使う権限と作業フォルダ", Kind::Named { fields: ENVIRONMENT }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     field("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
     field("history", "会話の履歴（chronotope）", "会話の原文を chronotope に保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
@@ -623,6 +635,7 @@ pub const SCHEMA: &[Field] = &[
     field("spaces", "スペース", "", Kind::Table { fields: feature!("頼まれてエージェントが作る小さなページです") }),
     field("events", "記事の出来事", "", Kind::Table { fields: feature!("記事が告げる日付の決まった出来事を保存します。会話の履歴が無効の間は動きません") }),
     field("agenda", "予定の候補", "", Kind::Table { fields: &[field("enabled", "使う", "会話で話した予定をリマインダーの候補としてフィードに残します。フィードかルーティンが無効の間は動きません", Kind::Bool)] }),
+    field("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }),
     field("webhook", "Webhook（ano serve）", "", Kind::Table { fields: WEBHOOK }),
     field("automation", "自動化（ano serve）", "イベントを受けて無視・通知・作業のどれにするかを決めます", Kind::Table { fields: AUTOMATION }),
 ];
@@ -669,13 +682,7 @@ pub fn defaults() -> Value {
             "timeout_secs": api.timeout_secs,
             "max_retries": api.max_retries,
         }},
-        "environments": {"*": {
-            "allow_writes": false,
-            "allow_exec": false,
-            "auto_approve_mcp": false,
-            "approval_mode": "deny",
-            "checks": {"*": {"timeout_secs": 90}},
-        }},
+        "checks": {"*": {"timeout_secs": 90}},
         "mcp_servers": {"*": {
             "transport": "responses",
             "require_approval": "always",
@@ -709,11 +716,22 @@ pub fn defaults() -> Value {
             "max_pending_jobs": webhook.max_pending_jobs,
             "max_retained_jobs": webhook.max_retained_jobs,
             "job_timeout_secs": webhook.job_timeout_secs,
+            "run": run_defaults(),
         },
         "automation": {
             "approvals": {"timeout_secs": 600},
             "notifiers": {"*": {"timeout_secs": 15}},
-            "rules": {"*": {"action": "auto"}},
+            "rules": {"*": {"action": "auto", "run": run_defaults()}},
         },
+    })
+}
+
+/// The defaults of the `run` of a rule and of `[webhook]`.
+fn run_defaults() -> Value {
+    json!({
+        "allow_writes": false,
+        "allow_exec": false,
+        "approval_mode": "deny",
+        "checks": {"*": {"timeout_secs": 90}},
     })
 }
