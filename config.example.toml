@@ -235,9 +235,17 @@ job_timeout_secs = 1800
 # notify_on = ["failed", "timed_out"]
 
 [history]
-# chronotope への原文履歴保存。chronotope のサーバーが要るため、ほかの機能と違って既定は無効です。
+# chronotope への原文履歴保存。履歴が保存先に溜まり続けるため、ほかの機能と違って既定は無効です。
 # 有効にすると [events] も動きます。
 enabled = false
+# chronotope の場所。"embedded" は ano の中で chronotope を開き、store_dir に保存します（サーバー不要）。
+# "server" は base_url の chronotope サーバーに送ります。省略時は "server"（iOS アプリでは、base_url が
+# 既定のままなら "embedded"）。docs/chronotope-history.md 参照。
+# mode = "embedded"
+# 内蔵の chronotope の保存先。省略時は OS 標準のデータディレクトリの chronotope
+# （macOS は ~/Library/Application Support/ano/chronotope など）。ano のほかのコマンドやアプリ、
+# chronotope serve --data と同じディレクトリを同時に使えます。
+# store_dir = "~/ano-chronotope"
 base_url = "http://127.0.0.1:7878"
 # 未送信イベントを再送するまで保持します。省略時は OS 標準のデータディレクトリの history
 # （macOS は ~/Library/Application Support/ano/history、Linux は $XDG_DATA_HOME/ano/history

@@ -17,7 +17,7 @@
 
 すべての項目は `ano web` の「設定」画面からも変更できます（[docs/web.md](web.md#画面)）。変わった項目だけを書き換え、コメントはそのまま残します。
 
-スキル・キャラクター・記憶・目標・ルーティン・フィード・スペース・記事の出来事・予定の候補は、既定で有効です（`enabled = false` で無効にできます）。chronotope のサーバーが要る会話の履歴（`[history]`）だけは既定で無効で、記事の出来事はそれを有効にしたときに動きます。予定の候補はフィードかルーティンを無効にすると一緒に無効になります。
+スキル・キャラクター・記憶・目標・ルーティン・フィード・スペース・記事の出来事・予定の候補は、既定で有効です（`enabled = false` で無効にできます）。履歴が保存先に溜まり続ける会話の履歴（`[history]`）だけは既定で無効で、記事の出来事はそれを有効にしたときに動きます。予定の候補はフィードかルーティンを無効にすると一緒に無効になります。
 
 | セクション | 内容 | 詳細 |
 | --- | --- | --- |
@@ -30,7 +30,7 @@
 | `[[mcp_servers]]` | MCP server の接続方式・許可する tool・承認 | [docs/mcp.md](mcp.md) |
 | `[webhook]` | 待ち受けアドレス・署名・ジョブ数とタイムアウト・ジョブの権限（`[webhook.run]`） | [docs/webhook.md](webhook.md) |
 | `[automation]` | 自動化のソース（POST されたイベントの受け取り）・ルールとその権限（`run`）・通知先・状態ファイル | [docs/automation.md](automation.md) |
-| `[history]` | chronotope の接続先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
+| `[history]` | chronotope の場所（内蔵かサーバーか）・内蔵の保存先・接続先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
 | `[skills]` | スキルの有効化と保存先 | [スキル](agent-runtime.md#スキルskill_read--skill_save) |
 | `[memory]` | 記憶（ユーザーについての事実）の有効化と保存先 | [記憶](agent-runtime.md#記憶memory_save--memory_forget) |
 | `[objectives]` | 目標（長期の目標と進捗）の有効化と保存先 | [目標](agent-runtime.md#目標objective_set--objective_log--objective_read) |

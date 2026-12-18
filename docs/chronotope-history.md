@@ -18,7 +18,20 @@ chronotope は、原文・取得時刻・出典内の位置・変更履歴を保
 
 ## 使い始める
 
-iPhone・iPad のアプリ（[apps/ios](../apps/ios/README.md)）は chronotope を中に持ち、何も設定しなくても履歴を残します。以下は Mac や Linux で動かすときの手順である。
+chronotope は 2 通りの置き方ができ、`[history] mode` で選ぶ。
+
+| `mode` | chronotope の場所 | 保存先 |
+|---|---|---|
+| `"embedded"` | ano のプロセスの中で開く。サーバーもポートも要らない | `store_dir`（省略時は OS 標準のデータディレクトリの `chronotope`） |
+| `"server"` | `base_url` の chronotope サーバーに HTTP で送る | サーバーの `--data` |
+
+`mode` を書かなければサーバーに送る。ただし iPhone・iPad のアプリ（[apps/ios](../apps/ios/README.md)）は、`base_url` が既定のままなら内蔵にし、`[history]` も既定で有効にするので、何も設定しなくても履歴を残す（保存先は設定ファイルの隣の `chronotope`）。デスクトップのアプリ（[apps/desktop](../apps/desktop/README.md)）と ano のコマンドは同じ設定ファイルを読むので、`mode` も同じものになる。
+
+内蔵の保存先は、複数のプロセスから同時に使える。`ano web` と `ano chat`、デスクトップのアプリを同時に動かしても、書き込みは chronotope が保存先のロックで順番にし、ほかのプロセスが書いた分を取り込んでから書き込みや検索をする。`store_dir` に `chronotope serve --data` と同じディレクトリを指定すれば、サーバーとも共有できる。ただし、プロセスごとに履歴の全体をメモリに読み込み、開くときにログを最初から読み直す。ファイルロックを正しく扱わないネットワークファイルシステムには置かない。
+
+未送信キュー（`data_dir`）の中の場所は `base_url`・`principal`・ユーザーで決まり、`mode` では変わらない。サーバーが動いていない間に溜まった未送信分は、内蔵に切り替えると内蔵の保存先へ送られる。逆に、サーバーへ送信済みの分は、内蔵に切り替えても内蔵の保存先へ移らない（サーバーと同じ `--data` を `store_dir` に指定すれば、同じ保存先を使い続けられる）。
+
+内蔵で使う場合は、`[history]` に `enabled = true` と `mode = "embedded"` を書くだけでよい。以下はサーバーを使う場合の手順である。
 
 chronotope の HTTP サーバーを起動し、プロジェクトの `.ano/config.toml` または OS 標準の設定ディレクトリの `config.toml` で `[history] enabled = true` を設定する。プロジェクト直下の `config.toml` は自動では読み込まないため、そのファイルを使う場合は以下の各 `ano` コマンドに `--config ./config.toml` を指定する。探索順と既存設定の移行方法は [設定ファイル](configuration.md#既存のプロジェクト設定の移行) を参照。
 `data_dir` は ano が先に書き込む未送信キューなので、プロセスや chronotope の再起動後も削除しない。
@@ -179,8 +192,9 @@ ano はすべての履歴ツールの問い合わせに、その時点のロー�
 
 ## ano 側の実装
 
-1. `[history]` で接続先・主体・委任元・タイムアウト・ローカル履歴の保存場所を設定する。
-   `ano` は HTTP クライアントから保存と参照を行い、モデルの引数で所有者を変更できない。
+1. `[history]` で接続先（内蔵かサーバーか）・主体・委任元・タイムアウト・ローカル履歴の保存場所を設定する。
+   サーバーには HTTP クライアントから、内蔵の chronotope には同じエージェント API へメモリ上で要求を渡して、
+   保存と参照を行う（内蔵ではポートを開かないので、ほかのプログラムからは届かない）。モデルの引数で所有者を変更できない。
 2. CLI / チャット / Webhook の受信境界で原文をローカルへ保存する。モデルへの入力を組み立てる前に
    会話 ID・記録順・受信時刻を確定し、人の入力と内部生成文を分ける。`/goal` などの元の指示も残す。
 3. モデル応答・ツールの引数と完全な結果・圧縮・中断を記録する。`ConversationStore` をラップして
@@ -218,7 +232,7 @@ chronotope は HTTP ヘッダーから主体を作り、認証は前段のゲー
 
 ## 記事の出来事での利用
 
-[記事の出来事（`event_save` / `event_search`）](agent-runtime.md#記事の出来事event_save--event_search)は、`[history]` と同じ接続で chronotope のサーバーを使う。
+[記事の出来事（`event_save` / `event_search`）](agent-runtime.md#記事の出来事event_save--event_search)は、`[history]` と同じ接続で chronotope を使う（内蔵でもサーバーでもよい）。
 - **保存。** 記事は公開の情報なので、`/v1/ingest/text` で Web ページの出典として保存する。そのとき、モデルが抽出した結果を `extraction` として渡す。
 - **時刻の解決。** 時刻は記事の公開日を基準に chronotope が解決する。
 - **検索。** `search`（`types: ["Event"]`、`time.expression`、ローカルの暦）で探す。

@@ -592,8 +592,10 @@ const AUTOMATION: &[Field] = &[
 ];
 
 const HISTORY: &[Field] = &[
-    field("enabled", "使う", "chronotope のサーバーが要るため、ほかの機能と違って既定は無効です。有効にすると記事の出来事も動きます", Kind::Bool),
-    field("base_url", "chronotope の URL", "", Kind::Text),
+    field("enabled", "使う", "履歴が保存先に溜まり続けるため、ほかの機能と違って既定は無効です。有効にすると記事の出来事も動きます", Kind::Bool),
+    field("mode", "chronotope の場所", "embedded は ano の中で chronotope を開き、store_dir に保存します（サーバーは要りません）。server は base_url の chronotope に送ります。空欄はサーバー（iOS アプリでは、base_url が既定のままなら内蔵）", Kind::Choice { options: &["embedded", "server"] }),
+    field("store_dir", "内蔵の保存先", "mode = embedded のときの chronotope のデータ。空欄は OS 標準のデータディレクトリ。ano のほかのコマンドやアプリ、chronotope serve と同じ場所を同時に使えます", Kind::Text),
+    field("base_url", "chronotope の URL", "mode = server のときの送り先", Kind::Text),
     field("principal", "主体", "", Kind::Text),
     field("token_env", "トークンの環境変数", "", Kind::Text),
     field("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),

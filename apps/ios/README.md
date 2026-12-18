@@ -9,7 +9,7 @@ iOS 26 以上が必要です。
 - **会話。** 複数の会話を保存して続けられます。途中経過・tool の呼び出し・計画を表示し、承認が要る操作は会話の中で許可・拒否します。作業フォルダは、ファイルアプリの「この iPhone 内 › ano」から開けます
 - **読み上げ。** [tts-server](#ビルド) の音声合成（Irodori-TTS v5）をアプリの中で動かします。アプリから送った発言への返答を、届いた文から順に読み上げます。参照音声を加えて声を変えられます
 - **音声入力。** 入力欄のマイクのボタンを押して話すと、iOS の音声認識で文字にします
-- **会話の履歴。** [chronotope](../../docs/chronotope-history.md) をアプリの中で動かし、会話の原文と記事の出来事を端末に残します。過去の会話は `history_*` の tool で調べられます。設定の「会話の履歴」で切れます。別の chronotope に送るときは `history.base_url` を変えます
+- **会話の履歴。** [chronotope](../../docs/chronotope-history.md) をアプリの中で開き、会話の原文と記事の出来事を端末に残します。過去の会話は `history_*` の tool で調べられます。設定の「会話の履歴」で切れます。chronotope サーバーに送るときは `history.mode = "server"` にするか、`history.base_url` を変えます
 - **ホームと詳細設定。** 記憶・目標・フィード・スペースと、設定の全項目は、`ano web` と同じ画面をアプリの中で開いて使います
 
 ## ビルド
@@ -49,7 +49,7 @@ API キーはキーチェーンに保存し、設定ファイルには書きま�
 
 [`apps/bridge`](../bridge) は `ano web` の処理（`ano::interface::web::EmbeddedWeb`）を C の関数で呼べるようにした静的ライブラリです。アプリは ano の HTTP のサーバーを立てず、`ano web` の [API](../../docs/web.md#api) への要求と応答を関数の呼び出しでやり取りします。
 
-chronotope だけは、ano が HTTP で送るため 127.0.0.1:7878 で待ち受けます。ほかの端末からはつながりません。同じ端末のほかのアプリからは届くため、起動ごとに作るトークン（ano にだけ渡す）の無い要求は断ります。データは `Application Support/ano/chronotope` に置きます。履歴の設定が無い設定ファイルには、初めて起動したときに `[history] enabled = true` を書き足します。Web の画面も、`ano://app` への要求を同じ関数に渡して表示します。
+chronotope もアプリの中で開き（`history.mode = "embedded"`）、ポートは開きません。データは `Application Support/ano/chronotope` に置きます。設定に `mode` が無く `base_url` が既定のままなら内蔵にし、履歴の設定が無い設定ファイルには、初めて起動したときに `[history] enabled = true` を書き足します。Web の画面も、`ano://app` への要求を同じ関数に渡して表示します。
 
 | 場所 | 内容 |
 | --- | --- |

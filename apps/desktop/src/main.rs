@@ -40,8 +40,8 @@ fn main() -> ExitCode {
 fn options() -> Result<StartOptions> {
     let args = Args::parse();
     load_environment();
-    let dirs = directories::ProjectDirs::from("", "", "ano")
-        .context("the home folder is not known")?;
+    let dirs =
+        directories::ProjectDirs::from("", "", "ano").context("the home folder is not known")?;
     let container = dirs.data_dir().to_path_buf();
     std::fs::create_dir_all(&container)
         .with_context(|| format!("failed to create {}", container.display()))?;

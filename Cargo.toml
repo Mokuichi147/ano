@@ -53,7 +53,11 @@ directories = "6"
 serde_yaml_ng = "0.10"
 croner = "4"
 # The time expressions of the agenda (「来週の金曜15時」), read relative to when they were said.
-chronotope-core = { git = "https://github.com/Mokuichi147/chronotope", rev = "a7842ebf7fcdae82613b74b4e208a1a1fc35eda1" }
+chronotope-core = { git = "https://github.com/Mokuichi147/chronotope", rev = "f0b0efb32a09220fd4f6b456063bcc46f9473fbe" }
+# chronotope opened in the process for the history (`history.mode = "embedded"`).
+chronotope-engine = { git = "https://github.com/Mokuichi147/chronotope", rev = "f0b0efb32a09220fd4f6b456063bcc46f9473fbe" }
+chronotope-server = { git = "https://github.com/Mokuichi147/chronotope", rev = "f0b0efb32a09220fd4f6b456063bcc46f9473fbe" }
+parking_lot = "0.12"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

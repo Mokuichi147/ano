@@ -129,16 +129,13 @@ async fn start_running(running: &mut Option<Running>, options: StartOptions) -> 
         }
     }
     let mut config = AppConfig::load_or_default(&options.config)?;
-    config.validate()?;
-    let embedded = cfg!(target_os = "ios") && history::wanted(&config.history);
-    if embedded {
-        config.history.token_env = Some(history::TOKEN_ENV.into());
-        // Without it, ano keeps what it would send and sends it later.
-        let data = options.config.with_file_name("chronotope");
-        if let Err(error) = history::start_once(&data, &history::TOKEN).await {
-            eprintln!("warning: chronotope could not start: {error}");
-        }
+    if cfg!(target_os = "ios") {
+        history::resolve(
+            &mut config.history,
+            &options.config.with_file_name("chronotope"),
+        );
     }
+    config.validate()?;
     let previous = running.take();
     if let Some(previous) = &previous {
         previous.watcher.abort();
@@ -148,9 +145,6 @@ async fn start_running(running: &mut Option<Running>, options: StartOptions) -> 
     // Set only while no ano runs: other threads read the environment while
     // one does, and changing it under them is not safe.
     set_environment(&options.environment);
-    if embedded {
-        std::env::set_var(history::TOKEN_ENV, &*history::TOKEN);
-    }
     let error = match open(config, options).await {
         Ok(started) => {
             *running = Some(started);

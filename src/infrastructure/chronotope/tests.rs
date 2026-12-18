@@ -497,3 +497,57 @@ fn a_lock_released_during_the_retry_is_taken_over() {
     drop(h.wrap(&mut session).unwrap());
     release.join().unwrap();
 }
+
+/// Embedded, ano opens chronotope itself: what one conversation records
+/// is found by a search, with no server and no port, and a second client
+/// of the same directory (as ano starts again in the apps) finds it too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_embedded_chronotope_keeps_and_finds_the_history() {
+    let root = tempfile::tempdir().unwrap();
+    let client = || {
+        Chronotope::new(HistorySettings {
+            enabled: true,
+            mode: Some(HistoryMode::Embedded),
+            // Never reached: embedded, nothing is sent over the network.
+            base_url: "http://127.0.0.1:9".into(),
+            store_dir: Some(root.path().join("chronotope")),
+            data_dir: Some(root.path().join("queue")),
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let history = client();
+    let mut session =
+        Session::open(root.path().join("session.json"), binding("alice"), false).unwrap();
+    {
+        let mut store = history.wrap(&mut session).unwrap();
+        let source =
+            json!([{"role":"user","content":[{"type":"input_text","text":"お茶を淹れる手順"}]}]);
+        store
+            .begin_turn_with_source(&source, &source, &json!([]), "human")
+            .unwrap();
+        store.complete().unwrap();
+    }
+    let found = history
+        .query("alice", "history_search", json!({"text": "お茶"}))
+        .await
+        .unwrap();
+    assert_eq!(found["local_sync"]["synchronized"], true, "{found}");
+    let events = found["results"]["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "{found}");
+    let again = client()
+        .query("alice", "history_search", json!({"text": "お茶"}))
+        .await
+        .unwrap();
+    assert_eq!(again["results"]["events"], found["results"]["events"]);
+    // Another owner sees none of it.
+    let other = client()
+        .query("bob", "history_search", json!({"text": "お茶"}))
+        .await
+        .unwrap();
+    assert!(
+        other["results"]["events"].as_array().unwrap().is_empty(),
+        "{other}"
+    );
+    assert!(root.path().join("chronotope/revisions.jsonl").exists());
+}

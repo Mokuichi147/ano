@@ -13,16 +13,11 @@ crate-type = ["staticlib", "rlib"]
 ano = { path = "../.." }
 anyhow = "1.0"
 axum = "0.8"
-# chronotope, run in the app for the history ([history] and [events]).
-chronotope-engine = { git = "https://github.com/Mokuichi147/chronotope", rev = "a7842ebf7fcdae82613b74b4e208a1a1fc35eda1" }
-chronotope-server = { git = "https://github.com/Mokuichi147/chronotope", rev = "a7842ebf7fcdae82613b74b4e208a1a1fc35eda1" }
 futures = "0.3"
-parking_lot = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1.0", features = ["full"] }
 toml_edit = "0.22"
-uuid = { version = "1.10", features = ["v4"] }
 # The app's screens. naui's iOS backend is not on crates.io yet, so it comes
 # from naui's repository at a fixed commit.
 ano-web-ui = { path = "../../web-ui" }

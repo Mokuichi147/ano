@@ -89,6 +89,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "chronotope-core",
+ "chronotope-engine",
+ "chronotope-server",
  "clap",
  "croner",
  "directories",
@@ -102,6 +104,7 @@ dependencies = [
  "inquire",
  "libc",
  "mime_guess",
+ "parking_lot",
  "pulldown-cmark",
  "regex",
  "reqwest",
@@ -130,17 +133,13 @@ dependencies = [
  "ano-web-ui",
  "anyhow",
  "axum",
- "chronotope-engine",
- "chronotope-server",
  "futures",
  "naui",
- "parking_lot",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "toml_edit 0.22.27",
- "uuid",
 ]
 
 [[package]]
@@ -568,7 +567,7 @@ dependencies = [
 [[package]]
 name = "chronotope-core"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=a7842ebf7fcdae82613b74b4e208a1a1fc35eda1#a7842ebf7fcdae82613b74b4e208a1a1fc35eda1"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=f0b0efb32a09220fd4f6b456063bcc46f9473fbe#f0b0efb32a09220fd4f6b456063bcc46f9473fbe"
 dependencies = [
  "serde",
  "serde_json",
@@ -579,7 +578,7 @@ dependencies = [
 [[package]]
 name = "chronotope-engine"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=a7842ebf7fcdae82613b74b4e208a1a1fc35eda1#a7842ebf7fcdae82613b74b4e208a1a1fc35eda1"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=f0b0efb32a09220fd4f6b456063bcc46f9473fbe#f0b0efb32a09220fd4f6b456063bcc46f9473fbe"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -599,7 +598,7 @@ dependencies = [
 [[package]]
 name = "chronotope-extract"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=a7842ebf7fcdae82613b74b4e208a1a1fc35eda1#a7842ebf7fcdae82613b74b4e208a1a1fc35eda1"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=f0b0efb32a09220fd4f6b456063bcc46f9473fbe#f0b0efb32a09220fd4f6b456063bcc46f9473fbe"
 dependencies = [
  "blake3",
  "chronotope-core",
@@ -611,7 +610,7 @@ dependencies = [
 [[package]]
 name = "chronotope-server"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=a7842ebf7fcdae82613b74b4e208a1a1fc35eda1#a7842ebf7fcdae82613b74b4e208a1a1fc35eda1"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=f0b0efb32a09220fd4f6b456063bcc46f9473fbe#f0b0efb32a09220fd4f6b456063bcc46f9473fbe"
 dependencies = [
  "axum",
  "chronotope-core",
