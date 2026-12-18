@@ -87,6 +87,9 @@ pub(super) struct SessionInfo {
     pub(super) user: String,
     pub(super) environment: String,
     pub(super) workspace: Option<PathBuf>,
+    /// The branch checked out in the workspace's repository, or the start
+    /// of the commit when none is; read again for each status.
+    pub(super) branch: Option<String>,
     /// The preset the conversation continues with; `default` is
     /// `[agent]`'s choice.
     pub(super) preset: String,
@@ -238,6 +241,7 @@ impl WebSession {
             user: context.user_id.clone(),
             environment: context.environment.clone(),
             workspace: context.workspace.clone(),
+            branch: None,
             preset,
             model: conversation.selection.describe(),
             endpoint,
@@ -315,6 +319,7 @@ impl WebSession {
             info.model.clone_from(&chosen.model);
             info.endpoint.clone_from(&chosen.endpoint);
         }
+        info.branch = info.workspace.as_deref().and_then(git_branch);
         SessionStatusView {
             info,
             progress: self.log.progress(),
@@ -537,6 +542,39 @@ fn resolve_profile(
 /// resolved, followed by the names of the missing folders. Those must be
 /// plain names; a `..` after a folder that does not exist yet could lead
 /// anywhere.
+/// The branch checked out in the repository `path` is in, read from its
+/// files so it works where `git` cannot run: the name of the branch, or the
+/// start of the commit when none is checked out. `None` outside a
+/// repository.
+fn git_branch(path: &Path) -> Option<String> {
+    let dot_git = path
+        .ancestors()
+        .map(|folder| folder.join(".git"))
+        .find(|dot_git| dot_git.exists())?;
+    // A worktree or submodule has a file that names its git directory.
+    let git_dir = if dot_git.is_file() {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let named = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        dot_git.parent()?.join(named)
+    } else {
+        dot_git
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref:") {
+        Some(reference) => {
+            let reference = reference.trim();
+            Some(
+                reference
+                    .strip_prefix("refs/heads/")
+                    .unwrap_or(reference)
+                    .to_string(),
+            )
+        }
+        None => Some(head.chars().take(7).collect()).filter(|short: &String| !short.is_empty()),
+    }
+}
+
 fn new_folder(path: &Path) -> Result<PathBuf> {
     let components: Vec<Component<'_>> = path.components().collect();
     let existing = (0..=components.len())
@@ -741,6 +779,33 @@ mod tests {
         ] {
             assert!(resolve(&config, server.path(), invalid).is_err());
         }
+    }
+
+    #[test]
+    fn the_branch_is_read_from_the_repository_files() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(git_branch(root.path()), None);
+
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src/inner")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feature/x\n").unwrap();
+        assert_eq!(git_branch(&repo).as_deref(), Some("feature/x"));
+        assert_eq!(
+            git_branch(&repo.join("src/inner")).as_deref(),
+            Some("feature/x")
+        );
+
+        std::fs::write(repo.join(".git/HEAD"), "0123456789abcdef\n").unwrap();
+        assert_eq!(git_branch(&repo).as_deref(), Some("0123456"));
+
+        // A worktree names its git directory in a `.git` file.
+        let worktree = root.path().join("worktree");
+        std::fs::create_dir_all(repo.join(".git/worktrees/w")).unwrap();
+        std::fs::write(repo.join(".git/worktrees/w/HEAD"), "ref: refs/heads/side\n").unwrap();
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join(".git"), "gitdir: ../repo/.git/worktrees/w\n").unwrap();
+        assert_eq!(git_branch(&worktree).as_deref(), Some("side"));
     }
 
     #[test]

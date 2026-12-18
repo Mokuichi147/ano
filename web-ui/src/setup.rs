@@ -104,6 +104,7 @@ pub fn build(
     let choices = chat::choice_row(app)?;
     choices.append(&preset);
     choices.append(&workspace);
+    choices.append(&send);
 
     let view = ui.stack(Orientation::Vertical)?;
     view.set_sizing(Sizing::fill());
