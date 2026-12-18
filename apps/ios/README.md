@@ -25,7 +25,7 @@ open apps/ios/Ano.xcodeproj
 
 - tts-server は ano の隣のフォルダを使います。ほかの場所にある場合は、`apps/ios/Local.env` に `TTS_SERVER_PATH=/path/to/tts-server` と書きます。
 - `Ano.xcodeproj` は `project.yml` から生成するもので、git には入れません。ファイルを増やしたら `generate.sh` を実行し直します。
-- Rust の部分（`bridge/`）は Xcode のビルドから自動でビルドします。
+- Rust の部分（[`apps/bridge`](../bridge)）は Xcode のビルドから自動でビルドします。
 - 無料の Apple ID で署名したアプリは 7 日で開けなくなります。入れ直せば、会話や設定は残ります。
 
 ## 使い始める
@@ -47,20 +47,20 @@ API キーはキーチェーンに保存し、設定ファイルには書きま�
 
 ## 仕組み
 
-`bridge/` は `ano web` の処理（`ano::interface::web::EmbeddedWeb`）を C の関数で呼べるようにした静的ライブラリです。アプリは ano の HTTP のサーバーを立てず、`ano web` の [API](../../docs/web.md#api) への要求と応答を関数の呼び出しでやり取りします。
+[`apps/bridge`](../bridge) は `ano web` の処理（`ano::interface::web::EmbeddedWeb`）を C の関数で呼べるようにした静的ライブラリです。アプリは ano の HTTP のサーバーを立てず、`ano web` の [API](../../docs/web.md#api) への要求と応答を関数の呼び出しでやり取りします。
 
 chronotope だけは、ano が HTTP で送るため 127.0.0.1:7878 で待ち受けます。ほかの端末からはつながりません。同じ端末のほかのアプリからは届くため、起動ごとに作るトークン（ano にだけ渡す）の無い要求は断ります。データは `Application Support/ano/chronotope` に置きます。履歴の設定が無い設定ファイルには、初めて起動したときに `[history] enabled = true` を書き足します。Web の画面も、`ano://app` への要求を同じ関数に渡して表示します。
 
 | 場所 | 内容 |
 | --- | --- |
-| `bridge/` | Rust の静的ライブラリと C のヘッダー |
+| `../bridge/` | Rust の静的ライブラリと C のヘッダー（デスクトップアプリと共有） |
 | `Ano/Core/` | ブリッジの呼び出し、API、イベントの読み取り、キーチェーン |
 | `Ano/Chat/`・`Ano/Settings/` | 会話と設定の画面 |
 | `Ano/Speech/` | 読み上げと音声入力 |
 
 ## naui 版（AnoNaui）
 
-SwiftUI の画面（`Ano` ターゲット）の代わりに、`ano web` の画面（[`web-ui/`](../../web-ui)）を [naui](https://crates.io/crates/naui) の UIKit バックエンドでそのまま動かす版です。画面のコードはブラウザ版と同じで、naui の共通 API だけで書いています。`AnoNaui/main.swift` が `ano_main`（`bridge/src/app.rs`）を呼び、以後は naui が画面を持ちます。読み上げ・キーチェーンは Swift の側にあり、画面からは `ano_native_call` で呼びます（`AnoNaui/NativeBridge.swift`）。音声入力はキーボードのマイクを使います。
+SwiftUI の画面（`Ano` ターゲット）の代わりに、`ano web` の画面（[`web-ui/`](../../web-ui)）を [naui](https://crates.io/crates/naui) の UIKit バックエンドでそのまま動かす版です。画面のコードはブラウザ版と同じで、naui の共通 API だけで書いています。`AnoNaui/main.swift` が `ano_main`（`apps/bridge/src/app.rs`）を呼び、以後は naui が画面を持ちます。読み上げ・キーチェーンは Swift の側にあり、画面からは `ano_native_call` で呼びます（`AnoNaui/NativeBridge.swift`）。音声入力はキーボードのマイクを使います。同じ画面と ano 本体を、macOS・Windows・Linux の[デスクトップアプリ](../desktop/README.md)でも使っています。
 
 ```sh
 xcodebuild -project Ano.xcodeproj -scheme AnoNaui -destination 'platform=iOS Simulator,name=iPhone 17' build
