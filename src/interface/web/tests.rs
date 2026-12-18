@@ -102,7 +102,7 @@ impl Server {
         configure: impl FnOnce(&mut Harness),
     ) -> Self {
         let config = AppConfig::parse(&format!(
-            "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0"
+            "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[presets.quick]\nprovider = 'fake'\nmodel = 'quick-model'"
         ))
         .unwrap();
         let registry = ToolRegistry::new();
@@ -300,6 +300,10 @@ async fn a_session_works_in_its_folder_and_asks_the_page_for_approval() {
         .await
         .unwrap();
     assert_eq!(options["max_sessions"], MAX_SESSIONS);
+    assert_eq!(
+        options["can_run_commands"],
+        crate::infrastructure::tools::CAN_START_PROCESSES
+    );
     assert_eq!(options["default_preset"]["name"], "default");
     assert_eq!(options["default_approval_mode"], "auto");
 
@@ -643,6 +647,58 @@ fn the_printed_urls_need_the_token_only_from_other_machines() {
         message("192.168.1.5:8787", None),
         "ano web UI: http://192.168.1.5:8787/"
     );
+}
+
+/// A session continues with another preset between turns, and opens with
+/// it after a restart; a preset that does not exist changes nothing.
+#[tokio::test]
+async fn a_session_switches_its_preset_and_keeps_it() {
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let saved = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let id = {
+        let server = Server::start_saving(&api, Some(saved.path())).await;
+        let session: Value = server
+            .post("/api/sessions", json!({"workspace": folder.path()}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(session["preset"], "default");
+        let id = session["id"].as_str().unwrap().to_string();
+        let path = format!("/api/sessions/{id}/preset");
+
+        let unknown = server.post(&path, json!({"preset": "missing"})).await;
+        assert_eq!(unknown.status(), StatusCode::CONFLICT);
+        let switched = server.post(&path, json!({"preset": "quick"})).await;
+        assert_eq!(switched.status(), StatusCode::OK);
+        let switched: Value = switched.json().await.unwrap();
+        assert_eq!(switched["preset"], "quick");
+        assert!(switched["model"].as_str().unwrap().contains("quick-model"));
+
+        server
+            .post(
+                &format!("/api/sessions/{id}/messages"),
+                json!({"text": "hi"}),
+            )
+            .await;
+        server.wait_for(&id, "turn_finished", 1).await;
+        close_sessions(&server.state).await;
+        id
+    };
+
+    let server = Server::start_saving(&api, Some(saved.path())).await;
+    let status = server.state.session(&id).unwrap().status();
+    assert_eq!(status.info.preset, "quick");
+    assert!(status.info.model.contains("quick-model"));
+    let back = server
+        .post(
+            &format!("/api/sessions/{id}/preset"),
+            json!({"preset": "default"}),
+        )
+        .await;
+    let back: Value = back.json().await.unwrap();
+    assert!(back["model"].as_str().unwrap().contains("fake-model"));
 }
 
 /// A saved session is open again after the server restarts, with its title

@@ -410,6 +410,7 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}", get(get_session).delete(delete_session))
         .route("/sessions/{id}/messages", post(send_message))
         .route("/sessions/{id}/cancel", post(cancel_turn))
+        .route("/sessions/{id}/preset", post(set_preset))
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
         .route("/models", get(models::list_models))
@@ -558,6 +559,8 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
         "default_preset": {"name": DEFAULT_PRESET, "summary": default},
         "presets": presets,
         "max_sessions": MAX_SESSIONS,
+        // Where processes cannot start (iOS), sessions run no commands.
+        "can_run_commands": crate::infrastructure::tools::CAN_START_PROCESSES,
         "instance": state.instance,
     }))
     .into_response()
@@ -839,6 +842,27 @@ struct MessageRequest {
     /// The reply will be read aloud: ask for one that sounds right spoken.
     #[serde(default)]
     spoken: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PresetRequest {
+    preset: String,
+}
+
+/// Continue session `id` with another preset, between turns.
+async fn set_preset(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+    Json(request): Json<PresetRequest>,
+) -> Response {
+    let Some(session) = state.session(&id) else {
+        return session_not_found();
+    };
+    match session.set_preset(&state.config, &request.preset) {
+        Ok(()) => Json(session.status()).into_response(),
+        Err(error) => error_response(StatusCode::CONFLICT, &format!("{error:#}")),
+    }
 }
 
 async fn send_message(
