@@ -1,9 +1,9 @@
 //! A session's events. The browser follows them with `EventSource`, which
 //! reconnects by itself and sends the last event's id, so the server resumes
-//! after it; the iOS app does the same with the ano inside it.
+//! after it; the apps do the same with the ano inside them.
 
-#[cfg(target_os = "ios")]
-pub use ios::EventStream;
+#[cfg(not(target_arch = "wasm32"))]
+pub use embedded::EventStream;
 #[cfg(target_arch = "wasm32")]
 pub use web::EventStream;
 
@@ -65,8 +65,8 @@ mod web {
     }
 }
 
-#[cfg(target_os = "ios")]
-mod ios {
+#[cfg(not(target_arch = "wasm32"))]
+mod embedded {
     use crate::host::{self, Response};
     use naui::Tasks;
     use serde_json::Value;

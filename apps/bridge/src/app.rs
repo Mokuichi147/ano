@@ -1,22 +1,28 @@
-//! The app's screens: `ano web`'s UI (web-ui) built with naui's UIKit
-//! backend, talking to the ano that runs here. Swift's `main` hands over to
-//! `ano_main`, which does not return. The Swift side keeps speech,
-//! dictation, and the keychain; the UI calls it through `ano_native_call`
-//! and hears from it through `ano_native_event`.
+//! The app's screens: `ano web`'s UI (web-ui) built with naui, talking to
+//! the ano that runs here. naui draws them with the widgets of the OS:
+//! UIKit on iPhone and iPad, AppKit on macOS, WinUI 3 on Windows, and GTK on
+//! Linux. [`run`] does not return until the window closes.
+//!
+//! On iOS, Swift's `main` hands over to `ano_main`. The Swift side keeps
+//! speech, dictation, and the keychain; the UI calls it through
+//! `ano_native_call` and hears from it through `ano_native_event`. The
+//! desktop app (apps/desktop) has no such side.
 
 use crate::{build_request, lock, respond_to, start, StartOptions, CORE};
 use ano_web_ui::{Host, Response};
 use serde_json::Value;
+#[cfg(target_os = "ios")]
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::{
     any::Any,
     cell::RefCell,
     collections::BTreeMap,
-    ffi::{c_char, c_void, CStr, CString},
     rc::Rc,
     sync::{Mutex, OnceLock},
 };
 use tokio::sync::oneshot;
 
+#[cfg(target_os = "ios")]
 extern "C" {
     /// Defined in Swift: answers `{"op": ...}` with JSON, in a string to
     /// free with `free`.
@@ -82,6 +88,12 @@ impl Host for AppHost {
         Box::new(Request(Some(cancel)))
     }
 
+    #[cfg(not(target_os = "ios"))]
+    fn native(&self, _call: &Value) -> Value {
+        Value::Null
+    }
+
+    #[cfg(target_os = "ios")]
     fn native(&self, call: &Value) -> Value {
         let Ok(call) = CString::new(call.to_string()) else {
             return Value::Null;
@@ -152,6 +164,7 @@ fn set_aside(config: &std::path::Path) -> Result<(), String> {
 
 /// # Safety
 /// `options_json` is a NUL-terminated string. Call it from the main thread.
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub unsafe extern "C" fn ano_main(options_json: *const c_char) {
     let options: Result<StartOptions, String> = CStr::from_ptr(options_json)
@@ -165,12 +178,20 @@ pub unsafe extern "C" fn ano_main(options_json: *const c_char) {
             std::process::exit(1);
         }
     };
+    if let Err(error) = run(options) {
+        eprintln!("error: {error}");
+    }
+}
+
+/// Start ano with `options` and show the screens in a window of their own.
+/// Call it from the main thread; it returns when the app ends.
+pub fn run(options: StartOptions) -> naui::Result<()> {
     *lock(&OPTIONS) = Some(options.clone());
     // Requests wait for ano to start: they read `running`, which the
     // start holds from here.
     let running = CORE.runtime.block_on(CORE.running.write());
     CORE.runtime.spawn(crate::start_with(running, options));
-    let result = naui::run(naui::Settings::new("ano"), |ui| {
+    naui::run(naui::Settings::new("ano"), |ui| {
         let sender = ui.tasks().channel(|event: String| {
             let Ok(event) = serde_json::from_str::<Value>(&event) else {
                 return;
@@ -190,16 +211,14 @@ pub unsafe extern "C" fn ano_main(options_json: *const c_char) {
         NATIVE_EVENTS.set(sender).ok();
         let host = Rc::new(AppHost { tasks: ui.tasks() });
         ano_web_ui::start(ui, host)
-    });
-    if let Err(error) = result {
-        eprintln!("error: {error}");
-    }
+    })
 }
 
 /// What the Swift side reports: `{"event": ...}`. Any thread.
 ///
 /// # Safety
 /// `event_json` is a NUL-terminated string.
+#[cfg(target_os = "ios")]
 #[no_mangle]
 pub unsafe extern "C" fn ano_native_event(event_json: *const c_char) {
     if event_json.is_null() {

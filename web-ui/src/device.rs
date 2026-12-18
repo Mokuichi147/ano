@@ -112,7 +112,7 @@ pub async fn show(app: &Rc<App>, first_run: bool) {
         .and_then(|settings| build(app, &settings, first_run));
     match built {
         Ok(page) => app.put_page(&page, crate::app::PAGE_WIDTH),
-        Err(error) => show_failure(app, &error.to_string()),
+        Err(error) => crate::failure::show_failure(app, &error.to_string()),
     }
 }
 
@@ -732,55 +732,6 @@ fn select(combo: &ComboBox, index: Option<usize>) {
     match index {
         Some(index) => combo.set_selected(index),
         None => combo.clear_selection(),
-    }
-}
-
-/// The page shown when ano cannot start or answer, as with a config file
-/// it cannot read.
-pub fn show_failure(app: &Rc<App>, error: &str) {
-    app.begin_view();
-    let build = || -> naui::Result<Stack> {
-        let ui = &app.ui;
-        let page = ui.stack(Orientation::Vertical)?;
-        page.set_spacing(12.0);
-        page.set_padding(Padding::all(16.0));
-        page.set_align(Align::Fill);
-        let heading = ui.label("ano を起動できませんでした")?;
-        heading.set_style(TextStyle::Title);
-        page.append(&heading);
-        let message = ui.label(error)?;
-        message.set_wrap(true);
-        message.set_selectable(true);
-        message.set_color(TextColor::Danger);
-        page.append(&message);
-        let buttons = ui.flow()?;
-        buttons.set_spacing(8.0, 8.0);
-        let again = ui.button("もう一度")?;
-        let aside = ui.button("設定ファイルを退避して起動し直す")?;
-        buttons.append(&again);
-        buttons.append(&aside);
-        page.append(&buttons);
-        page.append(&note(
-            app,
-            "退避した設定ファイルは、ファイルアプリでは見えないアプリのデータに config.broken-（日時）.toml として残ります。",
-        )?);
-        for (button, set_aside) in [(&again, false), (&aside, true)] {
-            let owner = Rc::clone(app);
-            button.on_click(move || {
-                let app = Rc::clone(&owner);
-                owner.spawn(async move {
-                    match host::restart(None, set_aside).await {
-                        Ok(()) => crate::platform::reload(),
-                        Err(error) => show_failure(&app, &error),
-                    }
-                });
-            });
-        }
-        Ok(page)
-    };
-    match build() {
-        Ok(page) => app.put_page(&page, crate::app::PAGE_WIDTH),
-        Err(error) => crate::platform::log_error(&error.to_string()),
     }
 }
 

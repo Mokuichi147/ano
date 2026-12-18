@@ -138,8 +138,8 @@ fn space(app: &Rc<App>, space: &Value) -> naui::Result<Stack> {
     let title = space["title"].as_str().unwrap_or(name);
     let block = block(app)?;
     block.append(&text(app, title)?);
-    if crate::platform::IOS {
-        block.append(&secondary(app, "Mac などの ano web で開けます")?);
+    if crate::platform::EMBEDDED {
+        block.append(&secondary(app, "ano web で開けます")?);
     } else {
         let open = app.ui.button("新しいタブで開く")?;
         let (app, path) = (Rc::clone(app), format!("/spaces/{name}"));

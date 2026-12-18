@@ -1,8 +1,12 @@
-//! What differs between the browser and the iOS app outside the screen,
-//! which naui draws on both: how the API is called, how the page starts
+//! What differs between the browser and the apps outside the screen, which
+//! naui draws on all of them: how the API is called, how the page starts
 //! again, and where errors go.
 
 pub use imp::*;
+
+/// The app runs on a phone or tablet: a touch screen, a keyboard without
+/// Shift+Enter, and the title in the navigation bar.
+pub const IOS: bool = cfg!(target_os = "ios");
 use naui::{EventResponse, Stack, Ui};
 
 /// Show a message's Markdown `text` in `body`, with naui's own widgets.
@@ -79,8 +83,8 @@ mod imp {
     use wasm_bindgen::{JsCast, JsValue};
     use web_sys::{Headers, Request, RequestInit, Response};
 
-    /// The app runs on a phone or tablet, without a server's own pages.
-    pub const IOS: bool = false;
+    /// The page runs in the browser, served by `ano web`.
+    pub const EMBEDDED: bool = false;
 
     /// Send a request to the server: the status and the body of its
     /// response, or why there is none.
@@ -148,12 +152,14 @@ mod imp {
     }
 }
 
-#[cfg(target_os = "ios")]
+#[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use crate::host::{self, Response};
     use std::cell::RefCell;
 
-    pub const IOS: bool = true;
+    /// The screens run in an app, with ano inside it and without a server's
+    /// own pages.
+    pub const EMBEDDED: bool = true;
 
     /// Send a request to the ano inside the app.
     pub async fn fetch(
