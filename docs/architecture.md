@@ -184,8 +184,10 @@ src/
     ├── web/                ano web のサーバー（セッションとその保存・SSE のイベント・ブラウザでの承認・Markdown の HTML 化）と、埋め込む画面
     └── webhook/            署名付き Webhook、ジョブ管理、自動化（automation/: 登録された種類のソースを動かし、振り分け・通知する）
 
-web-ui/                     ano web の画面。naui で組み立て、ブラウザ向けの wasm（build.sh で src/interface/web/assets/pkg/ へ出力）と iOS アプリで共有
-apps/ios/                   iPhone / iPad アプリ（SwiftUI 版と naui 版）と、ano web の処理と画面を C の関数で呼べるようにする bridge/
+web-ui/                     ano web の画面。naui で組み立て、ブラウザ向けの wasm（build.sh で src/interface/web/assets/pkg/ へ出力）とアプリで共有
+apps/bridge/                ano web の処理と画面をアプリの中で動かすライブラリ（iOS には C の関数、デスクトップには app::run）
+apps/ios/                   iPhone / iPad アプリ（SwiftUI 版と naui 版）
+apps/desktop/               macOS・Windows・Linux のデスクトップアプリ（ano-app）
 ```
 
 ## 1回の実行の流れ

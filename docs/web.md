@@ -124,7 +124,7 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 
 ## 画面の実装（naui）
 
-画面は [naui](https://crates.io/crates/naui) で Rust から組み立て、ブラウザ向けには Web（DOM）バックエンドで WebAssembly にビルドしています。ソースは [`web-ui/`](../web-ui) にあり、workspace のメンバーですが既定のビルド対象ではありません（wasm32 と iOS でだけビルドします）。
+画面は [naui](https://crates.io/crates/naui) で Rust から組み立て、ブラウザ向けには Web（DOM）バックエンドで WebAssembly にビルドしています。ソースは [`web-ui/`](../web-ui) にあり、workspace のメンバーですが既定のビルド対象ではありません（ブラウザ向けは `web-ui/build.sh` で wasm32 に、アプリ向けは [`apps/bridge`](../apps/bridge) から使います）。
 
 ビルドした JS と wasm は `src/interface/web/assets/pkg/` にコミットし、`ano` のバイナリに埋め込みます。そのため `ano` 自体のビルドに wasm のツールチェーンは要りません。`web-ui/` を変えたら、次のコマンドで作り直してコミットします。
 
@@ -134,7 +134,7 @@ cargo install wasm-bindgen-cli --version 0.2.127   # Cargo.lock の wasm-bindgen
 web-ui/build.sh
 ```
 
-画面は naui の共通 API だけで書き、Web 向けの拡張（CSS のクラスや DOM の直接操作）は使いません。同じコードを iPhone / iPad アプリでも naui の UIKit バックエンドで動かします（[apps/ios](../apps/ios/README.md#naui-版anonaui)）。プラットフォームで違うのは、API の呼び出し方・イベントの受け取り方・ページの読み込み直し方だけです（`web-ui/src/platform.rs`・`events.rs`）。スタイルシート（`assets/style.css`）は、ウィンドウをページいっぱいに広げることと、iOS の Safari が入力欄で拡大しないようにすることだけを受け持ちます。
+画面は naui の共通 API だけで書き、Web 向けの拡張（CSS のクラスや DOM の直接操作）は使いません。同じコードを、ano を中に入れたアプリでも naui の各 OS のバックエンドで動かします。iPhone / iPad は UIKit（[apps/ios](../apps/ios/README.md#naui-版anonaui)）、macOS・Windows・Linux は AppKit・WinUI 3・GTK です（[apps/desktop](../apps/desktop/README.md)）。ブラウザとアプリで違うのは、API の呼び出し方・イベントの受け取り方・ページの読み込み直し方だけです（`web-ui/src/platform.rs`・`events.rs`）。読み上げとキーチェーンは iOS アプリの Swift の側にだけあります（`web-ui/src/device.rs`）。スタイルシート（`assets/style.css`）は、ウィンドウをページいっぱいに広げることと、iOS の Safari が入力欄で拡大しないようにすることだけを受け持ちます。
 
 回答の Markdown は [naui-markdown](https://crates.io/crates/naui-markdown) で naui の部品にします。生の HTML は出さず、リンクは `http`・`https`・`mailto` だけを開き、画像は読み込まずに画像へのリンクとして出します（画像のアドレスに会話の内容を載せて送られないように）。イベントの `html`（サーバーが Markdown を HTML にしたもの）は API を使うほかのクライアントのために残しています。
 

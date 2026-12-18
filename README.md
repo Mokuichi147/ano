@@ -81,6 +81,7 @@ model = "ロードしたモデル名"
 | [docs/chronotope-history.md](docs/chronotope-history.md) | 原文会話・ツール履歴の保存と再送、ローカル未送信キュー、`history_*` tool と `ano history` |
 | [docs/web.md](docs/web.md) | Web UI の起動とトークン、セッション、API、naui による画面のビルド |
 | [apps/ios/README.md](apps/ios/README.md) | iPhone / iPad アプリ（端末の中で動く ano、読み上げ、音声入力）のビルドと使い方、Mac との違い |
+| [apps/desktop/README.md](apps/desktop/README.md) | macOS・Windows・Linux のデスクトップアプリ（`ano web` の画面を各 OS の部品で動かす）の起動と使い方 |
 | [docs/acp.md](docs/acp.md) | エディタとの連携（Agent Client Protocol）の設定、セッション、承認、表示、エディタから渡される MCP server |
 | [docs/webhook.md](docs/webhook.md) | Webhook の API、署名方法（curl / PowerShell）、ジョブの状態と中止 |
 | [docs/automation.md](docs/automation.md) | 定期実行・GitHub・レポートへの反応、ルールとトリアージ、`notify_user` と通知先、状態の保存 |

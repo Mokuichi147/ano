@@ -1,7 +1,8 @@
 [workspace]
 members = [".", "web-ui", "apps/bridge", "apps/desktop"]
-# The web UI builds only for wasm32 (see web-ui/build.sh), and the bridge is
-# for the iOS app (see apps/ios/README.md).
+# The web UI builds for wasm32 (see web-ui/build.sh) and into the apps; the
+# bridge runs ano inside them (see apps/ios/README.md and
+# apps/desktop/README.md).
 default-members = ["."]
 
 [package]
