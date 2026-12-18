@@ -105,16 +105,23 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     preset.set_items(&presets.iter().map(String::as_str).collect::<Vec<_>>());
     preset.set_selected(0);
     preset.set_sizing(Sizing::fill_width());
-    let choices = ui.grid()?;
-    choices.set_spacing(12.0, 4.0);
-    choices.set_column_track(0, Track::FILL);
-    choices.set_column_track(1, Track::FILL);
-    choices.set_sizing(Sizing::fill_width());
-    choices.attach(&caption(app, "環境")?, GridCell::new(0, 0));
-    choices.attach(&caption(app, "プリセット")?, GridCell::new(1, 0));
-    choices.attach(&environment, GridCell::new(0, 1));
-    choices.attach(&preset, GridCell::new(1, 1));
-    card.append(&choices);
+    // With no environment in the config there is nothing to choose; the
+    // environment stays "なし".
+    if environments.len() > 1 {
+        let choices = ui.grid()?;
+        choices.set_spacing(12.0, 4.0);
+        choices.set_column_track(0, Track::FILL);
+        choices.set_column_track(1, Track::FILL);
+        choices.set_sizing(Sizing::fill_width());
+        choices.attach(&caption(app, "環境")?, GridCell::new(0, 0));
+        choices.attach(&caption(app, "プリセット")?, GridCell::new(1, 0));
+        choices.attach(&environment, GridCell::new(0, 1));
+        choices.attach(&preset, GridCell::new(1, 1));
+        card.append(&choices);
+    } else {
+        card.append(&caption(app, "プリセット")?);
+        card.append(&preset);
+    }
 
     card.append(&caption(app, "権限")?);
     let writes = ui.checkbox("ファイルの書き込み・編集")?;
