@@ -305,7 +305,7 @@ impl Chat {
                 return;
             };
             let names = preset_names(&options);
-            chat.preset.set_items(&preset_labels(&options));
+            chat.preset.set_items(&names);
             if let Some(index) = names.iter().position(|name| *name == current) {
                 chat.preset.set_selected(index);
             }
@@ -1247,27 +1247,6 @@ pub fn preset_names(options: &Value) -> Vec<String> {
     names
 }
 
-/// How the preset choice shows each preset: its name and what it chooses.
-fn preset_labels(options: &Value) -> Vec<String> {
-    let mut labels = vec![format!(
-        "{DEFAULT_PRESET} — {}",
-        options["default_preset"]["summary"]
-            .as_str()
-            .unwrap_or_default()
-    )];
-    for preset in options["presets"].as_array().into_iter().flatten() {
-        let detail = preset["description"]
-            .as_str()
-            .or(preset["summary"].as_str())
-            .unwrap_or_default();
-        labels.push(format!(
-            "{} — {detail}",
-            preset["name"].as_str().unwrap_or_default()
-        ));
-    }
-    labels
-}
-
 /// The name of the preset at `index` of the choice, `default` when none.
 pub fn preset_name(options: &Value, index: Option<usize>) -> String {
     index
@@ -1278,13 +1257,13 @@ pub fn preset_name(options: &Value, index: Option<usize>) -> String {
 /// The preset choice of a conversation not started yet, selecting `current`.
 pub fn preset_box(app: &App, options: &Value, current: &str) -> naui::Result<naui::ComboBox> {
     let preset = app.ui.combo_box()?;
-    preset.set_items(&preset_labels(options));
+    preset.set_items(&preset_names(options));
     let index = preset_names(options)
         .iter()
         .position(|name| name == current)
         .unwrap_or(0);
     preset.set_selected(index);
-    preset.set_tooltip(Some("接続先・モデル・推論の強さの組"));
+    preset.set_tooltip(Some("プリセット（接続先・モデル・推論の強さの組）"));
     Ok(preset)
 }
 
