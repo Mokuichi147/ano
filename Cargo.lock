@@ -126,13 +126,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "ano-bridge"
+name = "ano-app"
 version = "0.1.0"
 dependencies = [
  "ano",
  "ano-web-ui",
  "anyhow",
  "axum",
+ "clap",
+ "directories",
+ "dotenvy",
  "futures",
  "naui",
  "serde",
@@ -140,19 +143,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml_edit 0.22.27",
-]
-
-[[package]]
-name = "ano-desktop"
-version = "0.1.0"
-dependencies = [
- "ano",
- "ano-bridge",
- "anyhow",
- "clap",
- "directories",
- "dotenvy",
- "tokio",
 ]
 
 [[package]]

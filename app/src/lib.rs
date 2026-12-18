@@ -1,8 +1,8 @@
-//! ano inside an app. The screens (web-ui) talk to the web UI's API
+//! ano inside the app. The screens (web-ui) talk to the web UI's API
 //! (docs/web.md) with no socket in between; see
-//! `ano::interface::web::EmbeddedWeb`. The screens of the iOS app and of the
-//! desktop app (apps/desktop) are in [`app`]; the iOS app enters through
-//! the C functions of `include/ano_bridge.h`.
+//! `ano::interface::web::EmbeddedWeb`. The screens are in [`app`]: the iOS
+//! app enters through the C functions of `include/ano_bridge.h`, and the
+//! desktop app through `src/main.rs`.
 
 use ano::{
     config::AppConfig,

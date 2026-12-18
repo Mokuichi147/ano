@@ -5,6 +5,6 @@ PRODUCT_BUNDLE_IDENTIFIER = $(ANO_BUNDLE_ID)
 // 署名のチームなどは git 管理外の Local.xcconfig に書く（Local.xcconfig.example を参照）。
 #include? "Local.xcconfig"
 
-// libano_bridge.a が使うフレームワーク（naui の iOS 版の分を含む）。
+// libano_app.a が使うフレームワーク（naui の iOS 版の分を含む）。
 // cargo rustc ... -- --print native-static-libs で出る一覧。
 ANO_BRIDGE_FRAMEWORKS = -framework AVKit -framework AVFAudio -framework WebKit -framework AVFoundation -framework CoreMedia -framework UniformTypeIdentifiers -framework UIKit -framework UserNotifications -framework CoreData -framework CoreLocation -framework CoreText -framework CoreImage -framework CloudKit -framework QuartzCore -framework CoreVideo -framework CoreGraphics -framework Metal -liconv

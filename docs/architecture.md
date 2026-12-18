@@ -185,9 +185,7 @@ src/
     └── webhook/            署名付き Webhook、ジョブ管理、自動化（automation/: 登録された種類のソースを動かし、振り分け・通知する）
 
 web-ui/                     ano web の画面。naui で組み立て、ブラウザ向けの wasm（build.sh で src/interface/web/assets/pkg/ へ出力）とアプリで共有
-apps/bridge/                ano web の処理と画面をアプリの中で動かすライブラリ（iOS には C の関数、デスクトップには app::run）
-apps/ios/                   iPhone / iPad アプリ（画面はデスクトップアプリと同じ naui）
-apps/desktop/               macOS・Windows・Linux のデスクトップアプリ（ano-app）
+app/                        iPhone・iPad・macOS・Windows・Linux のアプリ（ano web の処理と naui の画面を中で動かす。iOS は Xcode から静的ライブラリとして、デスクトップは実行ファイル ano-app として）
 ```
 
 ## 1回の実行の流れ

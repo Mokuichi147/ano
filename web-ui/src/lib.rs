@@ -1,5 +1,5 @@
 //! The UI of `ano web`, built with naui: in the browser with naui's DOM
-//! backend, and in the apps (apps/bridge) with the widgets of the OS they
+//! backend, and in the app (app/) with the widgets of the OS they
 //! run on: UIKit on iPhone and iPad, AppKit on macOS, WinUI 3 on Windows,
 //! and GTK on Linux.
 //!

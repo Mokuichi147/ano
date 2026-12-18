@@ -6,7 +6,7 @@
 //! keeps its sessions apart from `ano web`'s, so both may run at once.
 
 use ano::config::{default_config_path, user_env_path};
-use ano_bridge::{app, StartOptions};
+use ano_app::{app, StartOptions};
 use anyhow::{Context, Result};
 use clap::Parser;
 use std::{collections::BTreeMap, path::PathBuf, process::ExitCode};

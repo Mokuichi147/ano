@@ -6,7 +6,7 @@
 //! On iOS, Swift's `main` hands over to `ano_main`. The Swift side keeps
 //! speech, dictation, and the keychain; the UI calls it through
 //! `ano_native_call` and hears from it through `ano_native_event`. The
-//! desktop app (apps/desktop) has no such side.
+//! desktop app (src/main.rs) has no such side.
 
 use crate::{build_request, lock, respond_to, start, StartOptions, CORE};
 use ano_web_ui::{Host, Response};

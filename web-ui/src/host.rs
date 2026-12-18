@@ -1,5 +1,5 @@
 //! What an app gives the UI: the ano inside it, and on iOS the Swift side's
-//! speech, dictation, and keychain. apps/bridge implements [`Host`] and
+//! speech, dictation, and keychain. app/ implements [`Host`] and
 //! calls [`start`] from naui's `run`.
 
 use naui::{Ui, Window};

@@ -2,7 +2,7 @@
 # Xcode のビルドから呼ばれ、ano（Rust）をアプリに入れる静的ライブラリにする。
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
 case "${PLATFORM_NAME:-}" in
@@ -25,6 +25,6 @@ cd "$root"
 env -u SDKROOT -u LIBRARY_PATH -u CPATH \
   IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-26.0}" \
   CARGO_TARGET_DIR="$root/target" \
-  cargo build --package ano-bridge --lib --target "$target" --profile "$profile"
-mkdir -p "$BUILT_PRODUCTS_DIR/ano-bridge"
-cp "$root/target/$target/$directory/libano_bridge.a" "$BUILT_PRODUCTS_DIR/ano-bridge/"
+  cargo build --package ano-app --lib --target "$target" --profile "$profile"
+mkdir -p "$BUILT_PRODUCTS_DIR/ano-app"
+cp "$root/target/$target/$directory/libano_app.a" "$BUILT_PRODUCTS_DIR/ano-app/"

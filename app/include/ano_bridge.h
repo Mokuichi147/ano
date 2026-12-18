@@ -1,4 +1,4 @@
-// ano inside the iOS app. Strings are UTF-8. See apps/bridge/src/app.rs.
+// ano inside the iOS app. Strings are UTF-8. See app/src/app.rs.
 #ifndef ANO_BRIDGE_H
 #define ANO_BRIDGE_H
 
