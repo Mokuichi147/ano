@@ -3,7 +3,7 @@ name = "ano-bridge"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Runs ano inside the apps: the iOS app calls it through a C interface, and the desktop app (apps/desktop) through `app::run`"
+description = "Runs ano and its screens inside the apps: the iOS app enters through `ano_main`, and the desktop app (apps/desktop) through `app::run`"
 license = "MIT"
 
 [lib]
