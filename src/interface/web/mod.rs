@@ -559,6 +559,8 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
         "default_preset": {"name": DEFAULT_PRESET, "summary": default},
         "presets": presets,
         "max_sessions": MAX_SESSIONS,
+        // Where processes cannot start (iOS), sessions run no commands.
+        "can_run_commands": crate::infrastructure::tools::CAN_START_PROCESSES,
         "instance": state.instance,
     }))
     .into_response()
