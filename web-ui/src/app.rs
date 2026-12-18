@@ -360,20 +360,22 @@ impl App {
         Ok(scroll)
     }
 
-    /// Start: in the app, with the connection when there is no config file
-    /// yet; otherwise with the session used last.
+    /// Start: in the iOS app, with the connection when there is no config
+    /// file yet; in an app whose ano could not start, with why; otherwise
+    /// with the session used last.
     async fn start(self: Rc<Self>) {
-        #[cfg(target_os = "ios")]
+        #[cfg(not(target_arch = "wasm32"))]
         {
             let settings = api::get("/api/settings").await;
             match settings {
+                #[cfg(target_os = "ios")]
                 Ok(settings) if settings["exists"] == false => {
                     crate::device::show(&self, true).await;
                     return;
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    crate::device::show_failure(&self, &error);
+                    crate::failure::show_failure(&self, &error);
                     return;
                 }
             }
@@ -382,7 +384,7 @@ impl App {
     }
 
     /// Start a view of the app's own, in place of what the content shows.
-    #[cfg(target_os = "ios")]
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_view(&self) -> u64 {
         let view = self.next_view();
         self.close_chat();

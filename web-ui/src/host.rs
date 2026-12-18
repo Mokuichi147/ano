@@ -1,5 +1,5 @@
-//! What the iOS app gives the UI: the ano inside it, and the Swift side's
-//! speech, dictation, and keychain. apps/ios/bridge implements [`Host`] and
+//! What an app gives the UI: the ano inside it, and on iOS the Swift side's
+//! speech, dictation, and keychain. apps/bridge implements [`Host`] and
 //! calls [`start`] from naui's `run`.
 
 use naui::{Ui, Window};
@@ -36,7 +36,8 @@ pub trait Host {
         on_response: OnResponse,
     ) -> Box<dyn Any>;
 
-    /// Call the Swift side: `{"op": ...}`, answered at once.
+    /// Call the Swift side: `{"op": ...}`, answered at once. Only the iOS
+    /// app has one; elsewhere this answers `null`.
     fn native(&self, call: &Value) -> Value;
 
     /// Have `on_event` called on the UI thread with what the Swift side
@@ -101,6 +102,7 @@ pub fn reload() {
 }
 
 /// Call the Swift side.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn native(call: Value) -> Value {
     get().native(&call)
 }
@@ -124,8 +126,10 @@ pub async fn restart(
 }
 
 /// Calls its function with what the Swift side reports, until dropped.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub struct Subscription(u64);
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn listen(on_event: impl FnMut(&Value) + 'static) -> Subscription {
     let id = NEXT_LISTENER.with(|next| next.replace(next.get() + 1));
     LISTENERS.with(|listeners| {
@@ -171,6 +175,7 @@ fn dispatch(event: &Value) {
 }
 
 /// The settings of the Swift side kept in `BTreeMap`s, such as the API keys.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub fn strings(value: &Value) -> BTreeMap<String, String> {
     value
         .as_object()

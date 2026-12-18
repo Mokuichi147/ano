@@ -144,6 +144,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ano-desktop"
+version = "0.1.0"
+dependencies = [
+ "ano",
+ "ano-bridge",
+ "anyhow",
+ "clap",
+ "directories",
+ "dotenvy",
+ "tokio",
+]
+
+[[package]]
 name = "ano-web-ui"
 version = "0.1.0"
 dependencies = [
@@ -152,7 +165,6 @@ dependencies = [
  "naui",
  "naui-markdown",
  "pulldown-cmark",
- "serde",
  "serde_json",
  "wasm-bindgen",
  "web-sys",

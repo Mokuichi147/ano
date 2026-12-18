@@ -1,6 +1,8 @@
-//! ano inside the iOS app. The app talks to the web UI's API
-//! (docs/web.md) through `ano_request`, with no socket in between; see
-//! `ano::interface::web::EmbeddedWeb` and `include/ano_bridge.h`.
+//! ano inside an app. The iOS app talks to the web UI's API (docs/web.md)
+//! through `ano_request`, with no socket in between; see
+//! `ano::interface::web::EmbeddedWeb` and `include/ano_bridge.h`. The
+//! screens of the iOS app and of the desktop app (apps/desktop) are in
+//! [`app`].
 
 use ano::{
     config::AppConfig,
@@ -25,8 +27,7 @@ use std::{
 };
 use tokio::{runtime::Runtime, sync::oneshot, task::JoinHandle};
 
-#[cfg(target_os = "ios")]
-mod app;
+pub mod app;
 mod history;
 
 const HEAD: i32 = 0;
@@ -39,15 +40,15 @@ const USER: &str = "default";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct StartOptions {
+pub struct StartOptions {
     /// The app's data directory.
-    container: PathBuf,
-    workspace: PathBuf,
-    config: PathBuf,
-    sessions: PathBuf,
+    pub container: PathBuf,
+    pub workspace: PathBuf,
+    pub config: PathBuf,
+    pub sessions: PathBuf,
     /// Set as environment variables, where ano reads API keys.
     #[serde(default)]
-    environment: BTreeMap<String, String>,
+    pub environment: BTreeMap<String, String>,
 }
 
 /// ano as it runs now.
@@ -106,7 +107,6 @@ async fn start(options: StartOptions) -> Result<()> {
 
 /// Start ano while holding `running`, as the app does at launch so that
 /// the first requests wait for it. A failure is kept to tell them.
-#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 async fn start_with(
     mut running: tokio::sync::RwLockWriteGuard<'static, Option<Running>>,
     options: StartOptions,
@@ -253,7 +253,6 @@ enum Part {
     Error(String),
 }
 
-#[cfg(target_os = "ios")]
 impl From<Part> for ano_web_ui::Response {
     fn from(part: Part) -> Self {
         match part {
