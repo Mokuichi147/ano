@@ -73,7 +73,9 @@ pub fn groups(home: &Value) -> Vec<(Option<&'static str>, Vec<Entry>)> {
         .collect();
     let facts = list("memory");
     let memory = if facts.is_empty() {
-        Vec::new()
+        vec![Entry::new("memory".to_string(), "覚えていること", |_| {})
+            .detail("まだ何も覚えていません")
+            .enabled(false)]
     } else {
         let lines = facts
             .iter()
@@ -90,13 +92,37 @@ pub fn groups(home: &Value) -> Vec<(Option<&'static str>, Vec<Entry>)> {
             .detail(format!("{} 件", facts.len())),
         ]
     };
+    // A group of a feature that is on stays, saying it is empty, as the
+    // home page did; a feature that is off sends no list and has no group.
+    let on = |field: &str| home[field].is_array();
+    let or_empty = |field: &'static str, entries: Vec<Entry>, empty: &'static str| {
+        if !on(field) {
+            Vec::new()
+        } else if entries.is_empty() {
+            vec![Entry::new(format!("{field}:none"), empty, |_| {}).enabled(false)]
+        } else {
+            entries
+        }
+    };
     vec![
-        (Some("フィード"), feed),
-        (Some("目標"), objectives),
-        (Some("これからの予定"), routines),
-        (Some("スペース"), spaces),
+        (
+            Some("フィード"),
+            or_empty("feed", feed, "新しい提案や記事はありません"),
+        ),
+        (
+            Some("目標"),
+            or_empty("objectives", objectives, "進行中の目標はありません"),
+        ),
+        (
+            Some("これからの予定"),
+            or_empty("routines", routines, "リマインダーや定期作業はありません"),
+        ),
+        (
+            Some("スペース"),
+            or_empty("spaces", spaces, "会話で頼むと、ここに並びます"),
+        ),
         // One item, named already.
-        (None, memory),
+        (None, if on("memory") { memory } else { Vec::new() }),
     ]
 }
 
