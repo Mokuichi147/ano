@@ -13,11 +13,12 @@ use crate::{
         input::InputPart,
         ports::{ConversationStore, McpGateway},
     },
-    config::{AppConfig, ModelRequest, ModelSelection},
+    config::{AppConfig, ModelRequest, ModelSelection, DEFAULT_PRESET},
     domain::approval::ApprovalMode,
     harness::{
         approval::ApprovalFactory,
         conversation::{Opening, TurnOutcome, Turns},
+        models::switch_model,
         profile::{ExecutionProfile, Permissions},
         Harness,
     },
@@ -86,6 +87,9 @@ pub(super) struct SessionInfo {
     pub(super) user: String,
     pub(super) environment: String,
     pub(super) workspace: Option<PathBuf>,
+    /// The preset the conversation continues with; `default` is
+    /// `[agent]`'s choice.
+    pub(super) preset: String,
     pub(super) model: String,
     pub(super) endpoint: String,
     pub(super) allow_writes: bool,
@@ -113,9 +117,22 @@ pub(super) struct WebSession {
     pub(super) log: Arc<EventLog>,
     pub(super) approvals: Arc<PendingApprovals>,
     turns: Turns,
+    /// Builds the approval handler again when the preset changes the
+    /// reviewer model.
+    approval: ApprovalFactory,
+    /// The preset, model, and endpoint, which change with the preset.
+    chosen: Mutex<Chosen>,
     /// Where the session is kept, when it is.
     saved: Option<Arc<SavedSessions>>,
     meta: Arc<Mutex<SavedMeta>>,
+}
+
+/// What the session's preset chose.
+#[derive(Debug, Clone)]
+struct Chosen {
+    preset: String,
+    model: String,
+    endpoint: String,
 }
 
 /// What sessions are built from: shared by the sessions of a server.
@@ -206,11 +223,22 @@ impl WebSession {
         );
 
         let context = &conversation.context;
+        let preset = meta
+            .request
+            .preset
+            .clone()
+            .unwrap_or_else(|| DEFAULT_PRESET.to_string());
+        let chosen = Chosen {
+            preset: preset.clone(),
+            model: conversation.selection.describe(),
+            endpoint: endpoint.clone(),
+        };
         let info = SessionInfo {
             id: meta.id.clone(),
             user: context.user_id.clone(),
             environment: context.environment.clone(),
             workspace: context.workspace.clone(),
+            preset,
             model: conversation.selection.describe(),
             endpoint,
             allow_writes: context.allow_writes,
@@ -226,6 +254,8 @@ impl WebSession {
             log,
             approvals,
             turns: Turns::new(conversation),
+            approval,
+            chosen: Mutex::new(chosen),
             saved,
             meta: Arc::new(Mutex::new(meta)),
         }))
@@ -275,6 +305,15 @@ impl WebSession {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             info.title.clone_from(&meta.title);
             info.updated_at_unix = meta.updated_at_unix;
+        }
+        {
+            let chosen = self
+                .chosen
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            info.preset.clone_from(&chosen.preset);
+            info.model.clone_from(&chosen.model);
+            info.endpoint.clone_from(&chosen.endpoint);
         }
         SessionStatusView {
             info,
@@ -328,6 +367,53 @@ impl WebSession {
             log.finish_turn(finished, &store.data().plan, &store.data().usage);
             Self::touch(saved.as_deref(), &meta, None);
         })
+    }
+
+    /// Continue the conversation with `preset`'s model, and keep that for
+    /// when the session is opened again. Only between turns; nothing
+    /// changes when a step fails.
+    pub(super) fn set_preset(&self, config: &AppConfig, preset: &str) -> Result<()> {
+        let mut layers = Vec::new();
+        if preset != DEFAULT_PRESET {
+            config.preset(preset)?;
+            layers.push(ModelRequest::preset(preset));
+        }
+        let mut conversation = self
+            .turns
+            .between_turns()
+            .map_err(|refused| match refused {
+                TurnRefused::Busy => anyhow::anyhow!("the preset can change only between turns"),
+                TurnRefused::Closed => refused.into(),
+            })?;
+        let conversation = &mut *conversation;
+        let selection = switch_model(
+            config,
+            &layers,
+            &[],
+            &mut conversation.connections,
+            &mut conversation.agent,
+            conversation.store.as_mut(),
+            |reviewer| self.approval.build(reviewer),
+        )?;
+        let endpoint = conversation.store.data().binding.endpoint.clone();
+        conversation.selection = selection;
+        *self
+            .chosen
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Chosen {
+            preset: preset.to_string(),
+            model: conversation.selection.describe(),
+            endpoint,
+        };
+        let mut meta = self
+            .meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        meta.request.preset = (preset != DEFAULT_PRESET).then(|| preset.to_string());
+        if let Some(saved) = &self.saved {
+            saved.write_meta(&meta)?;
+        }
+        Ok(())
     }
 
     /// Cancel the running turn. Completed actions are not undone. False

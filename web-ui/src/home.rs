@@ -254,12 +254,20 @@ fn update(app: &Rc<App>, id: &str, change: Value) {
     });
 }
 
-/// Start a session with the default settings, ask it to carry out
+/// Start a session as the next one would start, ask it to carry out
 /// `action`, and mark the idea done.
 fn carry_out(app: &Rc<App>, id: &str, action: &str) {
     let (app, id, action) = (Rc::clone(app), id.to_string(), action.to_string());
     app.clone().spawn(async move {
-        let status = match api::post("/api/sessions", &json!({})).await {
+        // In the folder and with the preset chosen last.
+        let body = match app.options().await {
+            Ok(options) => {
+                let choice = app.last_choice(&options);
+                crate::setup::new_session(&choice.workspace, &choice.preset)
+            }
+            Err(_) => json!({}),
+        };
+        let status = match api::post("/api/sessions", &body).await {
             Ok(status) => status,
             Err(error) => {
                 // Shown above the form, which can start a session another way.
