@@ -1,0 +1,7 @@
+# generate.sh が作るもの
+/Ano.xcodeproj/
+/Ano/Info.plist
+/Config/Local.xcconfig
+/Local.env
+xcuserdata/
+DerivedData/

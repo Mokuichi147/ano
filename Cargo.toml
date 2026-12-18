@@ -1,8 +1,7 @@
 [workspace]
-members = [".", "web-ui", "apps/bridge", "apps/desktop"]
-# The web UI builds for wasm32 (see web-ui/build.sh) and into the apps; the
-# bridge runs ano inside them (see apps/ios/README.md and
-# apps/desktop/README.md).
+members = [".", "web-ui", "app"]
+# The web UI builds for wasm32 (see web-ui/build.sh) and into the app, which
+# runs ano inside it on iPhone, iPad, and the desktop (see app/README.md).
 default-members = ["."]
 
 [package]

@@ -25,7 +25,7 @@ chronotope は 2 通りの置き方ができ、`[history] mode` で選ぶ。
 | `"embedded"` | ano のプロセスの中で開く。サーバーもポートも要らない | `store_dir`（省略時は OS 標準のデータディレクトリの `chronotope`） |
 | `"server"` | `base_url` の chronotope サーバーに HTTP で送る | サーバーの `--data` |
 
-`mode` を書かなければサーバーに送る。ただし iPhone・iPad のアプリ（[apps/ios](../apps/ios/README.md)）は、`base_url` が既定のままなら内蔵にし、`[history]` も既定で有効にするので、何も設定しなくても履歴を残す（保存先は設定ファイルの隣の `chronotope`）。デスクトップのアプリ（[apps/desktop](../apps/desktop/README.md)）と ano のコマンドは同じ設定ファイルを読むので、`mode` も同じものになる。
+`mode` を書かなければサーバーに送る。ただし iPhone・iPad のアプリ（[app](../app/README.md#iphoneipad)）は、`base_url` が既定のままなら内蔵にし、`[history]` も既定で有効にするので、何も設定しなくても履歴を残す（保存先は設定ファイルの隣の `chronotope`）。デスクトップのアプリ（[app](../app/README.md#デスクトップmacoswindowslinux)）と ano のコマンドは同じ設定ファイルを読むので、`mode` も同じものになる。
 
 内蔵の保存先は、複数のプロセスから同時に使える。`ano web` と `ano chat`、デスクトップのアプリを同時に動かしても、書き込みは chronotope が保存先のロックで順番にし、ほかのプロセスが書いた分を取り込んでから書き込みや検索をする。`store_dir` に `chronotope serve --data` と同じディレクトリを指定すれば、サーバーとも共有できる。ただし、プロセスごとに履歴の全体をメモリに読み込み、開くときにログを最初から読み直す。ファイルロックを正しく扱わないネットワークファイルシステムには置かない。
 

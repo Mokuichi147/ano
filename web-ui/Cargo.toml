@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [lib]
-# cdylib for the browser; the apps (apps/bridge) link the rlib.
+# cdylib for the browser; the app (app/) links the rlib.
 crate-type = ["cdylib", "rlib"]
 
 # The UI talks to the server with the browser's fetch and EventSource, or in
