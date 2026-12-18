@@ -108,11 +108,6 @@ impl Entry {
         self
     }
 
-    pub fn enabled(mut self, enabled: bool) -> Self {
-        self.item = self.item.enabled(enabled);
-        self
-    }
-
     /// Add `label` to the item's menu, doing `f`.
     pub fn action(mut self, label: &str, f: impl Fn(&Rc<App>) + 'static) -> Self {
         let mut menu = std::mem::take(&mut self.item.menu);
@@ -445,23 +440,23 @@ impl App {
     /// Put starting a session, the sessions (most recently used first),
     /// and what ano keeps in the sidebar, and mark what the content shows.
     fn fill_sidebar(&self) {
-        let mut groups: Vec<(Option<&str>, Vec<Entry>)> = vec![(
-            None,
+        // The fixed items first, then the sessions, which can be many.
+        let mut fixed =
             vec![
                 Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
                     app.show_setup(None)
                 })
                 .icon(naui::ToolbarIcon::Add),
-            ],
-        )];
+            ];
+        fixed.extend(home::entries(&self.home.borrow()));
         let sessions = self
             .sessions
             .borrow()
             .iter()
             .map(session_entry)
             .collect::<Vec<_>>();
-        groups.push((Some("セッション"), sessions));
-        groups.extend(home::groups(&self.home.borrow()));
+        let mut groups: Vec<(Option<&str>, Vec<Entry>)> =
+            vec![(None, fixed), (Some("セッション"), sessions)];
         // No heading over nothing.
         groups.retain(|(_, entries)| !entries.is_empty());
         let sections = groups
@@ -770,29 +765,26 @@ impl Message {
     }
 }
 
-/// A session in the sidebar: its title, its folder (and that it runs), and
+/// A session in the sidebar: its title, on one line so that many fit
+/// (its folder shows above the session once open), that it runs, and
 /// deleting it from the menu.
 fn session_entry(session: &Value) -> Entry {
     let title = session["title"]
         .as_str()
         .filter(|title| !title.is_empty())
         .unwrap_or("（まだ会話なし）");
-    let folder = session["workspace"]
-        .as_str()
-        .map_or("（作業フォルダなし）", folder_name);
     let running = session["running"] == true;
-    let detail = if running {
-        format!("{folder}  ·  実行中")
-    } else {
-        folder.to_string()
-    };
     let id = session["id"].as_str().unwrap_or_default().to_string();
     let opened = session.clone();
-    Entry::new(session_key(&id), title, move |app| {
+    let entry = Entry::new(session_key(&id), title, move |app| {
         app.open_session(&opened)
-    })
-    .detail(detail)
-    .action("削除", move |app| app.confirm_delete(&id, running))
+    });
+    let entry = if running {
+        entry.detail("実行中")
+    } else {
+        entry
+    };
+    entry.action("削除", move |app| app.confirm_delete(&id, running))
 }
 
 /// The last part of `path`, the folder's own name.
