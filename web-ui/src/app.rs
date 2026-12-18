@@ -854,7 +854,7 @@ fn session_entry(session: &Value) -> Entry {
 }
 
 /// The last part of `path`, the folder's own name.
-fn folder_name(path: &str) -> &str {
+pub fn folder_name(path: &str) -> &str {
     path.trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()

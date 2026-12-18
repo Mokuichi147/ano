@@ -110,17 +110,14 @@ impl Chat {
         // The preset changes between turns; the folder stays.
         let preset = ui.combo_box()?;
         preset.set_enabled(false);
-        let folder = ui.label(
-            status["workspace"]
-                .as_str()
-                .unwrap_or("（作業フォルダなし）"),
-        )?;
+        let folder = ui.label(&folder_and_branch(status))?;
         folder.set_color(TextColor::Secondary);
         folder.set_sizing(Sizing::fill_width());
-        folder.set_tooltip(Some("作業フォルダはセッションの途中では変えられません"));
+        folder.set_tooltip(status["workspace"].as_str());
         let choices = choice_row(app)?;
         choices.append(&preset);
         choices.append(&folder);
+        choices.append(&send);
 
         let main = ui.stack(Orientation::Vertical)?;
         main.set_sizing(Sizing::fill());
@@ -1190,11 +1187,27 @@ fn copy_button(app: &App, text: &str) -> naui::Result<Button> {
     Ok(button)
 }
 
+/// The workspace's folder name, with the branch checked out there.
+fn folder_and_branch(status: &Value) -> String {
+    let Some(path) = status["workspace"].as_str() else {
+        return "（作業フォルダなし）".to_string();
+    };
+    let folder = crate::app::folder_name(path);
+    match status["branch"].as_str() {
+        Some(branch) => format!("{folder}（{branch}）"),
+        None => folder.to_string(),
+    }
+}
+
+/// How far the composer and the choices under it stay from the sides: less
+/// on a phone, whose width is all the conversation has.
+const SIDE: f64 = if platform::IOS { 12.0 } else { 24.0 };
+
 /// The preset that stands for `[agent]`'s own choice.
 pub const DEFAULT_PRESET: &str = "default";
 
-/// The composer: the text area, the send button, and the row that holds
-/// them.
+/// The composer: the text area, in a row of its own across the width, and
+/// the send button, which goes at the end of the row under it.
 pub fn composer(app: &App) -> naui::Result<(TextArea, naui::Button, Stack)> {
     let ui = &app.ui;
     let prompt = ui.text_area("")?;
@@ -1205,29 +1218,31 @@ pub fn composer(app: &App) -> naui::Result<(TextArea, naui::Button, Stack)> {
     });
     prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
     let send = ui.button("送信")?;
+    // Kept whole beside a long folder name.
+    send.set_sizing(Sizing::new().width(naui::Length::Fixed(64.0)));
     let row = ui.stack(Orientation::Horizontal)?;
     row.set_spacing(10.0);
     row.set_padding(Padding {
         top: 12.0,
         bottom: 6.0,
-        start: 24.0,
-        end: 24.0,
+        start: SIDE,
+        end: SIDE,
     });
-    row.set_align(Align::End);
+    row.set_align(Align::Fill);
     row.append(&prompt);
-    row.append(&send);
     Ok((prompt, send, row))
 }
 
-/// The row under the composer that holds the preset and the folder.
+/// The row under the composer that holds the preset, the folder, and the
+/// send button.
 pub fn choice_row(app: &App) -> naui::Result<Stack> {
     let row = app.ui.stack(Orientation::Horizontal)?;
     row.set_spacing(10.0);
     row.set_padding(Padding {
         top: 0.0,
         bottom: 12.0,
-        start: 24.0,
-        end: 24.0,
+        start: SIDE,
+        end: SIDE,
     });
     row.set_align(Align::Center);
     row.set_sizing(Sizing::fill_width());
@@ -1278,6 +1293,7 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .join("・");
     let rows = [
         ("作業フォルダ", text("workspace")),
+        ("ブランチ", text("branch")),
         ("プリセット", text("preset")),
         ("モデル", text("model")),
         ("接続先", text("endpoint")),
