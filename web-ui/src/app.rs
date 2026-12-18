@@ -57,6 +57,8 @@ pub struct App {
     _reading: crate::host::Subscription,
     /// What the server offers for new sessions, once read.
     options: RefCell<Option<Rc<Value>>>,
+    /// The working folder and preset chosen last, for the next session.
+    last: RefCell<Option<Choice>>,
     chat: RefCell<Option<Rc<Chat>>>,
     /// Whether the session shown runs a turn, to list the sessions again
     /// when it ends.
@@ -64,6 +66,13 @@ pub struct App {
     /// Counts the views shown in `content`, so a view whose contents arrive
     /// after a later one was asked for is dropped.
     view: Cell<u64>,
+}
+
+/// The working folder (as the field takes it) and preset of a session.
+#[derive(Debug, Clone)]
+pub struct Choice {
+    pub workspace: String,
+    pub preset: String,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -241,6 +250,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
             move |reads_replies| toolbar.set_items(&toolbar_items(reads_replies))
         }),
         options: RefCell::new(None),
+        last: RefCell::new(None),
         chat: RefCell::new(None),
         running: Cell::new(false),
         view: Cell::new(0),
@@ -568,7 +578,8 @@ impl App {
         }
     }
 
-    /// Show the form that starts a session, with `message` above its button.
+    /// Show an empty conversation, whose first message starts a session,
+    /// with `message` above the composer.
     pub fn show_setup(self: &Rc<Self>, message: Option<Message>) {
         self.close_chat();
         self.show(Some(NEW_SESSION.to_string()));
@@ -593,10 +604,12 @@ impl App {
                 }
             };
             match setup::build(&app, &options, message) {
-                Ok(form) => {
-                    app.put_page(&form, PAGE_WIDTH);
-                    // The first field: the working folder.
-                    form.request_focus();
+                Ok((view, prompt)) => {
+                    app.content.append(&view);
+                    // A phone's keyboard would cover the choices under it.
+                    if !crate::platform::IOS {
+                        prompt.request_focus();
+                    }
                 }
                 Err(error) => crate::platform::log_error(&error.to_string()),
             }
@@ -608,13 +621,66 @@ impl App {
         self.view.get()
     }
 
-    async fn options(&self) -> Result<Rc<Value>, String> {
+    /// What a new session starts with: what was chosen last, else the
+    /// folder and preset of the session used last, else the defaults.
+    pub fn last_choice(&self, options: &Value) -> Choice {
+        if let Some(choice) = self.last.borrow().clone() {
+            return choice;
+        }
+        match self.sessions.borrow().first() {
+            Some(session) => Choice {
+                workspace: session["workspace"]
+                    .as_str()
+                    .map(|path| setup::workspace_field(options, path))
+                    .unwrap_or_default(),
+                preset: session["preset"]
+                    .as_str()
+                    .unwrap_or(crate::chat::DEFAULT_PRESET)
+                    .to_string(),
+            },
+            None => Choice {
+                workspace: setup::default_workspace(options),
+                preset: crate::chat::DEFAULT_PRESET.to_string(),
+            },
+        }
+    }
+
+    /// Start the next session in `workspace` with `preset`.
+    pub fn remember_choice(&self, workspace: &str, preset: &str) {
+        *self.last.borrow_mut() = Some(Choice {
+            workspace: workspace.to_string(),
+            preset: preset.to_string(),
+        });
+    }
+
+    /// Start the next session with `preset`, in the folder chosen last.
+    pub fn remember_preset(&self, preset: &str) {
+        let options = self.options.borrow().clone().unwrap_or_default();
+        let workspace = self.last_choice(&options).workspace;
+        self.remember_choice(&workspace, preset);
+    }
+
+    pub async fn options(&self) -> Result<Rc<Value>, String> {
         if let Some(options) = self.options.borrow().clone() {
             return Ok(options);
         }
         let options = Rc::new(api::get("/api/options").await?);
         *self.options.borrow_mut() = Some(Rc::clone(&options));
         Ok(options)
+    }
+
+    /// Show session `status`, just started, and send `text` in it.
+    pub fn open_session_sending(self: &Rc<Self>, status: &Value, text: &str) {
+        self.open_session(status);
+        if let Some(chat) = self.chat() {
+            chat.send_text(text);
+        }
+    }
+
+    /// Show what the header says about session `status` again, as after a
+    /// change of its preset.
+    pub fn show_session_header(&self, status: &Value) {
+        self.show_header(Some(status));
     }
 
     /// Show session `status` (as the server describes it) and follow it.

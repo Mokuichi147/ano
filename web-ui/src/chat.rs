@@ -28,6 +28,14 @@ pub struct Chat {
     app: Weak<App>,
     id: String,
     view: Stack,
+    /// The preset the conversation continues with, under the composer.
+    preset: naui::ComboBox,
+    /// Holds the session's settings beside the timeline.
+    info_box: Stack,
+    /// What the server offers, once read: the presets.
+    options: RefCell<Option<Rc<Value>>>,
+    /// A change of preset is under way.
+    choosing: Cell<bool>,
     scroll: Scroll,
     timeline: Stack,
     prompt: TextArea,
@@ -98,20 +106,21 @@ impl Chat {
         scroll.set_sizing(Sizing::fill());
         scroll.set_child(&timeline);
 
-        let prompt = ui.text_area("")?;
-        prompt.set_placeholder(if platform::IOS {
-            "メッセージ"
-        } else {
-            "メッセージ（Enter で送信、Shift+Enter で改行）"
-        });
-        prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
-        let send = ui.button("送信")?;
-        let composer = ui.stack(Orientation::Horizontal)?;
-        composer.set_spacing(10.0);
-        composer.set_padding(Padding::symmetric(12.0, 24.0));
-        composer.set_align(Align::End);
-        composer.append(&prompt);
-        composer.append(&send);
+        let (prompt, send, composer) = composer(app)?;
+        // The preset changes between turns; the folder stays.
+        let preset = ui.combo_box()?;
+        preset.set_enabled(false);
+        let folder = ui.label(
+            status["workspace"]
+                .as_str()
+                .unwrap_or("（作業フォルダなし）"),
+        )?;
+        folder.set_color(TextColor::Secondary);
+        folder.set_sizing(Sizing::fill_width());
+        folder.set_tooltip(Some("作業フォルダはセッションの途中では変えられません"));
+        let choices = choice_row(app)?;
+        choices.append(&preset);
+        choices.append(&folder);
 
         let main = ui.stack(Orientation::Vertical)?;
         main.set_sizing(Sizing::fill());
@@ -119,6 +128,7 @@ impl Chat {
         main.append(&scroll);
         main.append(&ui.separator(Orientation::Horizontal)?);
         main.append(&composer);
+        main.append(&choices);
 
         let plan = ui.stack(Orientation::Vertical)?;
         plan.set_spacing(4.0);
@@ -136,7 +146,10 @@ impl Chat {
         side.append(&heading(app, "使用量")?);
         side.append(&usage);
         side.append(&heading(app, "セッション")?);
-        side.append(&info(app, status)?);
+        let info_box = ui.stack(Orientation::Vertical)?;
+        info_box.set_align(Align::Fill);
+        info_box.append(&info(app, status)?);
+        side.append(&info_box);
         let side_scroll = ui.scroll()?;
         side_scroll.set_policy(ScrollPolicy::Never, ScrollPolicy::Auto);
         side_scroll.set_sizing(Sizing::fill_height().width(naui::Length::Fixed(300.0)));
@@ -158,6 +171,10 @@ impl Chat {
             timeline,
             prompt: prompt.clone(),
             send: send.clone(),
+            preset: preset.clone(),
+            info_box,
+            options: RefCell::new(None),
+            choosing: Cell::new(false),
             plan,
             usage,
             live: RefCell::new(None),
@@ -174,6 +191,7 @@ impl Chat {
         chat.render_plan(&status["plan"]);
         chat.usage.set_text(&timeline::usage(&status["usage"]));
         chat.set_running(status["running"] == true);
+        chat.fill_presets(status["preset"].as_str().unwrap_or(DEFAULT_PRESET));
 
         let weak = Rc::downgrade(&chat);
         send.on_click({
@@ -258,9 +276,95 @@ impl Chat {
             self.cancelling.set(false);
         }
         self.send.set_enabled(!running);
+        self.preset
+            .set_enabled(!running && !self.choosing.get() && self.options.borrow().is_some());
         if let Some(app) = self.app.upgrade() {
             app.set_running(running);
         }
+    }
+
+    /// Send `text` as the next turn, as if it was typed in the composer.
+    pub fn send_text(self: &Rc<Self>, text: &str) {
+        self.prompt.set_text(text);
+        self.submit();
+    }
+
+    /// Fill the preset choice with what the server offers, selecting
+    /// `current`, and switch presets as the user chooses.
+    fn fill_presets(self: &Rc<Self>, current: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        let current = current.to_string();
+        app.clone().spawn(async move {
+            let Ok(options) = app.options().await else {
+                return;
+            };
+            let Some(chat) = weak.upgrade() else {
+                return;
+            };
+            let names = preset_names(&options);
+            chat.preset.set_items(&preset_labels(&options));
+            if let Some(index) = names.iter().position(|name| *name == current) {
+                chat.preset.set_selected(index);
+            }
+            *chat.options.borrow_mut() = Some(options);
+            chat.preset.set_enabled(!chat.running.get());
+            chat.preset.on_select({
+                let weak = weak.clone();
+                move |index| {
+                    if let Some(chat) = weak.upgrade() {
+                        chat.choose_preset(index);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Continue the conversation with the preset at `index`.
+    fn choose_preset(self: &Rc<Self>, index: usize) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Some(options) = self.options.borrow().clone() else {
+            return;
+        };
+        let name = preset_name(&options, Some(index));
+        self.choosing.set(true);
+        self.preset.set_enabled(false);
+        let chat = Rc::clone(self);
+        app.clone().spawn(async move {
+            let path = format!("/api/sessions/{}/preset", chat.id);
+            match api::post(&path, &json!({ "preset": name })).await {
+                Ok(status) => {
+                    app.remember_preset(&name);
+                    app.show_session_header(&status);
+                    chat.info_box.clear();
+                    if let Ok(grid) = info(&app, &status) {
+                        chat.info_box.append(&grid);
+                    }
+                }
+                Err(error) => {
+                    // Show the preset the conversation still has.
+                    if let Ok(status) = api::get(&format!("/api/sessions/{}", chat.id)).await {
+                        let current = status["preset"].as_str().unwrap_or(DEFAULT_PRESET);
+                        if let Some(index) = preset_names(&options)
+                            .iter()
+                            .position(|name| name == current)
+                        {
+                            chat.preset.set_selected(index);
+                        }
+                    }
+                    chat.notice(
+                        &format!("プリセットを変えられませんでした: {error}"),
+                        TextColor::Danger,
+                    );
+                }
+            }
+            chat.choosing.set(false);
+            chat.preset.set_enabled(!chat.running.get());
+        });
     }
 
     /// Send the composer's text as the next turn.
@@ -1086,6 +1190,104 @@ fn copy_button(app: &App, text: &str) -> naui::Result<Button> {
     Ok(button)
 }
 
+/// The preset that stands for `[agent]`'s own choice.
+pub const DEFAULT_PRESET: &str = "default";
+
+/// The composer: the text area, the send button, and the row that holds
+/// them.
+pub fn composer(app: &App) -> naui::Result<(TextArea, naui::Button, Stack)> {
+    let ui = &app.ui;
+    let prompt = ui.text_area("")?;
+    prompt.set_placeholder(if platform::IOS {
+        "メッセージ"
+    } else {
+        "メッセージ（Enter で送信、Shift+Enter で改行）"
+    });
+    prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
+    let send = ui.button("送信")?;
+    let row = ui.stack(Orientation::Horizontal)?;
+    row.set_spacing(10.0);
+    row.set_padding(Padding {
+        top: 12.0,
+        bottom: 6.0,
+        start: 24.0,
+        end: 24.0,
+    });
+    row.set_align(Align::End);
+    row.append(&prompt);
+    row.append(&send);
+    Ok((prompt, send, row))
+}
+
+/// The row under the composer that holds the preset and the folder.
+pub fn choice_row(app: &App) -> naui::Result<Stack> {
+    let row = app.ui.stack(Orientation::Horizontal)?;
+    row.set_spacing(10.0);
+    row.set_padding(Padding {
+        top: 0.0,
+        bottom: 12.0,
+        start: 24.0,
+        end: 24.0,
+    });
+    row.set_align(Align::Center);
+    row.set_sizing(Sizing::fill_width());
+    Ok(row)
+}
+
+/// The names of the presets, `default` first.
+pub fn preset_names(options: &Value) -> Vec<String> {
+    let mut names = vec![DEFAULT_PRESET.to_string()];
+    names.extend(
+        options["presets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|preset| preset["name"].as_str().map(str::to_string)),
+    );
+    names
+}
+
+/// How the preset choice shows each preset: its name and what it chooses.
+fn preset_labels(options: &Value) -> Vec<String> {
+    let mut labels = vec![format!(
+        "{DEFAULT_PRESET} — {}",
+        options["default_preset"]["summary"]
+            .as_str()
+            .unwrap_or_default()
+    )];
+    for preset in options["presets"].as_array().into_iter().flatten() {
+        let detail = preset["description"]
+            .as_str()
+            .or(preset["summary"].as_str())
+            .unwrap_or_default();
+        labels.push(format!(
+            "{} — {detail}",
+            preset["name"].as_str().unwrap_or_default()
+        ));
+    }
+    labels
+}
+
+/// The name of the preset at `index` of the choice, `default` when none.
+pub fn preset_name(options: &Value, index: Option<usize>) -> String {
+    index
+        .and_then(|index| preset_names(options).into_iter().nth(index))
+        .unwrap_or_else(|| DEFAULT_PRESET.to_string())
+}
+
+/// The preset choice of a conversation not started yet, selecting `current`.
+pub fn preset_box(app: &App, options: &Value, current: &str) -> naui::Result<naui::ComboBox> {
+    let preset = app.ui.combo_box()?;
+    preset.set_items(&preset_labels(options));
+    let index = preset_names(options)
+        .iter()
+        .position(|name| name == current)
+        .unwrap_or(0);
+    preset.set_selected(index);
+    preset.set_tooltip(Some("接続先・モデル・推論の強さの組"));
+    Ok(preset)
+}
+
 /// The session's settings as name and value rows.
 fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
     let text = |field: &str| status[field].as_str().unwrap_or("—").to_string();
@@ -1097,6 +1299,7 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .join("・");
     let rows = [
         ("作業フォルダ", text("workspace")),
+        ("プリセット", text("preset")),
         ("モデル", text("model")),
         ("接続先", text("endpoint")),
         (
