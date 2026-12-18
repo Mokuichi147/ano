@@ -275,6 +275,9 @@ impl AppConfig {
                 }
             }
         }
+        if let Some(dir) = &mut self.history.store_dir {
+            *dir = resolve_path(dir, directory, home).context("invalid history.store_dir")?;
+        }
         if let Some(dir) = &mut self.skills.dir {
             *dir = resolve_path(dir, directory, home).context("invalid skills.dir")?;
         }

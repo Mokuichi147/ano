@@ -186,7 +186,8 @@ impl Chronotope {
             HeaderValue::from_str(&settings.principal)?,
         );
         headers.insert("x-chronotope-kind", HeaderValue::from_static("agent"));
-        if let Some(name) = &settings.token_env {
+        // 内蔵ではトークンを送らないので、環境変数が無くても止めない。
+        if let Some(name) = settings.token_env.as_ref().filter(|_| store_dir.is_none()) {
             let token = std::env::var(name)
                 .with_context(|| format!("履歴用の認証環境変数 {name} がありません"))?;
             if token.is_empty() {

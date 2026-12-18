@@ -1279,3 +1279,23 @@ fn a_run_with_nothing_written_may_do_nothing_without_approval() {
     assert!(profile.context.checks.contains_key("test"));
     assert!(!profile.policy.is_allowed("echo"));
 }
+
+#[test]
+fn the_embedded_history_store_resolves_like_the_other_folders() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut config = AppConfig::parse("[history]\nmode = 'embedded'\nstore_dir = 'store'").unwrap();
+    config
+        .resolve_paths(directory.path(), Some(home.path()))
+        .unwrap();
+    assert_eq!(
+        config.history.store_dir,
+        Some(directory.path().join("store"))
+    );
+    let mut config =
+        AppConfig::parse("[history]\nmode = 'embedded'\nstore_dir = '~/store'").unwrap();
+    config
+        .resolve_paths(directory.path(), Some(home.path()))
+        .unwrap();
+    assert_eq!(config.history.store_dir, Some(home.path().join("store")));
+}

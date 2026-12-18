@@ -512,6 +512,8 @@ async fn the_embedded_chronotope_keeps_and_finds_the_history() {
             base_url: "http://127.0.0.1:9".into(),
             store_dir: Some(root.path().join("chronotope")),
             data_dir: Some(root.path().join("queue")),
+            // Left from a server: not sent, so it need not be set.
+            token_env: Some("ANO_TEST_UNSET_CHRONOTOPE_TOKEN".into()),
             ..Default::default()
         })
         .unwrap()
