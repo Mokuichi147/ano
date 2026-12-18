@@ -1,5 +1,5 @@
-//! Resolution of a named environment, or of the permissions a run chose
-//! itself, into the settings of one run.
+//! Resolution of the `run` settings of an unattended run, or of the
+//! permissions a run chose itself, into the settings of one run.
 
 use super::{
     instructions::{
@@ -16,13 +16,13 @@ use crate::{
         agenda::AGENDA_SUGGEST_NAME,
         approval::ApprovalMode,
         character::CHARACTER_UPDATE_NAME,
-        environment::EnvironmentConfig,
         event::{EVENT_SAVE_NAME, EVENT_SEARCH_NAME},
         feed::{FEED_POST_NAME, FEED_READ_NAME},
         history::{HISTORY_GET_NAME, HISTORY_SEARCH_NAME},
         objective::{OBJECTIVE_LOG_NAME, OBJECTIVE_READ_NAME, OBJECTIVE_SET_NAME},
         policy::UserPolicy,
         routine::{ROUTINE_CREATE_NAME, ROUTINE_DELETE_NAME},
+        run::RunSettings,
         skill::{SKILL_READ_NAME, SKILL_SAVE_NAME},
         space::{SPACE_DATA_NAME, SPACE_READ_NAME, SPACE_SAVE_NAME},
         tool::{ToolContext, TOOL_SEARCH_NAME},
@@ -56,8 +56,7 @@ pub struct ExecutionProfile {
     pub personal_context: bool,
 }
 
-/// What a run that names no configured environment may do, as its command
-/// line or its client chose.
+/// What an interactive run may do, as its command line or its client chose.
 #[derive(Debug, Clone, Default)]
 pub struct Permissions {
     pub workspace: Option<PathBuf>,
@@ -68,9 +67,8 @@ pub struct Permissions {
 }
 
 impl ExecutionProfile {
-    /// The settings of a run that names no configured environment: those of
-    /// `[agent]` with the user's policy and `permissions`, under the
-    /// environment name `environment`.
+    /// The settings of an interactive run: those of `[agent]` with the
+    /// user's policy and `permissions`, under the label `environment`.
     pub fn ad_hoc(
         base: &AgentConfig,
         user_policy: UserPolicy,
@@ -110,38 +108,37 @@ impl ExecutionProfile {
         Ok(selection)
     }
 
-    /// Layer a named environment over the base settings and the user's
-    /// policy. The result never allows a tool that either forbids.
-    pub fn for_environment(
+    /// Layer the `run` settings of an unattended run over the base settings
+    /// and the user's policy, under the label `label`. The result never
+    /// allows a tool that either forbids.
+    pub fn for_run(
         base: &AgentConfig,
         user_policy: &UserPolicy,
         user_id: &str,
-        name: &str,
-        environment: &EnvironmentConfig,
+        label: &str,
+        run: &RunSettings,
     ) -> Self {
         let mut settings = base.settings.clone();
-        if let Some(model) = &environment.model {
+        if let Some(model) = &run.model {
             settings.model.clone_from(model);
         }
-        if let Some(instructions) = &environment.instructions {
+        if let Some(instructions) = &run.instructions {
             settings.instructions.clone_from(instructions);
         }
         Self {
             settings,
             project_instructions: base.project_instructions.clone(),
-            policy: user_policy.with_restrictions(
-                environment.allowed_tools.as_deref(),
-                &environment.disabled_tools,
-            ),
+            policy: user_policy
+                .with_restrictions(run.allowed_tools.as_deref(), &run.disabled_tools),
             context: ToolContext {
                 user_id: user_id.to_string(),
-                environment: name.to_string(),
-                workspace: environment.workspace.clone(),
-                allow_writes: environment.allow_writes,
-                allow_exec: environment.allow_exec,
-                checks: environment.checks.clone(),
+                environment: label.to_string(),
+                workspace: run.workspace.clone(),
+                allow_writes: run.allow_writes,
+                allow_exec: run.allow_exec,
+                checks: run.checks.clone(),
             },
-            approval_mode: environment.effective_approval_mode(),
+            approval_mode: run.effective_approval_mode(),
             personal_context: true,
         }
     }

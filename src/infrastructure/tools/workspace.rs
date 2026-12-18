@@ -536,7 +536,7 @@ async fn workspace_edit(
     guard: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<Value> {
     if !context.allow_writes {
-        bail!("workspace_edit requires allow_writes for this environment");
+        bail!("workspace_edit requires allow_writes for this run");
     }
     let relative = relative_path(
         arguments["path"]

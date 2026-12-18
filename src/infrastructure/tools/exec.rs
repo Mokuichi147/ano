@@ -64,7 +64,7 @@ pub(super) fn register(registry: &ToolRegistry) -> Result<()> {
 
 async fn workspace_exec(arguments: Value, context: &ToolContext) -> Result<Value> {
     if !context.allow_exec {
-        bail!("command execution is not enabled for this environment (allow_exec)");
+        bail!("command execution is not enabled for this run (allow_exec)");
     }
     let command_line = arguments
         .get("command")

@@ -980,7 +980,7 @@ const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed
 /// The other tables, under the heading of what they are about.
 const GROUPS: &[(&str, &[&str])] = &[
     ("モデル", &["agent", "api", "providers", "presets"]),
-    ("実行", &["environments", "mcp_servers", "users"]),
+    ("実行", &["checks", "mcp_servers", "users"]),
     ("ano serve", &["webhook", "automation"]),
 ];
 

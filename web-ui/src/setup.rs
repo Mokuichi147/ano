@@ -1,13 +1,13 @@
-//! The form that starts a session: its working folder, environment, preset,
-//! permissions, and approval mode.
+//! The form that starts a session: its working folder, preset, permissions,
+//! and approval mode.
 
 use crate::{
     api,
     app::{App, Message},
 };
 use naui::{
-    Align, Button, Checkbox, ComboBox, DialogButtons, DialogResponse, EventResponse, GridCell, Key,
-    KeyEvent, Label, Orientation, Padding, Sizing, Stack, TextColor, TextInput, TextStyle, Track,
+    Align, Button, Checkbox, ComboBox, DialogButtons, DialogResponse, EventResponse, Key, KeyEvent,
+    Label, Orientation, Padding, Sizing, Stack, TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::{cell::Cell, rc::Rc};
@@ -42,10 +42,6 @@ fn workspace_default(options: &Value) -> &str {
 struct Form {
     options: Rc<Value>,
     workspace: TextInput,
-    /// The workspace is the environment's and cannot be edited.
-    workspace_fixed: Cell<bool>,
-    note: Label,
-    environment: ComboBox,
     preset: ComboBox,
     writes: Checkbox,
     exec: Checkbox,
@@ -79,12 +75,6 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     card.append(&workspace);
     card.append(&note);
 
-    let environment = ui.combo_box()?;
-    let mut environments = vec!["なし".to_string()];
-    environments.extend(names(options, "environments").map(str::to_string));
-    environment.set_items(&environments.iter().map(String::as_str).collect::<Vec<_>>());
-    environment.set_selected(0);
-    environment.set_sizing(Sizing::fill_width());
     let preset = ui.combo_box()?;
     let mut presets = vec![format!(
         "default — {}",
@@ -105,23 +95,8 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     preset.set_items(&presets.iter().map(String::as_str).collect::<Vec<_>>());
     preset.set_selected(0);
     preset.set_sizing(Sizing::fill_width());
-    // With no environment in the config there is nothing to choose; the
-    // environment stays "なし".
-    if environments.len() > 1 {
-        let choices = ui.grid()?;
-        choices.set_spacing(12.0, 4.0);
-        choices.set_column_track(0, Track::FILL);
-        choices.set_column_track(1, Track::FILL);
-        choices.set_sizing(Sizing::fill_width());
-        choices.attach(&caption(app, "環境")?, GridCell::new(0, 0));
-        choices.attach(&caption(app, "プリセット")?, GridCell::new(1, 0));
-        choices.attach(&environment, GridCell::new(0, 1));
-        choices.attach(&preset, GridCell::new(1, 1));
-        card.append(&choices);
-    } else {
-        card.append(&caption(app, "プリセット")?);
-        card.append(&preset);
-    }
+    card.append(&caption(app, "プリセット")?);
+    card.append(&preset);
 
     card.append(&caption(app, "権限")?);
     let writes = ui.checkbox("ファイルの書き込み・編集")?;
@@ -146,9 +121,6 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     let form = Rc::new(Form {
         options: Rc::clone(options),
         workspace,
-        workspace_fixed: Cell::new(false),
-        note,
-        environment: environment.clone(),
         preset,
         writes,
         exec,
@@ -159,10 +131,6 @@ pub fn build(app: &Rc<App>, options: &Rc<Value>, message: Option<Message>) -> na
     });
     form.select_approval(options["default_approval_mode"].as_str().unwrap_or("ask"));
     form.show_message(message);
-    environment.on_select({
-        let form = Rc::clone(&form);
-        move |_| form.follow_environment()
-    });
     start.on_click({
         let app = Rc::clone(app);
         let form = Rc::clone(&form);
@@ -242,14 +210,6 @@ fn caption(app: &App, text: &str) -> naui::Result<Label> {
     Ok(label)
 }
 
-fn names<'a>(options: &'a Value, field: &str) -> impl Iterator<Item = &'a str> {
-    options[field]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|item| item["name"].as_str())
-}
-
 impl Form {
     /// Start a session with what the form says, unless one is starting.
     fn submit(self: &Rc<Self>, app: &Rc<App>) {
@@ -263,90 +223,24 @@ impl Form {
         self.start.set_enabled(!starting);
     }
 
-    /// The chosen environment, or `None` for permissions chosen here.
-    fn environment(&self) -> Option<&Value> {
-        let index = self.environment.selected().filter(|index| *index > 0)?;
-        self.options["environments"].get(index - 1)
-    }
-
     fn select_approval(&self, mode: &str) {
         if let Some(index) = APPROVAL_MODES.iter().position(|(name, _)| *name == mode) {
             self.approval.set_selected(index);
         }
     }
 
-    /// An environment brings its permissions, approval mode, and maybe its
-    /// workspace; choosing none returns to the defaults.
-    fn follow_environment(&self) {
-        let environment = self.environment();
-        let fixed = environment.is_some();
-        for checkbox in [&self.writes, &self.exec] {
-            checkbox.set_enabled(!fixed);
-        }
-        self.approval.set_enabled(!fixed);
-        let default_workspace = workspace_default(&self.options);
-        match environment {
-            Some(environment) => {
-                self.writes.set_checked(environment["allow_writes"] == true);
-                self.exec.set_checked(environment["allow_exec"] == true);
-                self.select_approval(environment["approval_mode"].as_str().unwrap_or("ask"));
-                match environment["workspace"].as_str() {
-                    Some(workspace) => {
-                        self.workspace.set_text(workspace);
-                        self.workspace.set_enabled(false);
-                        self.workspace_fixed.set(true);
-                        self.note.set_text(&format!(
-                            "環境 {} の作業フォルダを使います",
-                            environment["name"].as_str().unwrap_or_default()
-                        ));
-                    }
-                    None => self.free_workspace(default_workspace),
-                }
-            }
-            None => {
-                for checkbox in [&self.writes, &self.exec] {
-                    checkbox.set_checked(false);
-                }
-                self.select_approval(
-                    self.options["default_approval_mode"]
-                        .as_str()
-                        .unwrap_or("ask"),
-                );
-                self.free_workspace(default_workspace);
-            }
-        }
-    }
-
-    fn free_workspace(&self, default_workspace: &str) {
-        if self.workspace_fixed.replace(false) {
-            self.workspace.set_text(default_workspace);
-        }
-        self.workspace.set_enabled(true);
-        self.note.set_text(workspace_note(&self.options));
-    }
-
     /// The body of `POST /api/sessions`.
     fn request(&self) -> Value {
         let mut body = Map::new();
-        let environment = self.environment();
-        if environment.is_none_or(|environment| environment["workspace"].is_null()) {
-            body.insert("workspace".into(), json!(self.workspace.text()));
-        }
-        match environment {
-            Some(environment) => {
-                body.insert("environment".into(), environment["name"].clone());
-            }
-            None => {
-                body.insert("allow_writes".into(), json!(self.writes.is_checked()));
-                body.insert("allow_exec".into(), json!(self.exec.is_checked()));
-                let mode = self
-                    .approval
-                    .selected()
-                    .and_then(|index| APPROVAL_MODES.get(index))
-                    .map_or("ask", |(name, _)| name);
-                body.insert("approval_mode".into(), json!(mode));
-            }
-        }
+        body.insert("workspace".into(), json!(self.workspace.text()));
+        body.insert("allow_writes".into(), json!(self.writes.is_checked()));
+        body.insert("allow_exec".into(), json!(self.exec.is_checked()));
+        let mode = self
+            .approval
+            .selected()
+            .and_then(|index| APPROVAL_MODES.get(index))
+            .map_or("ask", |(name, _)| name);
+        body.insert("approval_mode".into(), json!(mode));
         if let Some(name) = self
             .preset
             .selected()

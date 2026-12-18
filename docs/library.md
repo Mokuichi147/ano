@@ -27,7 +27,7 @@ registry.register(
 ```
 
 - `Agent::with_event_listener` で tool 呼び出しなどのイベントを、`Agent::with_text_listener` で生成中の回答の差分を受け取れます。
-- 実行環境（user・environment・workspace・書き込み許可）を受け取る tool は `register_contextual` で登録し、`ToolContext` から参照します。
+- 実行の文脈（user・入口の名前 `environment`（`cli`・`web` など）・workspace・書き込み許可・検証コマンド）を受け取る tool は `register_contextual` で登録し、`ToolContext` から参照します。
 - tool 名は Responses API の関数名規則に合わせて ASCII 英数字・`_`・`-` の64文字以内です。`tool_search`・`task_plan`・`delegate_task` と `mcp__` で始まる名前は予約されています。
 - `register_builtin_tools` の `git_commit_push` は、レビューを受けた状態のファイルだけをコミットします。その照合と `review_changes` は拡張 `ReviewGate` が担うため、組み込みの tool を使う `Agent` には `.with_extension(Arc::new(ReviewGate::new()))` を付けてください（`Agent` ごとに1つ）。付けない場合、コミットは常に `review_required` で拒否されます。
 - 影響の大きい tool は `ToolDefinition::new(...).with_approval()` で登録すると、呼び出しごとに `ApprovalHandler` へ確認します（`McpApprovalRequest::source` が `ApprovalSource::LocalTool` になります）。
@@ -116,7 +116,7 @@ token_env = "MONITORING_TOKEN"
 
 | `EventSource` のメソッド | 内容 |
 | --- | --- |
-| `trust` | イベントの既定の信頼度。`untrusted` のソースに一致して作業を始めうるルールは、`approval_mode = "allow"` の環境を指定できません |
+| `trust` | イベントの既定の信頼度。`untrusted` のソースに一致して作業を始めうるルールは、`run` に `approval_mode = "allow"` を書けません |
 | `describe` | `ano automation list` に出す1行の説明 |
 | `authentication` | 要求の認証の担い手。既定の `PostAuthentication::Server` では、サーバーが ano の署名を検証し、リプレイを拒否してから渡します。`PostAuthentication::Source` では、検証はソースが `receive` で行います（GitHub・Slack・Stripe など、送り手が独自の方式で署名するサービス向け）。この場合、サーバーは何も検証しません。署名と時刻を確かめ、同じ要求から同じ `key` を作って重複として除くなど、認証とリプレイの拒否はソースの役目です |
 | `receive` | POST された要求（`PostedRequest`: ソース名・ヘッダー・本文）をイベントにします。認証できなければ `Rejection::Unauthorized`（`401`）、読めなければ `Rejection::Invalid`（`400`）を返します。理由は 1,000 文字までに切って返します |

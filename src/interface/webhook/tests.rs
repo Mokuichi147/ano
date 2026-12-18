@@ -48,10 +48,7 @@ fn completed(text: &str, plan: TaskPlan) -> JobOutcome {
 }
 
 fn state() -> WebhookState {
-    let mut config = AppConfig::without_features();
-    config
-        .environments
-        .insert("default".into(), Default::default());
+    let config = AppConfig::without_features();
     WebhookState {
         harness: Harness::bare(ToolRegistry::new()),
         config,
@@ -518,7 +515,6 @@ async fn overload_does_not_consume_request_signature() {
                 id: "existing".into(),
                 status: JobState::Queued,
                 user: "default".into(),
-                environment: "default".into(),
                 created_at_unix: unix_now(),
                 started_at_unix: None,
                 finished_at_unix: None,
@@ -575,7 +571,6 @@ fn evicts_oldest_finished_jobs_only() {
             id: id.into(),
             status,
             user: "default".into(),
-            environment: "default".into(),
             created_at_unix: 0,
             started_at_unix: None,
             finished_at_unix: finished,
@@ -615,6 +610,25 @@ fn evicts_oldest_finished_jobs_only() {
 }
 
 #[tokio::test]
+async fn a_signed_task_cannot_choose_its_permissions() {
+    let state = Arc::new(state());
+    for field in [
+        json!({"task": "fix", "environment": "default"}),
+        json!({"task": "fix", "workspace": "/"}),
+        json!({"task": "fix", "allow_writes": true}),
+    ] {
+        let payload = Bytes::from(serde_json::to_vec(&field).unwrap());
+        let response = create_job(
+            State(Arc::clone(&state)),
+            signed_headers(unix_now(), &payload),
+            payload,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{field}");
+    }
+}
+
+#[tokio::test]
 async fn goals_are_validated_before_a_job_is_accepted() {
     let state = Arc::new(state());
     // Keep accepted work queued so the test never contacts the API.
@@ -637,7 +651,7 @@ async fn goals_are_validated_before_a_job_is_accepted() {
 }
 
 #[tokio::test]
-async fn environments_run_on_their_own_provider_and_model() {
+async fn signed_tasks_run_on_the_provider_and_model_of_webhook_run() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let recorded = Arc::clone(&seen);
     let app = Router::new().route(
@@ -656,7 +670,7 @@ async fn environments_run_on_their_own_provider_and_model() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut state = state();
     state.config = AppConfig::parse(
-        "[providers.local]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n[environments.default]\nprovider = 'local'",
+        "[providers.local]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n[webhook.run]\nprovider = 'local'",
     )
     .unwrap();
     // The [api] client points at a closed port, so only the provider answers.

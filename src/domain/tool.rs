@@ -1,6 +1,6 @@
 //! Tool definitions and the per-call execution context.
 
-use crate::domain::{environment::CheckConfig, plan::TASK_PLAN_NAME};
+use crate::domain::{plan::TASK_PLAN_NAME, run::CheckConfig};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -165,9 +165,10 @@ impl ToolDefinition {
 
 /// Runtime information supplied to a tool invocation.
 ///
-/// A webhook can select a named environment, and the selected environment is
-/// represented here instead of trusting a path or permission sent by the
-/// webhook caller.
+/// The workspace and permissions come from the config file or from the
+/// person running ano, never from a webhook caller. `environment` labels
+/// where the run came from (such as `web`, `cli`, or `webhook`) in its
+/// records.
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub user_id: String,

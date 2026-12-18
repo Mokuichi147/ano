@@ -1,17 +1,19 @@
-//! Named execution environments and their trusted validation checks.
+//! What an unattended run may do, written where the run is set up: the
+//! `run` table of an automation rule, and `[webhook.run]` for signed task
+//! requests. Requests choose none of it; it comes from the config file.
 
 use crate::domain::approval::ApprovalMode;
 use anyhow::{bail, Result};
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
 
-/// An environment profile used by webhook jobs and CLI runs.
+/// The workspace, permissions, model, and checks of an unattended run.
 ///
-/// Callers select the profile by name; they cannot submit an arbitrary path or
-/// tool list in the webhook payload.
+/// Everything is off unless written: no workspace, no writes, no commands,
+/// and calls that need approval are denied, because nobody is there to ask.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct EnvironmentConfig {
+pub struct RunSettings {
     pub workspace: Option<PathBuf>,
     /// `[presets]` のプリセット名。`provider`・`model`・`reasoning_effort`
     /// はその上に重なる。
@@ -27,30 +29,20 @@ pub struct EnvironmentConfig {
     /// Let `workspace_exec` run arbitrary commands in the workspace. Every
     /// command still goes through the approval mode.
     pub allow_exec: bool,
-    /// Shorthand for `approval_mode = "allow"`. Kept for existing configs.
-    pub auto_approve_mcp: bool,
-    /// How MCP approval requests are answered in this environment. Defaults
-    /// to `allow` with `auto_approve_mcp`, otherwise `deny`, because webhook
-    /// jobs have nobody to ask.
+    /// How calls that need approval are answered. Defaults to `deny`.
     pub approval_mode: Option<ApprovalMode>,
     /// Explicitly trusted validation programs. Arguments are fixed by config.
     pub checks: BTreeMap<String, CheckConfig>,
 }
 
-impl EnvironmentConfig {
-    /// The approval mode after applying the `auto_approve_mcp` shorthand.
+impl RunSettings {
+    /// The approval mode, `deny` unless one is written.
     pub fn effective_approval_mode(&self) -> ApprovalMode {
-        match (self.approval_mode, self.auto_approve_mcp) {
-            (Some(mode), _) => mode,
-            (None, true) => ApprovalMode::Allow,
-            (None, false) => ApprovalMode::Deny,
-        }
+        self.approval_mode.unwrap_or(ApprovalMode::Deny)
     }
 
+    /// Check what can be checked without the rest of the config.
     pub fn validate(&self) -> Result<()> {
-        if self.auto_approve_mcp && self.approval_mode.is_some() {
-            bail!("set either approval_mode or auto_approve_mcp, not both");
-        }
         if self
             .model
             .as_ref()
@@ -64,6 +56,14 @@ impl EnvironmentConfig {
             .is_some_and(|provider| provider.trim().is_empty())
         {
             bail!("provider must not be empty");
+        }
+        for (name, check) in &self.checks {
+            if name.trim().is_empty() {
+                bail!("a check has an empty name");
+            }
+            check
+                .validate()
+                .map_err(|error| error.context(format!("invalid checks.{name}")))?;
         }
         Ok(())
     }

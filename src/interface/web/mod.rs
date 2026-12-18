@@ -534,20 +534,6 @@ async fn index(
 /// What the page offers when it creates a session.
 async fn options(State(state): State<Arc<WebState>>) -> Response {
     let config = &state.config;
-    let mut environments: Vec<_> = config
-        .environments
-        .iter()
-        .map(|(name, environment)| {
-            json!({
-                "name": name,
-                "workspace": environment.workspace,
-                "allow_writes": environment.allow_writes,
-                "allow_exec": environment.allow_exec,
-                "approval_mode": environment.effective_approval_mode(),
-            })
-        })
-        .collect();
-    environments.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     let presets: Vec<_> = config
         .presets
         .iter()
@@ -571,7 +557,6 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
         "approval_modes": ApprovalMode::NAMES,
         "default_preset": {"name": DEFAULT_PRESET, "summary": default},
         "presets": presets,
-        "environments": environments,
         "max_sessions": MAX_SESSIONS,
         "instance": state.instance,
     }))

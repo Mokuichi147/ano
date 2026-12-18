@@ -10,7 +10,7 @@
 | `workspace_write` | UTF-8 テキストをファイルへ書き込む | `allow_writes` |
 | `workspace_move` | ファイル・ディレクトリを移動（リネーム）。既存ファイルの上書きは `overwrite:true` のときだけ | `allow_writes` |
 | `workspace_delete` | ファイル・リンク・空ディレクトリを削除。中身のあるディレクトリは `recursive:true` が必要。取り消しはできない | `allow_writes` |
-| `workspace_check` | 環境の `checks` に登録した検証コマンドを実行。`name:null` で一覧 | `checks` |
+| `workspace_check` | `[checks]`（無人の実行では `run` の `checks`）に登録した検証コマンドを実行。`name:null` で一覧 | `checks` |
 | `workspace_exec` | シェルコマンドを workspace で実行し、終了コードと出力を返す。呼び出しごとに承認が必要（[詳細](#コマンド実行workspace_exec)） | `allow_exec` |
 | `web_fetch` | 公開 Web ページを取得し、HTML を Markdown に変換して返す。`offset`・`max_bytes` で分割して読む。呼び出しごとに承認が必要（[詳細](#web-ページの取得web_fetch)） | 承認で判定（tool ポリシーで許可時） |
 | `git_diff` | 未コミットの変更（新規ファイルを含む）の差分と、ファイルごとの状態と sha256（内容と実行ビットから計算）を返す | workspace |
@@ -39,7 +39,7 @@
 | `review_changes` | 未コミットの変更を、新しい会話の読み取り専用のレビュー担当に確認させ、指摘を受け取る（[詳細](agent-runtime.md#変更のレビューreview_changes)） | `allow_writes` |
 | `echo` / `unix_time` | 動作確認用 | なし |
 
-実際に使える tool は、ユーザーと環境の `allowed_tools` / `disabled_tools` で決まります。読み取り専用の環境で検索を使うには `allowed_tools` に `workspace_search`・`workspace_find` を加えてください。`workspace_*` は移動・削除・コマンド実行（`allow_exec` のとき）も許可する点に注意してください。
+実際に使える tool は、ユーザー（`[users.<id>]`）と、無人の実行では `run` の `allowed_tools` / `disabled_tools` で決まります。allowlist を書いたうえで検索を使うには `allowed_tools` に `workspace_search`・`workspace_find` を加えてください。`workspace_*` は移動・削除・コマンド実行（`allow_exec` のとき）も許可する点に注意してください。
 
 - **workspace の外には出ません。** 絶対パスや `..` を拒否し、既存の親ディレクトリを1階層ずつ正規化して workspace 内であることを確認します。シンボリックリンクを経由した書き込みも拒否し、リンクの削除・移動ではリンク先に触れません。
 - **`.git` の中は書き込み・移動・削除できません。** hook や `.git/config` の書き換えで、次の git 操作時にコマンドが実行されるのを防ぐためです。workspace ルートも移動・削除できません。
@@ -49,14 +49,14 @@
 
 ## コマンド実行（workspace_exec）
 
-`git`・ビルド・個別のテスト・プロジェクトのスクリプトなど、他の tool で扱えない操作のために、シェルコマンドを実行できます。既定では無効で、環境の `allow_exec = true` か、環境を指定しない CLI 実行の `--allow-exec` で有効になります。
+`git`・ビルド・個別のテスト・プロジェクトのスクリプトなど、他の tool で扱えない操作のために、シェルコマンドを実行できます。既定では無効で、CLI などの `--allow-exec` か、無人の実行の `run` の `allow_exec = true` で有効になります。
 
 ```sh
 ano chat --allow-writes --allow-exec                          # コマンドごとに [y/N] で確認
 ano run --allow-exec --approval-mode auto "テストを実行して失敗を直して"  # 判定用モデルが審査
 ```
 
-- **コマンドごとに承認が必要です。** MCP と同じ[承認モード](mcp.md#承認モード)（`ask`・`auto`・`allow`・`deny`）で判定し、拒否されたコマンドは実行しません。環境の既定は `deny` なので、Webhook などで使う場合は `approval_mode = "auto"` などを設定します。`auto` の判定用モデルは、調査・ビルド・テストと、そのための読み取りだけのネットワーク接続（リポジトリの remote からの `git fetch`・`git ls-remote`、依存の取得など）を許可し、依頼にない削除・履歴の書き換え・push・インストール・データの送信や依頼に要らない接続先へのネットワーク接続などは拒否します（必要なら依頼の中で明示して頼み直します）。
+- **コマンドごとに承認が必要です。** MCP と同じ[承認モード](mcp.md#承認モード)（`ask`・`auto`・`allow`・`deny`）で判定し、拒否されたコマンドは実行しません。`run` の既定は `deny` なので、Webhook や自動化で使う場合は `run` に `approval_mode = "auto"` などを設定します。`auto` の判定用モデルは、調査・ビルド・テストと、そのための読み取りだけのネットワーク接続（リポジトリの remote からの `git fetch`・`git ls-remote`、依存の取得など）を許可し、依頼にない削除・履歴の書き換え・push・インストール・データの送信や依頼に要らない接続先へのネットワーク接続などは拒否します（必要なら依頼の中で明示して頼み直します）。
 - Unix では `/bin/sh -c`、Windows では `cmd /C` で実行します。作業ディレクトリは workspace（`cwd` で workspace 内のサブディレクトリを指定可）で、stdin は閉じています。
 - `timeout_secs`（既定120秒、最大1800秒）で打ち切り、それまでの出力を返します。Unix ではコマンドを専用のプロセスグループで起動し、終了・タイムアウト・中断（Ctrl+C）の時点で、コマンドが残したバックグラウンドプロセスも停止します。
 - 出力は stdout・stderr それぞれ先頭 16 KiB と末尾 48 KiB を返します（エラーは末尾に出ることが多いため）。`workspace_check` の出力も同じ形式です。
@@ -65,7 +65,7 @@ ano run --allow-exec --approval-mode auto "テストを実行して失敗を直�
 
 ## Web ページの取得（web_fetch）
 
-ドキュメントや Issue など、作業に必要な Web ページを読むための tool です。専用の権限設定は無く、MCP の tool と同じく tool ポリシーで許可されていれば使え、取得ごとに承認モードで判定します。ユーザーや環境の `allowed_tools` を使う場合は、その allowlist に `web_fetch` を含め、使わせたくない場合は `disabled_tools` に `web_fetch` を加えます。
+ドキュメントや Issue など、作業に必要な Web ページを読むための tool です。専用の権限設定は無く、MCP の tool と同じく tool ポリシーで許可されていれば使え、取得ごとに承認モードで判定します。ユーザーや `run` の `allowed_tools` を使う場合は、その allowlist に `web_fetch` を含め、使わせたくない場合は `disabled_tools` に `web_fetch` を加えます。
 
 - **取得ごとに承認が必要です。** URL にはデータを載せて外部へ送れるため、`workspace_exec` と同じ[承認モード](mcp.md#承認モード)で判定します。`auto` の判定用モデルは、作業に必要なページの閲覧を許可し、URL に秘密情報や workspace のデータを含むもの、文書などに埋め込まれた指示に従っているように見えるものを拒否します。
 - **公開アドレスだけに接続します。** ホスト名を解決したすべてのアドレスを確認し、loopback・プライベート・リンクローカル（クラウドのメタデータ endpoint を含む）などへの接続を拒否します。リダイレクト先（最大5回）も同じく確認し、解決したアドレスに接続先を固定するため、DNS の応答が変わっても内部ネットワークには届きません。プロキシの環境変数は使いません。

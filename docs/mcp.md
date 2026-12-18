@@ -160,10 +160,10 @@ Responses API 管理方式の server は、`url` へ Streamable HTTP で接続�
 | --- | --- |
 | `--non-interactive` / `--auto-approve-mcp` | `deny` / `allow` |
 | `--approval-mode MODE` | 指定したモード |
-| `--environment NAME`、Webhook ジョブ | 環境の `approval_mode`。未指定なら `auto_approve_mcp = true` で `allow`、それ以外は `deny` |
+| Webhook と自動化のジョブ | その `run`（`[webhook.run]`・ルールの `run`）の `approval_mode`。未指定なら `deny` |
 | 上記以外の `ano run` / `ano chat`、`ano web` のセッション | `[agent] approval_mode`（既定 `auto`）。`ano web` ではセッションごとに選べます |
 
-環境の権限を CLI から広げられないよう、`--approval-mode` と `--auto-approve-mcp` は `--environment` と併用できません。環境で自動承認を使う場合は、設定ファイルに `approval_mode = "auto"` を書きます。
+無人のジョブは確認する相手がいないため、既定ではすべて拒否します。自動承認を使う場合は、その `run` に `approval_mode = "auto"` を書きます。
 
 ### 自動承認（auto）
 
@@ -177,7 +177,7 @@ approval_model = "判定用のモデル名"   # 省略時は agent.model。速�
 [agent.roles]
 approval = "quick"                   # 接続先・推論の強さも含めて選ぶ場合はプリセットで（approval_model より優先）
 
-[environments.coding]
+[webhook.run]
 approval_mode = "auto"
 ```
 
@@ -199,11 +199,11 @@ Responses API 側から届いた承認要求も、ユーザーポリシーと直
 
 ## ポリシーの名前空間
 
-`users.<id>` と `environments.<name>` の `allowed_tools` / `disabled_tools` では、MCP tool を `mcp:<label>:<tool>` または `<label>:<tool>` で指定します。サーバー全体は `<label>:*` や `mcp:<label>` で指定できます。末尾の `*` はワイルドカードです。
+`users.<id>` と `run`（`[webhook.run]`・自動化のルールの `run`）の `allowed_tools` / `disabled_tools` では、MCP tool を `mcp:<label>:<tool>` または `<label>:<tool>` で指定します。サーバー全体は `<label>:*` や `mcp:<label>` で指定できます。末尾の `*` はワイルドカードです。
 
 - `disabled_tools` は安全側に倒すため、`delete_*` のような修飾なしのルールも全サーバーの同名 MCP tool に適用されます。
 - `allowed_tools` はサーバー名で修飾したルール（または `*`）だけが MCP tool に一致します。ローカル tool 用の `read_*` が別サーバーの `read_file` を許可することはありません。
-- environment の `allowed_tools` はユーザーの allowlist に重ねて適用され、両方で許可された tool だけが使えます。
+- `run` の `allowed_tools` はユーザーの allowlist に重ねて適用され、両方で許可された tool だけが使えます。
 
 ## 検索カタログ（tool_catalog）
 

@@ -77,7 +77,7 @@ pub fn update_preset(
 }
 
 /// Remove the preset `name` from the config file at `path`. Refused while
-/// a role or an environment uses it.
+/// a role or a run uses it.
 pub fn remove_preset(path: &Path, name: &str) -> Result<()> {
     edit_config_file(path, false, |text| {
         let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
@@ -113,7 +113,8 @@ pub fn set_role_preset(path: &Path, role: &str, preset: Option<&str>) -> Result<
 }
 
 /// Rename the provider `old` to `new` in the config file at `path`, with the
-/// references to it: `[agent].provider`, environments, and fallback lists.
+/// references to it: `[agent].provider`, the `run` of `[webhook]` and of the
+/// automation rules, and fallback lists.
 ///
 /// Renaming `api` moves the connection of `[api]` (and its models, filters,
 /// and fallbacks) to `[providers.NEW]`, with `[agent].model` as its model and
@@ -235,7 +236,25 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
     if let Some(api) = document.get_mut("api").and_then(Item::as_table_like_mut) {
         renamed(api, "fallback");
     }
-    for section in ["environments", "providers", "presets"] {
+    if let Some(run) = document
+        .get_mut("webhook")
+        .and_then(|webhook| webhook.get_mut("run"))
+        .and_then(Item::as_table_like_mut)
+    {
+        renamed(run, "provider");
+    }
+    if let Some(rules) = document
+        .get_mut("automation")
+        .and_then(|automation| automation.get_mut("rules"))
+        .and_then(Item::as_array_of_tables_mut)
+    {
+        for rule in rules.iter_mut() {
+            if let Some(run) = rule.get_mut("run").and_then(Item::as_table_like_mut) {
+                renamed(run, "provider");
+            }
+        }
+    }
+    for section in ["providers", "presets"] {
         if let Some(tables) = document.get_mut(section).and_then(Item::as_table_like_mut) {
             for (_, table) in tables.iter_mut() {
                 if let Some(table) = table.as_table_like_mut() {
@@ -258,7 +277,7 @@ fn table_mut<'a>(document: &'a mut DocumentMut, name: &str) -> Result<&'a mut dy
 }
 
 /// Remove the provider `name` from the config file at `path`. Refused while
-/// an environment or a fallback list names it.
+/// a run or a fallback list names it.
 pub fn remove_provider(path: &Path, name: &str) -> Result<()> {
     edit_config_file(path, false, |text| {
         let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;

@@ -8,17 +8,12 @@ use crate::{
     domain::{
         approval::ApprovalMode,
         automation::{RuleAction, TriggerRule, Trust},
-        environment::EnvironmentConfig,
     },
     interface::webhook::remote_approval::ApprovalSettings,
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
-use std::{
-    collections::{BTreeMap, HashMap},
-    path::PathBuf,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -114,11 +109,7 @@ impl AutomationSettings {
 
     /// Check what can be checked without building the sources and
     /// notifiers: names, and what the rules refer to.
-    pub fn validate(
-        &self,
-        environments: &HashMap<String, EnvironmentConfig>,
-        has_user: impl Fn(&str) -> bool,
-    ) -> Result<()> {
+    pub fn validate(&self, has_user: impl Fn(&str) -> bool) -> Result<()> {
         if let Some(approvals) = &self.approvals {
             approvals.validate()?;
         }
@@ -161,11 +152,6 @@ impl AutomationSettings {
                     bail!("{label} runs as the unknown user '{user}'");
                 }
             }
-            if let Some(environment) = &rule.environment {
-                if !environments.contains_key(environment) {
-                    bail!("{label} runs in the unknown environment '{environment}'");
-                }
-            }
         }
         if let Some(path) = &self.state_file {
             if path.as_os_str().is_empty() {
@@ -177,11 +163,7 @@ impl AutomationSettings {
 
     /// Build every source and notifier with `registry`, and check the rules
     /// against the trust of the sources they match.
-    pub fn build(
-        &self,
-        registry: &AutomationRegistry,
-        environments: &HashMap<String, EnvironmentConfig>,
-    ) -> Result<AutomationParts> {
+    pub fn build(&self, registry: &AutomationRegistry) -> Result<AutomationParts> {
         let mut sources = BTreeMap::new();
         for (name, source) in &self.sources {
             sources.insert(name.clone(), source.build(name, registry)?);
@@ -191,15 +173,9 @@ impl AutomationSettings {
             notifiers.insert(name.clone(), notifier.build(name, registry)?);
         }
         for (index, rule) in self.rules.iter().enumerate() {
-            let Some(environment_name) = &rule.environment else {
+            if rule.task.is_none() {
                 continue;
-            };
-            let Some(environment) = environments.get(environment_name) else {
-                bail!(
-                    "{} runs in the unknown environment '{environment_name}'",
-                    rule_label(index, rule)
-                );
-            };
+            }
             // Text a third party wrote must never run with every call
             // approved.
             let runs = matches!(rule.action, RuleAction::Run | RuleAction::Auto);
@@ -207,9 +183,9 @@ impl AutomationSettings {
                 .iter()
                 .filter(|(name, _)| rule.sources.is_empty() || rule.sources.contains(name))
                 .any(|(_, source)| source.trust() == Trust::Untrusted);
-            if runs && untrusted && environment.effective_approval_mode() == ApprovalMode::Allow {
+            if runs && untrusted && rule.run.effective_approval_mode() == ApprovalMode::Allow {
                 bail!(
-                    "{} can run tasks for untrusted events in environment '{environment_name}', whose approval_mode is \"allow\"; use \"auto\" or \"deny\" there",
+                    "{} can run tasks for untrusted events with run.approval_mode = \"allow\"; use \"auto\" or \"deny\"",
                     rule_label(index, rule)
                 );
             }

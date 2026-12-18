@@ -47,7 +47,7 @@ stream = true
 # Named providers besides [api] (named "api"); `ano provider add/set/remove`
 # edits them without opening this file. [agent].provider picks the default;
 # choose another with --provider NAME,
-# `provider = "NAME"` in an environment, or /provider NAME in `ano chat`.
+# `provider = "NAME"` in a `run` table, or /provider NAME in `ano chat`.
 # timeout_secs, max_retries, and stream default to the [api] values;
 # base_url, api_key_env, and wire_api do not (they default to OpenAI's, or
 # Anthropic's with wire_api = "anthropic").
@@ -89,7 +89,7 @@ stream = true
 
 # Presets: a provider, a model, and a reasoning effort switched together
 # (`ano preset add/set/remove` edits them). Choose one with --preset NAME,
-# `preset = "NAME"` in an environment, /preset NAME in `ano chat`, or as the
+# `preset = "NAME"` in a `run` table, /preset NAME in `ano chat`, or as the
 # default with the default role of [agent.roles]. `ano preset edit NAME` chooses
 # them from lists. A preset applies over what lower layers chose:
 # one with only reasoning_effort keeps the model. "default" is reserved for
@@ -151,7 +151,7 @@ max_tool_output_bytes = 131072
 # Missing files are skipped; set [] to disable.
 # project_instructions = ["AGENTS.md"]
 # How approval requests (MCP calls and workspace_exec commands) are answered
-# for runs without --environment, and the default of `ano web` sessions:
+# for `ano run` and `ano chat`, and the default of `ano web` sessions:
 # "ask" (prompt on the terminal), "auto" (a reviewer model allows low-risk calls
 # within the user's request and denies the rest without asking; the
 # default), "allow", or "deny". Override with `--approval-mode`.
@@ -230,7 +230,7 @@ job_timeout_secs = 1800
 # sources = ["daily"]
 # action = "run"
 # task = "GitHub MCP で owner/name の過去1日の新しい Issue を読み、対応が要るものだけ notify_user で知らせる"
-# environment = "coding"                 # 第三者の文面を読む作業は approval_mode = "auto" か "deny" の環境で
+# run = { approval_mode = "auto", allowed_tools = ["mcp:github:*", "notify_user"] }  # 書かないものは許さない。第三者の文面を読む作業は "auto" か "deny" で
 # notify = ["phone"]
 # notify_on = ["failed", "timed_out"]
 
@@ -322,44 +322,30 @@ enabled = true
 # [feed] か [routines] が無効の間は一緒に無効になります（そのまま enabled = true と書くと設定の誤り）。
 # enabled = false
 
-# Webhook callers and `ano run --environment NAME` select names declared here.
-# Relative workspace paths and MCP cwd paths resolve from this config directory;
-# a leading ~ expands to the home directory. Without a workspace, CLI runs use
-# the current directory and webhook jobs have no workspace.
-[environments.default]
-# Provider, model, and effort of this environment (webhook jobs and
-# --environment runs); provider, model, and reasoning_effort apply over preset.
-# preset = "quick"
-# provider = "lan"
-# model = "qwen/qwen3-coder-30b"
-allowed_tools = ["echo", "unix_time", "workspace_list", "workspace_read", "workspace_search", "workspace_find", "workspace_check", "history_*"]
-allow_writes = false
-# Environments default to "deny" because webhook jobs have nobody to ask.
-# "auto" allows what the reviewer approves and denies the rest.
-# approval_mode = "auto"
-
-# Example writable coding environment. workspace_* also allows
-# workspace_move and workspace_delete, which cannot be undone.
-# [environments.coding]
+# What signed webhook tasks (POST to [webhook].path) may do. A caller cannot
+# change it. Each automation rule has the same settings in its own `run`.
+# Anything not written is off: no workspace, no writes, no commands, and
+# approval_mode "deny", because unattended jobs have nobody to ask.
+# Relative workspace paths resolve from this config directory; a leading ~
+# expands to the home directory.
+# [webhook.run]
 # workspace = "/path/to/my-repository"
-# allowed_tools = ["workspace_*"]
+# Provider, model, and effort; provider, model, and reasoning_effort apply
+# over preset.
+# preset = "quick"
+# allowed_tools = ["workspace_*"]       # workspace_* also allows workspace_move and workspace_delete
 # allow_writes = true
 # Let workspace_exec run shell commands. Commands are not sandboxed; each one
-# is judged by approval_mode ("deny" by default in environments).
+# is judged by approval_mode.
 # allow_exec = true
-# approval_mode = "auto"
+# approval_mode = "auto"                # "auto" allows what the reviewer approves and denies the rest
 # Explicit opt-in: configured checks execute with ano's OS permissions and
 # may run project code. Register only commands for workspaces you trust.
-# [environments.coding.checks.test]
+# [webhook.run.checks.test]
 # program = "cargo"
 # args = ["test", "--locked"]
 # description = "Run the project's tests"
 # timeout_secs = 90
-# [environments.coding.checks.format]
-# program = "cargo"
-# args = ["fmt", "--check"]
-# description = "Check Rust formatting"
-# timeout_secs = 30
 
 # By default, remote MCP servers are executed by the Responses API. You may
 # set transport = "responses" explicitly; this also supports tunnel_id.

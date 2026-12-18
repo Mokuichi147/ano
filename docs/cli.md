@@ -7,7 +7,7 @@
 | `ano auth login/status/logout` | ChatGPT サブスクリプションにログインし、保存した認証情報の状態を確認・削除します（[ChatGPT サブスクリプション](chatgpt-subscription.md)） |
 | `ano tools` | 利用可能な tool と MCP server を、ポリシーを適用して表示します |
 | `ano session PATH` | 保存済みセッションの状態・計画・使用量を表示します（`--json` で全内容） |
-| `ano web` | ブラウザで対話する Web UI を起動します。セッションごとに作業フォルダ・環境・プリセット・権限・承認モードを選べ、会話は保存して再起動後も続けられます（`--sessions-dir`・`--no-save`。[docs/web.md](web.md)） |
+| `ano web` | ブラウザで対話する Web UI を起動します。セッションごとに作業フォルダ・プリセット・権限・承認モードを選べ、会話は保存して再起動後も続けられます（`--sessions-dir`・`--no-save`。[docs/web.md](web.md)） |
 | `ano acp` | ACP に対応したエディタから起動され、Agent Client Protocol で対話します。エディタで開いたフォルダで作業し、承認はエディタで答えます（[docs/acp.md](acp.md)） |
 | `ano serve` | Webhook サーバーを起動します。`[automation]` があれば、送られたイベントへの反応と通知も行います（[docs/webhook.md](webhook.md)、[docs/automation.md](automation.md)） |
 | `ano automation list` / `ano automation notify NAME [MESSAGE]` | 自動化のソース・ルール・通知先を表示し、通知先へテストを送ります（[`ano automation`](automation.md#ano-automation)） |
@@ -37,9 +37,8 @@
 
 | オプション | 内容 |
 | --- | --- |
-| `--environment NAME` | 設定済みの実行環境（workspace・書き込み権限・MCP 承認方針・model・instructions・検証コマンド）を使う |
-| `--workspace PATH` / `--allow-writes` | 環境を指定しない場合の workspace（既定はカレントディレクトリ）と書き込み許可 |
-| `--allow-exec` | 環境を指定しない場合に、`workspace_exec` でのコマンド実行を許可（[コマンド実行](tools.md#コマンド実行workspace_exec)） |
+| `--workspace PATH` / `--allow-writes` | workspace（既定はカレントディレクトリ）と書き込み許可（[権限と検証コマンド](#権限と検証コマンド)） |
+| `--allow-exec` | `workspace_exec` でのコマンド実行を許可（[コマンド実行](tools.md#コマンド実行workspace_exec)） |
 | `--preset NAME` | `[presets]` のプリセット（接続先・モデル・推論の強さ）を使う。`default` は `[agent]` の設定。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[プリセット](providers.md#プリセットとロール)） |
 | `--provider NAME` | `[providers]` の接続先を使う（省略時は既定の接続先、`api` は `[api]`）。接続先に `model` があれば、そのモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
 | `--model NAME` | モデルを変更（選んだ接続先でのモデル名） |
@@ -60,7 +59,7 @@
 ano run "この画像を説明して" --image ./diagram.png
 ano run "この音声の内容に答えて" --audio ./instruction.wav --model gpt-audio-1.5
 ano run --disable-tool echo "echo は使わずに答えて"
-ano tools --environment default
+ano tools
 ```
 
 ## 対話モード
@@ -68,8 +67,8 @@ ano tools --environment default
 `ano chat` は1つの会話を保ったまま、続けて指示を出せるモードです。前のターンの調査結果や作業計画を引き継ぎます。
 
 ```sh
-ano chat --environment coding
-ano chat --environment coding --session .ano/review.json   # 終了後も会話を保存し、あとで再開
+ano chat --allow-writes
+ano chat --allow-writes --session .ano/review.json   # 終了後も会話を保存し、あとで再開
 ```
 
 | 入力 | 動作 |
@@ -98,23 +97,32 @@ ano chat --environment coding --session .ano/review.json   # 終了後も会話�
 
 音声入力には `input_audio` に対応したモデル（例: `gpt-audio-1.5`）を指定してください。画像と音声を同じリクエストで使う場合は、両方に対応したモデルが必要です。
 
-## 実行環境
+## 権限と検証コマンド
 
-`--environment` を指定すると、Webhook と同じ環境設定で実行します。ユーザーと環境の両方が許可した tool だけが使えます。`workspace` を省略した環境は、CLI ではカレントディレクトリを workspace にします（Webhook のジョブでは workspace なし）。環境の権限を CLI から広げられないよう、`--workspace`・`--allow-writes`・`--allow-exec`・`--approval-mode`・`--auto-approve-mcp` との併用はエラーになります。`--preset`・`--provider`・`--model`・`--reasoning-effort` は併用でき、`--non-interactive` で環境の MCP 自動承認も無効にできます。環境の `preset`・`provider`・`model`・`reasoning_effort` で、その環境の既定の接続先・モデル・推論の強さを指定できます（Webhook のジョブもこれに従います）。
+`ano run` と `ano chat` の権限は、コマンドラインで選びます。workspace は `--workspace`（既定はカレントディレクトリ）、書き込みは `--allow-writes`、`workspace_exec` でのコマンド実行は `--allow-exec`、承認方法は `--approval-mode` です。どれも指定しなければ、カレントディレクトリを読み取り専用で調べます。使える tool は `[users.<id>]` の `allowed_tools`・`disabled_tools` で絞り、この実行だけ外す tool は `--disable-tool` で指定します。
 
 ```toml
-[environments.coding]
-workspace = "/path/to/my-repository"
-allowed_tools = ["workspace_*"]
-allow_writes = true
-allow_exec = true          # workspace_exec を使う（コマンドごとに承認モードで判定）
-approval_mode = "auto"
+[users.default]
+allowed_tools = ["workspace_*", "history_*"]   # 書かなければすべての tool
+```
 
-[environments.coding.checks.test]
+```sh
+ano run --workspace ~/repo --allow-writes --allow-exec "失敗しているテストを直して"
+```
+
+`workspace_check` で実行できる検証コマンドは、設定ファイルの `[checks.NAME]` に登録します。`ano run` と `ano chat` が使い、`ano web` と `ano acp` のセッションでは使えません。検証コマンドは ano の OS 権限でプロジェクトのコードを動かすので、信頼できる workspace でだけ使ってください。`timeout_secs` の既定は 90 秒です。
+
+```toml
+[checks.test]
 program = "cargo"
 args = ["test", "--locked"]
+description = "プロジェクトのテストを実行"
 timeout_secs = 900
 ```
+
+Webhook のジョブと自動化のルールは、コマンドラインの代わりに設定の `run`（`[webhook.run]`・ルールの `run`）で権限と検証コマンドを決めます（[Webhook](webhook.md)、[自動化](automation.md)）。
+
+以前の版の名前付きの実行環境（`[environments.<name>]`・`--environment`・ルールの `environment`）はなくなりました。`[environments]` を書いた設定ファイルは、移し先（ルールの `run`・`[webhook.run]`）を示すエラーで読み込みを止めます。
 
 ## 出力とログ
 
@@ -131,7 +139,7 @@ timeout_secs = 900
 | `stop_reason` | 停止理由（`final_answer` / `round_limit` / `token_limit` / `usage_unavailable` / `no_progress`） |
 
 ```sh
-ano run --environment default --json --quiet "実装の概要を説明して" | jq .outcome
+ano run --json --quiet "実装の概要を説明して" | jq .outcome
 ```
 
 実行エラーは非ゼロの終了コードと stderr のメッセージで返ります。正常終了でも未完了の工程が残る場合があるため、自動処理では `outcome` も確認してください（[作業計画と完了判定](agent-runtime.md#作業計画と完了判定)）。

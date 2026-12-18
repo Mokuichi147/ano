@@ -31,7 +31,7 @@ Linux は `$XDG_DATA_HOME/ano/history`、既定 `~/.local/share/ano/history`）�
 
 ```sh
 chronotope serve --data .ano/chronotope --addr 127.0.0.1:7878
-ano run --environment default "前回の依頼を確認して"
+ano run "前回の依頼を確認して"
 ano history status
 ano history sync
 ```
@@ -39,7 +39,7 @@ ano history sync
 旧 `./config.toml` を移動せず使う場合、ano のコマンドは次のように明示する:
 
 ```sh
-ano --config ./config.toml run --environment default "前回の依頼を確認して"
+ano --config ./config.toml run "前回の依頼を確認して"
 ano --config ./config.toml history status
 ano --config ./config.toml history sync
 ```
@@ -196,7 +196,7 @@ ano はすべての履歴ツールの問い合わせに、その時点のロー�
 5. `history_search` / `history_get` / `history_context` / `history_conversations` を登録し、回答時に
    原文と前後関係を読む。所有者と操作はクライアント側で固定し、検索結果が不完全なら警告を返す。
 
-実行環境に `allowed_tools` を設定している場合は、履歴をモデルから参照できるよう
+ユーザー（`[users.<id>]`）や `run` に `allowed_tools` を設定している場合は、履歴をモデルから参照できるよう
 `history_*`（または個別の `history_search` など）も許可リストへ追加する。履歴保存自体は、
 履歴参照 tool を許可しなくても動作する。
 
