@@ -8,9 +8,6 @@ options:
 packages:
   TTSServer:
     path: ${TTS_SERVER_PATH}
-  MarkdownUI:
-    url: https://github.com/gonzalezreal/swift-markdown-ui
-    from: 2.4.1
 targets:
   Ano:
     type: application
@@ -29,8 +26,6 @@ targets:
     dependencies:
       - package: TTSServer
         product: IrodoriServerCore
-      - package: MarkdownUI
-        product: MarkdownUI
       - sdk: SystemConfiguration.framework
       - sdk: Security.framework
     settings:
@@ -44,12 +39,14 @@ targets:
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
         LIBRARY_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)/ano-bridge
-        OTHER_LDFLAGS: $(inherited) -lano_bridge
+        OTHER_LDFLAGS: $(inherited) -lano_bridge $(ANO_BRIDGE_FRAMEWORKS)
     info:
       path: Ano/Info.plist
       properties:
         CFBundleDisplayName: ano
         CFBundleDevelopmentRegion: ja
+        CFBundleLocalizations: [ja, en]
+        CFBundleAllowMixedLocalizations: true
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
@@ -63,53 +60,6 @@ targets:
         NSMicrophoneUsageDescription: 音声でメッセージを入力するために使います。音声は端末の外へ送りません。
         NSSpeechRecognitionUsageDescription: 話した内容をメッセージにするために使います。音声は端末の外へ送りません。
         # 作業フォルダと声のフォルダを、ファイルアプリから開けるようにする。
-        UIFileSharingEnabled: true
-        LSSupportsOpeningDocumentsInPlace: true
-  AnoNaui:
-    type: application
-    platform: iOS
-    sources:
-      - AnoNaui
-      - Ano/Speech
-      - Ano/Core/Keychain.swift
-      - Ano/Core/AnoCore.swift
-    configFiles:
-      Debug: Config/Tests.xcconfig
-      Release: Config/Tests.xcconfig
-    preBuildScripts:
-      - name: ano をビルドする
-        script: '"$SRCROOT/build-bridge.sh"'
-        basedOnDependencyAnalysis: false
-        outputFiles:
-          - $(BUILT_PRODUCTS_DIR)/ano-bridge/libano_bridge.a
-    dependencies:
-      - package: TTSServer
-        product: IrodoriServerCore
-      - sdk: SystemConfiguration.framework
-      - sdk: Security.framework
-    settings:
-      base:
-        PRODUCT_NAME: AnoNaui
-        TARGETED_DEVICE_FAMILY: "1,2"
-        SWIFT_VERSION: "6.0"
-        ENABLE_USER_SCRIPT_SANDBOXING: NO
-        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
-        SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
-        LIBRARY_SEARCH_PATHS: $(inherited) $(BUILT_PRODUCTS_DIR)/ano-bridge
-        OTHER_LDFLAGS: $(inherited) -lano_bridge $(ANO_BRIDGE_FRAMEWORKS)
-    info:
-      path: AnoNaui/Info.plist
-      properties:
-        CFBundleDisplayName: ano naui
-        CFBundleDevelopmentRegion: ja
-        CFBundleLocalizations: [ja, en]
-        CFBundleAllowMixedLocalizations: true
-        UILaunchScreen: {}
-        UISupportedInterfaceOrientations: *orientations
-        UISupportedInterfaceOrientations~ipad: *orientations
-        NSLocalNetworkUsageDescription: 同じネットワークの AI サーバー（LM Studio など）に接続します。
-        NSMicrophoneUsageDescription: 音声でメッセージを入力するために使います。音声は端末の外へ送りません。
-        NSSpeechRecognitionUsageDescription: 話した内容をメッセージにするために使います。音声は端末の外へ送りません。
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
   AnoTests:
@@ -128,22 +78,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
         SWIFT_INCLUDE_PATHS: $(SRCROOT)/../bridge/include
-  AnoUITests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources:
-      - path: AnoUITests
-        excludes: ["*.py"]
-    configFiles:
-      Debug: Config/Tests.xcconfig
-      Release: Config/Tests.xcconfig
-    dependencies:
-      - target: Ano
-    settings:
-      base:
-        SWIFT_VERSION: "6.0"
-        GENERATE_INFOPLIST_FILE: YES
-        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
 schemes:
   Ano:
     build:
@@ -152,10 +86,3 @@ schemes:
     test:
       targets:
         - AnoTests
-  AnoUITests:
-    build:
-      targets:
-        Ano: all
-    test:
-      targets:
-        - AnoUITests

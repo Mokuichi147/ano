@@ -75,14 +75,14 @@ final class DictationController {
         let source = try await openMicrophone()
         let language = Locale(identifier: Locale.preferredLanguages.first ?? "ja-JP")
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else {
-            throw AnoCore.Failure(message: "この端末では、使っている言語の音声入力ができません。")
+            throw Failure(message: "この端末では、使っている言語の音声入力ができません。")
         }
         let transcriber = DictationTranscriber(locale: locale, preset: .progressiveLongDictation)
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
         }
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
-            throw AnoCore.Failure(message: "音声認識を準備できませんでした。")
+            throw Failure(message: "音声認識を準備できませんでした。")
         }
         try Task.checkCancellation()
 
@@ -133,7 +133,7 @@ final class Microphone: VoiceSource, @unchecked Sendable {
     @MainActor
     static func open() async throws -> any VoiceSource {
         guard await AVAudioApplication.requestRecordPermission() else {
-            throw AnoCore.Failure(message: "マイクを使えません。iOS の「設定 › アプリ › ano」で許可してください。")
+            throw Failure(message: "マイクを使えません。iOS の「設定 › アプリ › ano」で許可してください。")
         }
         return Microphone()
     }
@@ -146,7 +146,7 @@ final class Microphone: VoiceSource, @unchecked Sendable {
         let source = engine.inputNode.outputFormat(forBus: 0)
         guard source.sampleRate > 0, source.channelCount > 0,
               let converter = AVAudioConverter(from: source, to: format) else {
-            throw AnoCore.Failure(message: "マイクが見つかりません。")
+            throw Failure(message: "マイクが見つかりません。")
         }
         converter.primeMethod = .none
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()

@@ -30,7 +30,7 @@ enum Keychain {
             status = SecItemAdd(query.merging(attributes) { $1 } as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
-            throw AnoCore.Failure(message: "キーチェーンに保存できませんでした（\(status)）")
+            throw Failure(message: "キーチェーンに保存できませんでした（\(status)）")
         }
     }
 }

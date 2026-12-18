@@ -32,7 +32,7 @@ cargo run -p ano-desktop --release
 
 ## iPhone / iPad アプリとの違い
 
-画面と ano 本体は [iPhone / iPad アプリの naui 版](../ios/README.md#naui-版anonaui)と同じもの（[`apps/bridge`](../bridge)）です。iOS だけにあるのは次のものです。
+画面と ano 本体は [iPhone / iPad アプリ](../ios/README.md)と同じもの（[`apps/bridge`](../bridge)）です。iOS だけにあるのは次のものです。
 
 - 読み上げ（tts-server）と、キーチェーンに API キーを置く接続先の画面。どちらも Swift の側にあります
 - 会話の履歴の既定。iOS では何も書かなくても履歴が有効で、chronotope をアプリの中で開きます。デスクトップでは `ano` コマンドと同じく、`[history]` の `enabled` と `mode` に従います。`mode = "embedded"` ならアプリの中で開き、`ano` コマンドと同じ保存先（OS 標準のデータディレクトリの `chronotope`）を同時に使えます（[会話の履歴](../../docs/chronotope-history.md#使い始める)）

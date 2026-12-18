@@ -150,7 +150,7 @@ final class SpeechController {
         let destination = voicesDirectory.appendingPathComponent(source.lastPathComponent)
         do {
             guard !FileManager.default.fileExists(atPath: destination.path) else {
-                throw AnoCore.Failure(message: "「\(source.lastPathComponent)」はすでにあります")
+                throw Failure(message: "「\(source.lastPathComponent)」はすでにあります")
             }
             try FileManager.default.copyItem(at: source, to: destination)
             refreshVoices()

@@ -10,6 +10,18 @@ let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .u
 let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
 
+// 以前の SwiftUI 版から上書きしたとき、その版が保存したシーンが SwiftUI のデリゲートのまま
+// 復元され、naui の画面が作られずに真っ黒になる。naui で初めて起動するときに一度だけ消す。
+let sceneStateMigrated = "naui.sceneStateMigrated"
+if !UserDefaults.standard.bool(forKey: sceneStateMigrated) {
+    if let bundle = Bundle.main.bundleIdentifier {
+        let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.removeItem(
+            at: library.appendingPathComponent("Saved Application State/\(bundle).savedState"))
+    }
+    UserDefaults.standard.set(true, forKey: sceneStateMigrated)
+}
+
 let options: [String: Any] = [
     "container": home.path,
     "workspace": documents.appendingPathComponent("workspace").path,
