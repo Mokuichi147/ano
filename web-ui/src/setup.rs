@@ -148,13 +148,13 @@ pub fn build(
 }
 
 /// The body of `POST /api/sessions` for `workspace` and `preset`: the
-/// session may write files and run commands, and its approvals follow the
-/// server's default mode.
-pub fn new_session(workspace: &str, preset: &str) -> Value {
+/// session may write files, and run commands where the server can, and its
+/// approvals follow the server's default mode.
+pub fn new_session(options: &Value, workspace: &str, preset: &str) -> Value {
     let mut body = json!({
         "workspace": workspace,
         "allow_writes": true,
-        "allow_exec": true,
+        "allow_exec": options["can_run_commands"] != false,
     });
     if preset != chat::DEFAULT_PRESET {
         body["preset"] = json!(preset);
@@ -223,7 +223,7 @@ impl Draft {
         start_session(
             Rc::clone(app),
             Rc::clone(self),
-            new_session(&workspace, &preset),
+            new_session(options, &workspace, &preset),
             text,
         );
     }

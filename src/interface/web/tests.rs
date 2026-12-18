@@ -300,6 +300,10 @@ async fn a_session_works_in_its_folder_and_asks_the_page_for_approval() {
         .await
         .unwrap();
     assert_eq!(options["max_sessions"], MAX_SESSIONS);
+    assert_eq!(
+        options["can_run_commands"],
+        crate::infrastructure::tools::CAN_START_PROCESSES
+    );
     assert_eq!(options["default_preset"]["name"], "default");
     assert_eq!(options["default_approval_mode"], "auto");
 
