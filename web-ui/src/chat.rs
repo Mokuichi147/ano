@@ -989,16 +989,29 @@ fn bubble(app: &App) -> naui::Result<Stack> {
     Ok(bubble)
 }
 
-/// A message the user sent: in a frame, which the replies have not.
-fn user_message(app: &App, text: &str) -> naui::Result<naui::Group> {
+/// The widest a message the user sent gets, so that it sits on the right.
+const USER_MESSAGE_WIDTH: f64 = 520.0;
+
+/// A message the user sent: in a frame, which the replies have not, on the
+/// right and as wide as its text.
+fn user_message(app: &App, text: &str) -> naui::Result<Stack> {
     let label = app.ui.label(text)?;
     label.set_wrap(true);
     label.set_selectable(true);
-    label.set_sizing(Sizing::fill_width());
     let frame = app.ui.group("")?;
-    frame.set_sizing(Sizing::fill_width());
+    frame.set_sizing(Sizing::new().max_width(USER_MESSAGE_WIDTH));
     frame.set_child(&label);
-    Ok(frame)
+    let row = app.ui.stack(Orientation::Vertical)?;
+    row.set_sizing(Sizing::fill_width());
+    row.set_align(Align::End);
+    // A long message keeps a margin on the left, so it still reads as the
+    // user's on a narrow screen.
+    row.set_padding(Padding {
+        start: 48.0,
+        ..Padding::ZERO
+    });
+    row.append(&frame);
+    Ok(row)
 }
 
 /// `widget` with its height capped, scrolling inside past that: a long
