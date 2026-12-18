@@ -20,10 +20,10 @@ use crate::{
         settings::AgentSettings,
     },
     domain::{
-        environment::CheckConfig,
         mcp::{McpApprovalMode, McpServerConfig, McpToolCatalog, McpTransport},
         plan::{RunOutcome, TaskGoal, TaskPlan},
         policy::UserPolicy,
+        run::CheckConfig,
         session::SessionBinding,
         tool::{ToolContext, ToolDefinition},
         usage::{StopReason, UsageSummary},

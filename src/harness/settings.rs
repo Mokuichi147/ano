@@ -22,7 +22,7 @@ pub struct AgentConfig {
     /// are appended to the instructions of every run. Missing files are skipped.
     pub project_instructions: Vec<String>,
     /// How MCP approval requests are answered for CLI runs and web UI
-    /// sessions without a named environment. Defaults to `auto`.
+    /// sessions that choose none. Defaults to `auto`.
     pub approval_mode: ApprovalMode,
     /// Reviewer model for `approval_mode = "auto"`; defaults to `model`.
     pub approval_model: Option<String>,

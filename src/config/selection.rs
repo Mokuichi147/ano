@@ -4,14 +4,15 @@
 use super::{validate_name, AppConfig, API_PROVIDER};
 use crate::{
     application::settings::{validate_reasoning_effort, AgentSettings},
-    domain::session::ModelChoice,
+    domain::{run::RunSettings, session::ModelChoice},
     infrastructure::openai::ApiSettings,
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
 /// The name of the preset that stands for the settings of `[agent]` (with
-/// the preset of `[agent.roles].default`) and, in a run, of its environment.
+/// the preset of `[agent.roles].default`) and, in an unattended run, of its
+/// `run` settings.
 pub const DEFAULT_PRESET: &str = "default";
 
 /// A named set of a provider, a model, and a reasoning effort
@@ -43,15 +44,28 @@ impl PresetSettings {
     }
 }
 
-/// One layer of a provider, model, and reasoning effort choice, such as an
-/// environment or the command line. Unset fields leave the lower layers in
-/// effect; `preset` applies before the other fields of the same layer.
+/// One layer of a provider, model, and reasoning effort choice, such as the
+/// `run` settings of an automation rule or the command line. Unset fields
+/// leave the lower layers in effect; `preset` applies before the other
+/// fields of the same layer.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelRequest {
     pub preset: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,
+}
+
+impl From<&RunSettings> for ModelRequest {
+    /// The provider, model, and effort that `run` chooses.
+    fn from(run: &RunSettings) -> Self {
+        Self {
+            preset: run.preset.clone(),
+            provider: run.provider.clone(),
+            model: run.model.clone(),
+            reasoning_effort: run.reasoning_effort.clone(),
+        }
+    }
 }
 
 impl ModelRequest {
@@ -163,17 +177,6 @@ impl AppConfig {
         })
     }
 
-    /// The provider, model, and effort choice of the environment `name`.
-    pub fn environment_request(&self, name: &str) -> Result<ModelRequest> {
-        let environment = self.environment_for(name)?;
-        Ok(ModelRequest {
-            preset: environment.preset.clone(),
-            provider: environment.provider.clone(),
-            model: environment.model.clone(),
-            reasoning_effort: environment.reasoning_effort.clone(),
-        })
-    }
-
     /// The provider runs use unless one is chosen: that of the preset in
     /// `[agent.roles].default`, `[agent].provider`, or `api` without either.
     pub fn default_provider(&self) -> &str {
@@ -188,8 +191,8 @@ impl AppConfig {
     }
 
     /// Resolve the provider, model, and reasoning effort of a run from
-    /// `requests`, lowest precedence first (for example the environment, then
-    /// the command line).
+    /// `requests`, lowest precedence first (for example an automation
+    /// rule's `run`, then the command line).
     ///
     /// The settings of `[agent]` come first, then the preset of
     /// `[agent.roles].default`. In each request, its preset applies first and its
@@ -272,8 +275,8 @@ impl AppConfig {
 
     /// The selection of a role that uses `preset`, applied over `current`,
     /// the main agent's selection. `default` is the selection of `base`,
-    /// the layers under any choice made during the run (such as the
-    /// environment).
+    /// the layers under any choice made during the run (such as an
+    /// automation rule's `run`).
     pub fn select_role(
         &self,
         base: &[ModelRequest],

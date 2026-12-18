@@ -243,7 +243,8 @@ mod tests {
         }
     }
 
-    const RULE: &str = "name = 'issues'\nnotify = ['phone']\ntask = 'Fix it'\nenvironment = 'coding'\nguidance = 'Crashes matter.'";
+    const RULE: &str =
+        "name = 'issues'\nnotify = ['phone']\ntask = 'Fix it'\nguidance = 'Crashes matter.'";
 
     #[tokio::test]
     async fn the_model_chooses_among_the_rules_actions() {
@@ -282,10 +283,7 @@ mod tests {
     async fn a_failed_triage_never_runs_the_task() {
         let (triage, _) = triage(vec![Err("connection refused")]);
         let verdict = triage
-            .decide(
-                &rule("name = 'a'\ntask = 'Fix it'\nenvironment = 'coding'"),
-                &event(),
-            )
+            .decide(&rule("name = 'a'\ntask = 'Fix it'"), &event())
             .await;
         assert_eq!(verdict.action, TriageAction::Ignore);
         assert!(verdict.reason.contains("connection refused"));

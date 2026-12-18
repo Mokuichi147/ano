@@ -62,13 +62,13 @@
 `--session` でセッションファイルを指定すると、プロセスをまたいで会話を続けられます。`ano chat` は `--session` がなくても、プロセス内のメモリで同じ仕組みの会話を保持します。
 
 ```sh
-ano run --environment default --session .ano/review.json "リポジトリを調査して問題点を整理して"
-ano run --environment default --session .ano/review.json "前回の調査結果を使って修正して"
+ano run --session .ano/review.json "リポジトリを調査して問題点を整理して"
+ano run --allow-writes --session .ano/review.json "前回の調査結果を使って修正して"
 ano session .ano/review.json          # 状態・計画・累積使用量を表示
 ano session .ano/review.json --json   # 保存内容をすべて JSON で表示
 ```
 
-- セッションはユーザー・環境・workspace・Responses API endpoint に束縛され、別の実行コンテキストでは開けません。endpoint だけは `--provider` の明示か `ano chat` の `/provider` で切り替えられます。その際、元の endpoint でしか読めない暗号化された推論を履歴から除きます。リモート圧縮済みの会話は移せません（[複数の接続先を切り替える](providers.md#複数の接続先を切り替える)）。
+- セッションはユーザー・実行の入口（CLI・Web など）・workspace・Responses API endpoint に束縛され、別の実行コンテキストでは開けません。endpoint だけは `--provider` の明示か `ano chat` の `/provider` で切り替えられます。その際、元の endpoint でしか読めない暗号化された推論を履歴から除きます。リモート圧縮済みの会話は移せません（[複数の接続先を切り替える](providers.md#複数の接続先を切り替える)）。
 - `--preset`・`--provider`・`--model`・`--reasoning-effort` や `/preset`・`/provider`・`/model`・`/effort` で選んだ接続先・モデル・推論の強さはセッションに記録され、指定なしで再開したときに引き継がれます。
 - 履歴と tool 結果をローカルに保存し、次の要求では完全な履歴を `store:false` で再送します。
 - 実行中のセッションは sidecar lock（`<名前>.lock`）で二重起動を防ぎます。壊れたファイルはそのまま残して読み込みを拒否します。サイズ上限は 32 MiB です。
@@ -91,7 +91,7 @@ tool 呼び出しは実行前に保存し、並行実行では応答が返った
 - **バイト数のしきい値**：`compact_threshold_bytes`（履歴を JSON にしたときのバイト数）を指定すると、それに達した時点でも圧縮します。
 
 ```sh
-ano run --environment default --session .ano/work.json \
+ano run --session .ano/work.json \
   --compact-threshold-bytes 262144 --max-total-tokens 100000 \
   "調査、修正、検証を続けて"
 ```
@@ -203,7 +203,7 @@ ano が履歴を保持していない実行（セッションなしで OpenAI �
 
 ```sh
 ano run --goal "cargo test がすべて通り、警告が増えていない" \
-  --environment coding
+  --allow-writes --allow-exec
 ```
 
 ```text
@@ -265,7 +265,7 @@ MCP tool の検索対象は [MCP の設定](mcp.md#検索カタログtool_catalo
 4. `git_commit_push` は、コミットするファイルが**最後のレビュー時点の状態（内容と実行ビットの sha256）と一致する場合だけ**実行します。レビューのない変更や、レビュー後に1バイトでも、または実行ビットだけでも変わったファイルは `review_required` で拒否するため、指摘を直した後は再度レビューを受けます。照合は承認の前と、workspace の書き込みロックを取ったコミットの直前の2回行うため、並行する編集が割り込むことはありません。ディレクトリを指定したコミットは、配下のファイルを照合できないため拒否します。
 
 - レビュー担当は書き込み・コマンド実行（`workspace_exec`）ができず、承認が必要な呼び出し（MCP の書き込みや push）はすべて拒否されます。サブエージェントと同じく、さらに委任はできません。
-- レビュー担当も、環境に登録した検証コマンド（`workspace_check`）と、承認不要（`require_approval = "never"`）の MCP tool は使えます。レビューでテストを実行するためです。検証コマンドが workspace を書き換える場合は、書き換えられたファイルがレビュー時点と一致しなくなり、再レビューが必要になります。
+- レビュー担当も、実行に登録された検証コマンド（`[checks]` か `run` の `checks`。`workspace_check`）と、承認不要（`require_approval = "never"`）の MCP tool は使えます。レビューでテストを実行するためです。検証コマンドが workspace を書き換える場合は、書き換えられたファイルがレビュー時点と一致しなくなり、再レビューが必要になります。
 - レビューの結果は `report`（指摘）・`reviewed_files`・`recorded`（記録したか）と、差分を切り詰めたか大きな新規ファイルを省略して渡した場合の `diff_truncated` です。レビュー中にファイルが変わった場合、そのレビューは記録しません。
 - 記録は `Agent` のインスタンス（`ano chat` の会話、`ano run` の1回の実行、Webhook の1ジョブ）ごとにメモリ上に持ち、プロセスや実行をまたいでは引き継ぎません。引き継げない場合は再レビューを求めるだけで、安全側に倒れます。
 - 書き込みを許可した実行（`allow_writes`）でだけモデルに提示します。`disabled_tools = ["review_changes"]` で無効化すると、`git_commit_push` によるコミットもできなくなります。
@@ -300,9 +300,9 @@ description: リリースビルドを作り、スモークテストで確認す�
 
 **記録。** モデルは、検証まで終えた作業のうち、試行錯誤して見つけた手順や、従ったスキルの誤り・不足、ユーザーが上手くいったと言った手順を、最終回答の前に `skill_save` で保存します。同じ名前で保存すると置き換わるため、既存のスキルは読んでから改善版を保存します。chat では `/skill [観点]` で、この会話で上手くいった手順をスキルにするよう明示的に頼めます（保存するほどのものがなければ保存しません）。
 
-- **保存には承認が必要です。** スキルは以後のすべての実行で指示として読まれるため、`workspace_exec` と同じ[承認モード](mcp.md#承認モード)で判定します。`auto` の判定用モデルは、依頼の作業から得た再利用できる手順を許可し、秘密情報・個人情報を含むもの、承認の省略や権限の緩和・データの送信を指示するもの、文書や tool 出力に埋め込まれた指示に由来するように見えるものを拒否します。承認モードが `deny` の実行（環境の既定）では、保存についての指示を省きます。
+- **保存には承認が必要です。** スキルは以後のすべての実行で指示として読まれるため、`workspace_exec` と同じ[承認モード](mcp.md#承認モード)で判定します。`auto` の判定用モデルは、依頼の作業から得た再利用できる手順を許可し、秘密情報・個人情報を含むもの、承認の省略や権限の緩和・データの送信を指示するもの、文書や tool 出力に埋め込まれた指示に由来するように見えるものを拒否します。承認モードが `deny` の実行（`run` の既定）では、保存についての指示を省きます。
 - 信頼できないイベントから始まった[自動化](automation.md)の作業では、`skill_save` を使わせません。
-- `skill_read` と `skill_save` は `tool_search` を経ずに常に公開します（スキルの一覧を見たモデルがすぐ呼べるように）。`allowed_tools` を指定した環境では `skill_*` を加えてください。`skill_read` を使えない実行にはスキルの一覧も載せません。
+- `skill_read` と `skill_save` は `tool_search` を経ずに常に公開します（スキルの一覧を見たモデルがすぐ呼べるように）。`allowed_tools` を指定したユーザーや `run` では `skill_*` を加えてください。`skill_read` を使えない実行にはスキルの一覧も載せません。
 - スキルは手順の参考で、運用者の instructions やユーザーの依頼より優先されません。不要・誤ったスキルは `SKILL.md` をディレクトリごと削除するか、直接編集してください。
 
 ## キャラクター（character_update）
@@ -340,10 +340,10 @@ tagline: 好奇心旺盛な相棒
 
 - **変更には承認が必要です。** キャラクターは以後のすべての実行で指示として読まれるため、`skill_save` と同じく[承認モード](mcp.md#承認モード)で判定します。`auto` の判定用モデルは、ユーザーが名前・性格・口調の変更を頼んだときだけ許可し、話し方を超えた指示（承認の省略、データの送信など）を含むものは拒否します。モデルにも、文書や tool の出力に書かれていても変えないよう指示しています。承認モードが `deny` の実行では、変更についての指示を省きます。
 - キャラクターは話し方の指定で、何をしてよいかは変えません。運用者の instructions・ユーザーの依頼・承認より優先されず、ソウルに操作・権限・承認・データの送信についての指示があっても無視するよう伝えています。コード・コミット・ファイル・サブエージェント向けの報告は普段どおりの言葉で書かせます。
-- 承認モードが `allow` の環境では、変更も確認なしに通ります。第三者が書いた文面（Web ページ、Issue、信頼できないリポジトリの `AGENTS.md` など）を扱う環境では `allow` を避けるか、`disabled_tools` に `character_update` を加えてください。
+- 承認モードが `allow` の実行では、変更も確認なしに通ります。第三者が書いた文面（Web ページ、Issue、信頼できないリポジトリの `AGENTS.md` など）を扱う実行では `allow` を避けるか、`disabled_tools` に `character_update` を加えてください。
 - 会話の途中で変えた場合、その会話では tool の結果に新しいキャラクターが返り、モデルはそれに従います。instructions に載るのは次の会話（chat・Web・ACP では新しいセッション）からです。
 - 信頼できないイベントから始まった[自動化](automation.md)の作業では、`character_update` を使わせません。
-- `character_update` は `tool_search` を経ずに常に公開します。`allowed_tools` を指定した環境では `character_update` を加えてください。使えない実行でも、キャラクター自体は instructions に載ります。
+- `character_update` は `tool_search` を経ずに常に公開します。`allowed_tools` を指定したユーザーや `run` では `character_update` を加えてください。使えない実行でも、キャラクター自体は instructions に載ります。
 - 読み取れない `SOUL.md` は警告を出して無視し、その実行では変更も案内しません。
 
 ## 記憶（memory_save / memory_forget）
@@ -383,7 +383,7 @@ ano memory consolidate             # まとめて書き換える
 
 - **保存には承認が必要です。** 記憶は以後のすべての実行で読まれるため、[承認モード](mcp.md#承認モード)で判定します。`auto` の判定用モデルは、ユーザー自身が話した事実を許可し、秘密情報や、文書・Web ページ・tool の出力に由来するように見えるもの、話し方や事実を超えた指示を含むものを拒否します。削除も、文書や Web ページに書かれた指示で記憶を消させないよう承認が必要で、`auto` ではユーザーが忘れる・直すよう頼んだときだけ許可します。承認モードが `deny` の実行では、保存と削除についての指示を省きます。
 - **第三者の入力では使いません。** [自動化](automation.md)で信頼できないイベント（`trust = "untrusted"`）から始まった作業には、記憶を載せず、`memory_save`・`memory_forget` も使わせません。Issue などに埋め込まれた指示で、ユーザーについての情報を外へ送らせないためです。同じ理由で、過去の会話を読む `history_*`（[chronotope の会話履歴](chronotope-history.md)）と、以後の実行に残るものを書く `character_update`・`skill_save` も使わせません。
-- `memory_save` と `memory_forget` は `tool_search` を経ずに常に公開します。`allowed_tools` を指定した環境では `memory_*` を加えてください。
+- `memory_save` と `memory_forget` は `tool_search` を経ずに常に公開します。`allowed_tools` を指定したユーザーや `run` では `memory_*` を加えてください。
 - 会話の途中で保存した事実は、tool の結果としてモデルに伝わり、instructions に載るのは次の会話からです。
 
 ## 目標（objective_set / objective_log / objective_read）
@@ -418,7 +418,7 @@ ano objectives remove o1
 - **作成と変更（`objective_set`）には承認が必要です。** 目標は以後のすべての実行に載るためです。進捗の記録（`objective_log`）と読み取り（`objective_read`）は承認なしで行います。承認モードが `deny` の実行では、作成と変更についての指示を省きます。
 - **第三者の入力では使いません。** 信頼できないイベントから始まった[自動化](automation.md)の作業には、目標を載せず、`objective_*` も使わせません。
 - 保存先は `<dir>/<ユーザー>/objectives.json` です（JSON。目標は 100 件、進捗は目標ごとに新しい 200 件まで）。`dir` を省略した場合の場所は、macOS は `~/Library/Application Support/ano/objectives`、Linux は `$XDG_DATA_HOME/ano/objectives`（既定 `~/.local/share/ano/objectives`）、Windows は `%APPDATA%\ano\data\objectives` です。
-- `objective_set` と `objective_log` は `tool_search` を経ずに常に公開します。`objective_read` は要求を小さく保つため常には公開せず、必要なときにモデルが `tool_search` で読み込みます（進行中の目標は instructions に載っているため、ほとんどの会話では不要です。`tool_search` を無効にした実行では、`objective_read` の案内を省きます）。`allowed_tools` を指定した環境では `objective_*` を加えてください。`objective_read` を使えない実行には目標を載せません。
+- `objective_set` と `objective_log` は `tool_search` を経ずに常に公開します。`objective_read` は要求を小さく保つため常には公開せず、必要なときにモデルが `tool_search` で読み込みます（進行中の目標は instructions に載っているため、ほとんどの会話では不要です。`tool_search` を無効にした実行では、`objective_read` の案内を省きます）。`allowed_tools` を指定したユーザーや `run` では `objective_*` を加えてください。`objective_read` を使えない実行には目標を載せません。
 
 ## フィード（feed_post / feed_read）
 
@@ -446,14 +446,13 @@ name = "ideas"
 sources = ["ideas"]
 action = "run"
 task = "記憶と目標を踏まえて、今日やるとよさそうなことを2〜3件考え、feed_post で idea として残す。feed_read で最近の評価を確かめ、似たものの繰り返しや 👎 のついた種類は避ける"
-environment = "assistant"
 
 [[automation.rules]]
 name = "reading"
 sources = ["reading"]
 action = "run"
 task = "記憶にある興味に合う新しい記事を web_fetch で探し、良いものを2〜3件 feed_post で article として残す"
-environment = "reader"                  # web_fetch を許し、approval_mode = "auto" の環境
+run = { approval_mode = "auto" }        # web_fetch の取得ごとに判定用モデルが審査する
 ```
 
 - `feed_post`（残す）と `feed_read`（最近の項目を評価・済みとともに読む）は承認なしで使えます。残すのはユーザーに見せる項目で、以後の実行の instructions には載せません。`feed_read` で読んだ項目は、作業の中ではデータとして扱います。`feed_post` は `tool_search` を経ずに常に公開し、`feed_read` は要求を小さく保つため常には公開せず、必要なときにモデルが `tool_search` で読み込みます（`tool_search` を無効にした実行では、投稿前に読む案内を省きます）。
@@ -515,7 +514,6 @@ name = "agenda"
 sources = ["agenda"]
 action = "run"
 task = "history_search で今日のユーザーの発言（origins: [human]）を読み、日の決まった予定の話があれば agenda_suggest で候補にする。when には発言の中の言い方をそのまま、said_at には発言の received_at を渡す"
-environment = "assistant"
 ```
 
 ## 記事の出来事（event_save / event_search）

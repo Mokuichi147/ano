@@ -2,6 +2,7 @@
 //! runs started from cron), the rules that pick what to do with each, the
 //! verdicts of triage, and the request a run of a rule gets.
 
+use crate::domain::run::RunSettings;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 
@@ -174,8 +175,9 @@ pub struct TriggerRule {
     /// Guidance for the triage model: what deserves the user's attention and
     /// what is worth running the task for.
     pub guidance: Option<String>,
-    /// The environment the task runs in.
-    pub environment: Option<String>,
+    /// The workspace, permissions, and model the task runs with; nothing
+    /// is allowed unless written here.
+    pub run: RunSettings,
     /// The user the task runs as; `default` when unset.
     pub user: Option<String>,
     /// What a run does about the event, in the config owner's words.
@@ -222,15 +224,11 @@ impl TriggerRule {
         if task == Some("") {
             bail!("task must not be empty");
         }
-        match (self.action, task.is_some(), self.environment.is_some()) {
-            (RuleAction::Run, false, _) => bail!("action = \"run\" needs a task"),
-            (RuleAction::Run | RuleAction::Auto, true, false) => {
-                bail!("a rule with a task needs an environment to run it in")
-            }
-            _ => {}
+        if self.action == RuleAction::Run && task.is_none() {
+            bail!("action = \"run\" needs a task");
         }
-        if self.task.is_none() && (self.environment.is_some() || self.goal.is_some()) {
-            bail!("environment and goal need a task");
+        if self.task.is_none() && self.goal.is_some() {
+            bail!("goal needs a task");
         }
         if self.action == RuleAction::Notify && self.notify.is_empty() {
             bail!("action = \"notify\" needs notifiers in notify");
@@ -414,7 +412,7 @@ mod tests {
     fn triage_chooses_only_what_the_rule_can_do() {
         let auto = rule("name = 'a'\nnotify = ['phone']");
         assert_eq!(auto.choices(), [TriageAction::Ignore, TriageAction::Notify]);
-        let runs = rule("name = 'a'\ntask = 'Fix it'\nenvironment = 'coding'");
+        let runs = rule("name = 'a'\ntask = 'Fix it'");
         assert_eq!(runs.choices(), [TriageAction::Ignore, TriageAction::Run]);
         let notify = rule("name = 'a'\naction = 'notify'\nnotify = ['phone']");
         assert_eq!(notify.choices(), [TriageAction::Notify]);
@@ -430,7 +428,8 @@ mod tests {
                 .to_string()
         };
         assert!(invalid("name = 'a'\naction = 'run'").contains("needs a task"));
-        assert!(invalid("name = 'a'\ntask = 'x'").contains("needs an environment"));
+        assert!(invalid("name = 'a'\ngoal = 'x'").contains("goal needs a task"));
+        assert!(invalid("name = 'a'\ntask = 'x'\n[run]\nworkspce = '.'").contains("unknown field"));
         assert!(invalid("name = 'a'\naction = 'notify'").contains("needs notifiers"));
         assert!(invalid("name = 'a'\nkinds = ['*x']").contains("only allowed at the end"));
         assert!(invalid("name = 'a'\nnotify_on = ['done']").contains("unknown state"));

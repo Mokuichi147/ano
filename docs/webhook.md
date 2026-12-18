@@ -1,6 +1,6 @@
 # Webhook サーバー
 
-`ano serve` は署名付きの HTTP リクエストでタスクを受け付け、設定済みの実行環境でエージェントを非同期ジョブとして実行します。呼び出し側は環境の名前だけを選べ、workspace のパスや tool の allowlist を外部から上書きすることはできません。ジョブは環境の `provider`・`model` で指定した接続先とモデルで実行します（[複数の接続先を切り替える](providers.md#複数の接続先を切り替える)）。環境が参照する接続先には起動時に接続を確認するため、ログインや API キーの不足は起動時のエラーになります。接続先に `fallback` があれば、使えないときは次の接続先でジョブを続けます。
+`ano serve` は署名付きの HTTP リクエストでタスクを受け付け、設定の `[webhook.run]` に書いた権限でエージェントを非同期ジョブとして実行します。呼び出し側は workspace のパスや権限、tool の allowlist を外部から変えられません。ジョブは `[webhook.run]` の `preset`・`provider`・`model` で指定した接続先とモデルで実行します（[複数の接続先を切り替える](providers.md#複数の接続先を切り替える)）。`run` が参照する接続先には起動時に接続を確認するため、ログインや API キーの不足は起動時のエラーになります。接続先に `fallback` があれば、使えないときは次の接続先でジョブを続けます。
 
 `[automation]` を設定すると、同じサーバーが `POST /events/<source>` に送られたイベント（レポート・監視の結果・cron からの起動など）にも反応し、通知したりジョブを始めたりします（[自動化](automation.md)）。
 
@@ -15,7 +15,7 @@
 
 ## 起動
 
-`[environments.<name>]` にサーバー側の実行環境を登録してから起動します。
+ジョブの workspace と権限を `[webhook.run]` に書いてから起動します。書かない項目は許可しません。何も書かなければ、workspace なし・書き込みなし・コマンド実行なし・承認はすべて拒否（`deny`）で動きます。以前の版は既定の環境が無いと依頼を `400` で断りましたが、今は `[webhook.run]` が無くても署名の正しい依頼を受け付けます。その場合もユーザーの記憶・目標・フィードなど承認の要らない tool は使えるので、受け付けたくない間は `ano serve` を起動しないか、署名の秘密を渡さないでください。
 
 ```toml
 [webhook]
@@ -23,11 +23,15 @@ bind = "127.0.0.1:8080"
 path = "/webhook/tasks"
 secret_env = "ANO_WEBHOOK_SECRET"
 
-[environments.coding]
+[webhook.run]
 workspace = "/path/to/my-repository"
 allowed_tools = ["workspace_*"]
 allow_writes = true
-auto_approve_mcp = false
+approval_mode = "auto"
+
+[webhook.run.checks.test]
+program = "cargo"
+args = ["test", "--locked"]
 ```
 
 ```sh
@@ -47,6 +51,17 @@ ano serve                      # --bind / --path で設定を上書きできま�
 | `max_retained_jobs` | 1000 | 保持する終了済みジョブ数（`0` で保持しない） |
 | `job_timeout_secs` | 1800 | 1ジョブの実行時間の上限（待機時間を除く） |
 | `allow_unauthenticated` | `false` | 署名なしで起動する（loopback のみ） |
+
+| 設定（`[webhook.run]`） | 既定値 | 内容 |
+| --- | --- | --- |
+| `workspace` | なし | 作業フォルダ。相対パスは設定ファイルのあるディレクトリから、先頭の `~` はホームディレクトリ |
+| `preset` / `provider` / `model` / `reasoning_effort` | `[agent]` の既定 | 接続先・モデル・推論の強さ。`provider`・`model`・`reasoning_effort` は `preset` の上に重なる |
+| `instructions` | `[agent]` の instructions | `[agent]` の instructions の代わりに使う instructions |
+| `allowed_tools` / `disabled_tools` | なし | ユーザーのポリシーに重ねる tool の制限 |
+| `allow_writes` | `false` | ファイルの書き込みを許可 |
+| `allow_exec` | `false` | `workspace_exec` でのコマンド実行を許可 |
+| `approval_mode` | `deny` | 承認の方法（`auto`・`allow`・`deny`。確認する相手がいないので `ask` は拒否と同じ） |
+| `checks.<name>` | なし | `workspace_check` で実行する検証コマンド（`program`・`args`・`description`・`timeout_secs`（既定 90）） |
 
 ## エンドポイント
 
@@ -74,7 +89,6 @@ ano serve                      # --bind / --path で設定を上書きできま�
 {
   "task": "リポジトリを確認して必要な修正を行って",
   "user": "default",
-  "environment": "coding",
   "images": [{"data": "<base64>", "mime_type": "image/png"}],
   "audio": [{"data": "<base64>", "format": "wav"}],
   "goal": "cargo test がすべて通り、警告が増えていない"
@@ -82,10 +96,9 @@ ano serve                      # --bind / --path で設定を上書きできま�
 ```
 
 - `user` は `[users]` に定義済みの名前（または `default`）だけを受け付けます。省略時は `default` です。
-- `environment` は省略時 `default` です。未知の環境は `400` になります。
 - `images` と `audio` は任意です。音声は文字起こしせず、native `input_audio`（`mp3` / `wav`）としてそのままモデルへ渡します。
 - `goal` は任意の文字列です。指定すると、モデルがゴールから定めた完了条件をすべて確認するまで作業を続けます（[ゴール](agent-runtime.md#ゴールと完了条件)）。空のゴールは `400` になります。
-- 未知のフィールド（`workspace` など）を含む body は `400` になります。`task` は空にできず、100,000 バイトまでです。
+- body に書けるのは `task`・`user`・`images`・`audio`・`goal` だけです。それ以外のフィールド（`workspace`・`allow_writes`・以前の `environment` など）を含む body は `400` になります。`task` は空にできず、100,000 バイトまでです。
 
 成功すると `202 Accepted` と `job_id`・`status_url`・`cancel_url` を返します。
 
@@ -94,7 +107,7 @@ ano serve                      # --bind / --path で設定を上書きできま�
 署名と送信には同じバイト列の body を使います。
 
 ```sh
-body='{"task":"リポジトリを確認して必要な修正を行って","user":"default","environment":"coding"}'
+body='{"task":"リポジトリを確認して必要な修正を行って","user":"default"}'
 timestamp=$(date +%s)
 signature=$(printf '%s.%s' "$timestamp" "$body" \
   | openssl dgst -sha256 -hmac "$ANO_WEBHOOK_SECRET" | sed 's/^.* //')
@@ -120,7 +133,7 @@ curl -sS "http://127.0.0.1:8080/jobs/$job_id" \
 ### Windows（PowerShell）
 
 ```powershell
-$body = '{"task":"リポジトリを確認して必要な修正を行って","user":"default","environment":"coding"}'
+$body = '{"task":"リポジトリを確認して必要な修正を行って","user":"default"}'
 $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds().ToString()
 $key = [Text.Encoding]::UTF8.GetBytes($env:ANO_WEBHOOK_SECRET)
 $bytes = [Text.Encoding]::UTF8.GetBytes("$timestamp.$body")
@@ -191,7 +204,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/jobs/$jobId/cancel" `
 ## セキュリティ
 
 - secret を設定せずに起動する `--allow-unauthenticated` は loopback アドレスへの bind でだけ使えます。secret の環境変数が空文字の場合は起動を拒否します。
-- Webhook 実行は対話端末を持たないため、MCP の承認は既定で拒否されます。環境に `approval_mode = "auto"` を設定すると、判定用モデルが承認した呼び出しだけを実行し、それ以外は拒否します。すべて承認する `approval_mode = "allow"`（`auto_approve_mcp = true`）は信頼済みの環境だけにしてください。
-- 書き込みは `allow_writes = true` の環境でだけ可能です。
-- コマンド実行（`workspace_exec`）は `allow_exec = true` の環境でだけ使え、MCP と同じ承認モードで判定します。既定の `deny` では実行されません。`approval_mode = "auto"` では判定用モデルが承認したコマンドだけを実行します。
-- Web ページの取得（`web_fetch`）は MCP の tool と同じく専用の権限設定は無く、環境とユーザーの tool ポリシーで許可されていれば使え、同じ承認モードで判定します。取得先は公開アドレスに限られ、ローカルネットワークやクラウドのメタデータ endpoint には接続しません。
+- Webhook 実行は対話端末を持たないため、MCP の承認は既定で拒否されます。`[webhook.run]` に `approval_mode = "auto"` を設定すると、判定用モデルが承認した呼び出しだけを実行し、それ以外は拒否します。すべて承認する `approval_mode = "allow"` は、信頼できる呼び出し元と workspace に限ってください。
+- 書き込みは `[webhook.run]` に `allow_writes = true` を書いた場合だけ可能です。
+- コマンド実行（`workspace_exec`）は `[webhook.run]` に `allow_exec = true` を書いた場合だけ使え、MCP と同じ承認モードで判定します。既定の `deny` では実行されません。`approval_mode = "auto"` では判定用モデルが承認したコマンドだけを実行します。
+- Web ページの取得（`web_fetch`）は MCP の tool と同じく専用の権限設定は無く、`[webhook.run]` とユーザーの tool ポリシーで許可されていれば使え、同じ承認モードで判定します。取得先は公開アドレスに限られ、ローカルネットワークやクラウドのメタデータ endpoint には接続しません。

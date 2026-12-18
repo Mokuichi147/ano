@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 #[tokio::test]
-async fn cli_runs_profile_reads_workspace_and_emits_json() {
+async fn cli_run_reads_its_workspace_and_emits_json() {
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let captured = Arc::clone(&requests);
     let app = Router::new().route(
@@ -46,7 +46,7 @@ async fn cli_runs_profile_reads_workspace_and_emits_json() {
     )
     .unwrap();
     let config_path = config_directory.path().join("agent.toml");
-    std::fs::write(&config_path, "[agent]\nmax_tool_rounds = 3\n[environments.review]\nworkspace = 'workspace'\nmodel = 'mock-profile'\nallowed_tools = ['workspace_read']\n").unwrap();
+    std::fs::write(&config_path, "[agent]\nmax_tool_rounds = 3\nmodel = 'mock-profile'\n[users.default]\nallowed_tools = ['workspace_read']\n").unwrap();
 
     let output = tokio::time::timeout(
         Duration::from_secs(20),
@@ -59,8 +59,8 @@ async fn cli_runs_profile_reads_workspace_and_emits_json() {
             .arg(&config_path)
             .args([
                 "run",
-                "--environment",
-                "review",
+                "--workspace",
+                config_directory.path().join("workspace").to_str().unwrap(),
                 "--quiet",
                 "--json",
                 "Read note.txt",

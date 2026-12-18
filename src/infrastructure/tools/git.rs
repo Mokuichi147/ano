@@ -77,7 +77,7 @@ pub(super) fn register(registry: &ToolRegistry, mutations: Arc<Mutex<()>>) -> Re
 
 async fn git_commit_push(arguments: Value, context: &ToolContext) -> Result<Value> {
     if !context.allow_writes {
-        bail!("writes are not enabled for this environment (allow_writes)");
+        bail!("writes are not enabled for this run (allow_writes)");
     }
     let files = paths(&arguments["files"], "files")?;
     let message = arguments["message"]

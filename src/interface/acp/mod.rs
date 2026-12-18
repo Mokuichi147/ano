@@ -1,7 +1,7 @@
 //! `ano acp`: the agent over the Agent Client Protocol. An editor that
 //! speaks ACP starts `ano acp` and talks JSON-RPC with it over stdin and
 //! stdout; each session works in the folder the editor gives, with the
-//! permissions of the command line or of a configured environment.
+//! permissions of the command line.
 //!
 //! Only protocol messages go to stdout. Warnings go to stderr, which editors
 //! keep in their logs.
@@ -43,13 +43,10 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct AcpOptions {
     /// The user whose policy and skills sessions use.
     pub user: String,
-    /// A configured environment, whose permissions and approval mode the
-    /// sessions take instead of the options below.
-    pub environment: Option<String>,
     pub allow_writes: bool,
     pub allow_exec: bool,
     /// Defaults to `[agent].approval_mode`. The editor may change it in a
-    /// session unless `environment` sets it.
+    /// session.
     pub approval_mode: Option<ApprovalMode>,
     /// A preset from `[presets]` that sessions start with.
     pub preset: Option<String>,
@@ -102,9 +99,6 @@ pub async fn serve(
 ) -> Result<()> {
     config.validate()?;
     // Fail at the start, not at every session.
-    if let Some(name) = &options.environment {
-        config.execution_profile(&options.user, name, &options.disabled_tools)?;
-    }
     if let Some(preset) = options
         .preset
         .as_deref()

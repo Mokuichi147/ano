@@ -1097,7 +1097,6 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .join("・");
     let rows = [
         ("作業フォルダ", text("workspace")),
-        ("環境", text("environment")),
         ("モデル", text("model")),
         ("接続先", text("endpoint")),
         (

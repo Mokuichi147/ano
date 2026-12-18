@@ -1,4 +1,4 @@
-//! `ano tools`: the tools and MCP servers a user or environment may use.
+//! `ano tools`: the tools and MCP servers a user may use.
 
 use super::ToolsArgs;
 use crate::{
@@ -24,18 +24,7 @@ pub(super) fn list_tools(
     args: &ToolsArgs,
     registry: &ToolRegistry,
 ) -> Result<()> {
-    let mut policy = config.policy_for(user_id, &args.disabled_tools);
-    let environment = args
-        .environment
-        .as_deref()
-        .map(|name| config.environment_for(name))
-        .transpose()?;
-    if let Some(environment) = environment {
-        policy = policy.with_restrictions(
-            environment.allowed_tools.as_deref(),
-            &environment.disabled_tools,
-        );
-    }
+    let policy = config.policy_for(user_id, &args.disabled_tools);
     println!("Local tools:");
     if !policy.is_disabled(TASK_PLAN_NAME) {
         println!("  task_plan - Read/update this run's task plan (always available)");
@@ -53,27 +42,17 @@ pub(super) fn list_tools(
     for definition in registry.definitions(&policy) {
         let mut notes = Vec::new();
         if definition.name == WORKSPACE_EXEC_NAME {
-            notes.push(match environment {
-                Some(environment) if environment.allow_exec => "enabled by allow_exec",
-                Some(_) => "unavailable: allow_exec is not set",
-                None => "needs --allow-exec",
-            });
+            notes.push("needs --allow-exec, or allow_exec in a run");
         }
         if definition.name == WORKSPACE_CHECK_NAME {
-            notes.push(match environment {
-                Some(environment) if !environment.checks.is_empty() => {
-                    "runs the environment's checks"
-                }
-                Some(_) => "unavailable: the environment has no checks",
-                None => "needs an environment with checks",
+            notes.push(if config.checks.is_empty() {
+                "needs [checks], or checks in a run"
+            } else {
+                "runs [checks] in ano run and ano chat"
             });
         }
         if definition.name == GIT_COMMIT_PUSH_NAME {
-            notes.push(match environment {
-                Some(environment) if environment.allow_writes => "enabled by allow_writes",
-                Some(_) => "unavailable: allow_writes is not set",
-                None => "needs --allow-writes",
-            });
+            notes.push("needs --allow-writes, or allow_writes in a run");
         }
         if definition.requires_approval {
             notes.push("requires approval");
@@ -128,7 +107,7 @@ pub(super) fn list_tools(
             }
         } else {
             println!(
-                "    tool list not fetched (see `ano mcp tools {}`); user and environment policies apply at runtime",
+                "    tool list not fetched (see `ano mcp tools {}`); user policies apply at runtime",
                 server.label
             );
         }
