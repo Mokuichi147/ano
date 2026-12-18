@@ -122,7 +122,7 @@ pub fn build(
         note,
         starting: Cell::new(false),
     });
-    draft.show_message(message, options);
+    draft.show_message(message);
     send.on_click({
         let app = Rc::clone(app);
         let draft = Rc::clone(&draft);
@@ -241,20 +241,14 @@ impl Draft {
         self.note.set_color(TextColor::Danger);
     }
 
-    /// Show `message`, or what the choices under the composer do.
-    fn show_message(&self, message: Option<Message>, options: &Value) {
+    /// Show `message` under the title, or nothing.
+    fn show_message(&self, message: Option<Message>) {
         match message {
             Some(message) => {
                 self.note.set_text(&message.text);
                 self.note.set_color(message.color);
             }
-            None => {
-                self.note.set_text(&format!(
-                    "最初のメッセージでセッションが始まります。入力欄の下でプリセットと作業フォルダを選べます。{}",
-                    workspace_note(options)
-                ));
-                self.note.set_color(TextColor::Secondary);
-            }
+            None => self.note.set_text(""),
         }
     }
 }
