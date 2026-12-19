@@ -43,6 +43,8 @@ final class NativeBridge {
             speech.stop()
         case "speech.begin_reply":
             speech.beginReply()
+        case "speech.end_reply":
+            speech.endReply()
         case "speech.reply":
             if call["complete"] as? Bool == true {
                 speech.reply(complete: text)
@@ -73,7 +75,7 @@ final class NativeBridge {
 
     /// アプリが裏へ回るとき: 音声の合成と聞き取りは背面では続けられない。
     func enterBackground() {
-        speech.stop()
+        speech.enterBackground()
         dictation.cancel()
     }
 

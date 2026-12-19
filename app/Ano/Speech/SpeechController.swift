@@ -22,6 +22,8 @@ final class SpeechController {
 
     private(set) var phase: Phase
     private(set) var isSpeaking = false
+    /// 届いている途中の返答がある（`reply(soFar:)` から `reply(complete:)` か `endReply()` まで）。
+    private var replyOpen = false
     private(set) var voices: [Voice] = []
     var problem: String?
 
@@ -29,12 +31,29 @@ final class SpeechController {
     var automatic: Bool {
         didSet {
             UserDefaults.standard.set(automatic, forKey: "speech.automatic")
-            if automatic { prepareIfInstalled() } else { stop() }
+            if automatic {
+                prepareIfInstalled()
+                warmVoice()
+            } else {
+                cancelWarming()
+                stop()
+            }
         }
     }
-    var voice: String { didSet { UserDefaults.standard.set(voice, forKey: "speech.voice") } }
+    var voice: String {
+        didSet {
+            UserDefaults.standard.set(voice, forKey: "speech.voice")
+            warmVoice()
+        }
+    }
     /// 話し方の指示。空なら声ごとの指示を使う。
-    var instructions: String { didSet { UserDefaults.standard.set(instructions, forKey: "speech.instructions") } }
+    var instructions: String {
+        didSet {
+            UserDefaults.standard.set(instructions, forKey: "speech.instructions")
+            // 入力の 1 文字ごとに変わるため、打ち終えるのを待つ。
+            warmVoice(after: .seconds(1))
+        }
+    }
     var speed: Double { didSet { UserDefaults.standard.set(speed, forKey: "speech.speed") } }
 
     let voicesDirectory: URL
@@ -44,6 +63,10 @@ final class SpeechController {
     /// 合成を待つ文。
     @ObservationIgnored private var queue: [String] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// 今の声と指示での空の合成。最初の返答を待たせないために先に済ませる。
+    @ObservationIgnored private var warming: Task<Void, Never>?
+    /// 空の合成を済ませた、声と指示。
+    @ObservationIgnored private var warmedKey: String?
     @ObservationIgnored private let player = SpeechPlayer()
     @ObservationIgnored private let logger = Logger(label: "ano.speech")
 
@@ -71,6 +94,16 @@ final class SpeechController {
                 == AVAudioSession.InterruptionType.began.rawValue
             MainActor.assumeIsolated { if began { self?.stop() } }
         }
+        // メモリが足りずにモデルを降ろしていたら、戻ったときに読み込み直す。
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.automatic else { return }
+                self.prepareIfInstalled()
+                self.warmVoice()
+            }
+        }
         if automatic { prepareIfInstalled() }
     }
 
@@ -85,8 +118,13 @@ final class SpeechController {
         }
     }
 
+    /// 取得済みのモデルを読み込む。勝手に 1.5 GB を取得しないよう、無ければ何もしない。
     private func prepareIfInstalled() {
-        if phase == .idle { prepare() }
+        switch phase {
+        case .idle: prepare()
+        case .failed where Self.isInstalled: prepare()
+        default: break
+        }
     }
 
     private func ready() async throws -> IrodoriSynthesizer {
@@ -99,6 +137,7 @@ final class SpeechController {
             let synthesizer = try await task.value
             self.synthesizer = synthesizer
             phase = .ready
+            warmVoice()
             return synthesizer
         } catch {
             phase = error is CancellationError ? (Self.isInstalled ? .idle : .notInstalled)
@@ -136,10 +175,61 @@ final class SpeechController {
     /// 使っていないモデルをメモリから降ろす。次に読み上げるときに自動で読み込む。
     private func releaseMemory() {
         guard !isSpeaking, let synthesizer else { return }
+        cancelWarming()
+        warmedKey = nil
         self.synthesizer = nil
         phase = .idle
         Task { await synthesizer.release() }
     }
+
+    /// 声と指示を指定して文を合成し、音は捨てる。モデルの読み込み時のウォームアップは参照音声も指示も
+    /// 使わないため、参照音声の特徴を作るモデルや、話者の分だけ長い文脈を受ける合成のモデルが、
+    /// 最初の返答の合成で初めて読み込まれて待たされる。それを先に済ませる。
+    private func warmVoice(after delay: Duration = .zero) {
+        // モデルの読み込みが済むと呼び直される。読み上げ中や返答が届いている間は、その合成が同じことをし、
+        // 文の合間に始めると次の文を待たせる。返答が終わってから続きを用意する。
+        guard automatic, let synthesizer, worker == nil, !replyOpen else { return }
+        let key = voiceKey
+        guard key != warmedKey else { return }
+        cancelWarming()
+        let requests = Self.warmUpTexts.map {
+            SpeechRequest(text: $0, voice: voice, instructions: instructions.isEmpty ? nil : instructions)
+        }
+        warming = Task {
+            do {
+                if delay > .zero { try await Task.sleep(for: delay) }
+                let start = ContinuousClock.now
+                for request in requests {
+                    try Task.checkCancellation()
+                    for try await _ in synthesizer.synthesize(request) {}
+                }
+                try Task.checkCancellation()
+                warmedKey = key
+                logger.info("読み上げの声を用意しました", metadata: [
+                    "voice": "\(requests[0].voice ?? "")", "elapsed": "\(ContinuousClock.now - start)",
+                ])
+            } catch {
+                // 止めたときや失敗したときは、最初の読み上げで改めて読み込む。
+            }
+            if !Task.isCancelled { warming = nil }
+        }
+    }
+
+    private func cancelWarming() {
+        warming?.cancel()
+        warming = nil
+    }
+
+    /// 空の合成の文。合成とデコーダーのモデルは文の長さで変わるため、返答に出る長さを一通り流す。
+    /// 返答の文によくある 5 秒ほどまでの文を先にし、次に 5〜10 秒の長い文、最後に 1 秒ほどの短い文
+    /// （`SpeechSegmenter` は短い文を次とまとめるため、返答の終わりくらいにしか出ない）。
+    private static let warmUpTexts = [
+        "こんにちは。今日もよろしくお願いします。",
+        "このファイルには設定の読み込みと保存の処理があり、起動時に一度だけ読み込んで使います。",
+        "はい。",
+    ]
+
+    private var voiceKey: String { "\(voice)\n\(instructions)" }
 
     func refreshVoices() { voices = VoiceStore(directory: voicesDirectory).list() }
 
@@ -166,17 +256,35 @@ final class SpeechController {
     func beginReply() {
         stop()
         segmenter = SpeechSegmenter()
+        // メモリが足りずに降ろしていたら、返答を待つ間に読み込み直す。
+        if automatic { prepareIfInstalled() }
+    }
+
+    /// 返答が終わった（届かずに終わったときも）。鳴らしている分は最後まで鳴らす。
+    func endReply() {
+        if replyOpen { replyOpen = false }
+        warmVoice()
+    }
+
+    /// アプリが裏へ回る。合成は背面では続けられない。
+    func enterBackground() {
+        cancelWarming()
+        stop()
     }
 
     /// 生成中の返答。参照音声のある声なら、確定した文から読み始める。
     func reply(soFar text: String) {
         // 参照音声が無い声は合成のたびに声が変わるため、返答が終わってからまとめて読む。
-        guard automatic, hasReference else { return }
+        guard automatic else { return }
+        // 届くたびに呼ばれる。変わったときだけ知らせるよう、同じ値は入れ直さない。
+        if !replyOpen { replyOpen = true }
+        guard hasReference else { return }
         enqueue(segmenter.update(text))
     }
 
     func reply(complete text: String) {
         guard automatic else { return }
+        if replyOpen { replyOpen = false }
         enqueue(hasReference ? segmenter.finish(text) : whole(text))
     }
 
@@ -208,6 +316,8 @@ final class SpeechController {
             return
         }
         isSpeaking = true
+        // 空の合成が終わるのを待たない（読み込み済みのモデルは残る）。
+        cancelWarming()
         worker = Task {
             do {
                 let synthesizer = try await ready()
@@ -224,6 +334,8 @@ final class SpeechController {
                 try Task.checkCancellation()
                 worker = nil
                 settle()
+                // 空の合成を打ち切っていたら、残りの長さの文を用意する。
+                warmVoice()
             } catch {
                 // 止めたときは stop() が片付けている。
                 guard !Task.isCancelled else { return }
@@ -244,6 +356,7 @@ final class SpeechController {
         worker?.cancel()
         worker = nil
         queue = []
+        if replyOpen { replyOpen = false }
         guard isSpeaking else { return }
         player.stop()
         isSpeaking = false
