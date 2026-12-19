@@ -24,6 +24,15 @@ final class SpeechController {
     private(set) var isSpeaking = false
     /// 届いている途中の返答がある（`reply(soFar:)` から `reply(complete:)` か `endReply()` まで）。
     private var replyOpen = false
+    /// 届いた返答を自動で読み始めた（`stop()` まで）。
+    private var spokeInReply = false
+    /// 利用者が止めた。次の返答か読み上げまで、届く文を読まない。
+    @ObservationIgnored private var interrupted = false
+    /// チャット欄のボタンから返答を読んでいる。
+    private(set) var isSpeakingMessage = false
+    /// 届いた返答を自動で読んでいる間。文と文の合間に合成を待つ間も含む。チャット欄のボタンや設定から
+    /// 読んでいる間は含めない（チャット欄ではそのボタンが止める）。
+    var isReading: Bool { spokeInReply && (isSpeaking || replyOpen) }
     private(set) var voices: [Voice] = []
     var problem: String?
 
@@ -255,6 +264,7 @@ final class SpeechController {
     /// 新しい返答が始まる。前の読み上げは止める。
     func beginReply() {
         stop()
+        interrupted = false
         segmenter = SpeechSegmenter()
         // メモリが足りずに降ろしていたら、返答を待つ間に読み込み直す。
         if automatic { prepareIfInstalled() }
@@ -272,27 +282,41 @@ final class SpeechController {
         stop()
     }
 
+    /// 利用者が止めた。この返答の残りは、届いても読まない。
+    func interrupt() {
+        interrupted = true
+        stop()
+    }
+
     /// 生成中の返答。参照音声のある声なら、確定した文から読み始める。
     func reply(soFar text: String) {
         // 参照音声が無い声は合成のたびに声が変わるため、返答が終わってからまとめて読む。
-        guard automatic else { return }
+        guard automatic, !interrupted else { return }
         // 届くたびに呼ばれる。変わったときだけ知らせるよう、同じ値は入れ直さない。
         if !replyOpen { replyOpen = true }
         guard hasReference else { return }
         enqueue(segmenter.update(text))
+        markReading()
     }
 
     func reply(complete text: String) {
-        guard automatic else { return }
+        guard automatic, !interrupted else { return }
         if replyOpen { replyOpen = false }
         enqueue(hasReference ? segmenter.finish(text) : whole(text))
+        markReading()
     }
 
-    /// 選んだ返答を読む。
-    func speak(_ text: String) {
+    private func markReading() {
+        if isSpeaking, !spokeInReply { spokeInReply = true }
+    }
+
+    /// 選んだ返答を読む。`message` はチャット欄のボタンから読むとき。
+    func speak(_ text: String, message: Bool = false) {
         stop()
+        interrupted = false
         var segmenter = SpeechSegmenter()
         enqueue(hasReference ? segmenter.finish(text) : whole(text))
+        if message, isSpeaking { isSpeakingMessage = true }
     }
 
     private var hasReference: Bool {
@@ -350,6 +374,7 @@ final class SpeechController {
         guard worker == nil, !player.isPlaying, isSpeaking else { return }
         player.stop()
         isSpeaking = false
+        if isSpeakingMessage { isSpeakingMessage = false }
     }
 
     func stop() {
@@ -357,6 +382,8 @@ final class SpeechController {
         worker = nil
         queue = []
         if replyOpen { replyOpen = false }
+        if spokeInReply { spokeInReply = false }
+        if isSpeakingMessage { isSpeakingMessage = false }
         guard isSpeaking else { return }
         player.stop()
         isSpeaking = false
