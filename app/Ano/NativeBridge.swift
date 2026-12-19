@@ -38,9 +38,11 @@ final class NativeBridge {
                 speech.refreshVoices()
             }
         case "speech.speak":
-            speech.speak(text)
+            speech.speak(text, message: call["message"] as? Bool == true)
         case "speech.stop":
             speech.stop()
+        case "speech.interrupt":
+            speech.interrupt()
         case "speech.begin_reply":
             speech.beginReply()
         case "speech.end_reply":
@@ -84,6 +86,8 @@ final class NativeBridge {
     private func speechState() -> [String: Any] {
         var state: [String: Any] = [
             "speaking": speech.isSpeaking,
+            "reading": speech.isReading,
+            "speaking_message": speech.isSpeakingMessage,
             "automatic": speech.automatic,
             "voice": speech.voice,
             "instructions": speech.instructions,

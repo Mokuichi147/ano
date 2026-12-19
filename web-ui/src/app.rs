@@ -150,15 +150,23 @@ const TOOLBAR: &[ToolbarAction] = &[
     ToolbarAction::Settings,
 ];
 
-/// The toolbar's items; the speaker shows whether replies are read aloud.
+#[cfg(target_os = "ios")]
+use crate::device::SpeakerState;
+/// Without the speaker, nothing to show.
+#[cfg(not(target_os = "ios"))]
+#[derive(Clone, Copy, Default)]
+struct SpeakerState;
+
+/// The toolbar's items; the speaker shows whether replies are read aloud,
+/// and stops one being read.
 fn toolbar_items(
-    #[cfg_attr(not(target_os = "ios"), allow(unused))] reads_replies: bool,
+    #[cfg_attr(not(target_os = "ios"), allow(unused))] speaker: SpeakerState,
 ) -> Vec<naui::ToolbarItem> {
     TOOLBAR
         .iter()
         .map(|action| match action {
             #[cfg(target_os = "ios")]
-            ToolbarAction::Speaker => crate::device::speaker_item(reads_replies),
+            ToolbarAction::Speaker => crate::device::speaker_item(speaker),
             ToolbarAction::Settings => naui::ToolbarItem::new(
                 naui::ToolbarIcon::Settings,
                 "設定：設定ファイルの内容を変更します",
@@ -202,10 +210,10 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
     header.append(&delete);
     let toolbar = ui.toolbar()?;
     #[cfg(target_os = "ios")]
-    let reads_replies = crate::device::reads_replies();
+    let speaker = crate::device::speaker_state();
     #[cfg(not(target_os = "ios"))]
-    let reads_replies = false;
-    toolbar.set_items(&toolbar_items(reads_replies));
+    let speaker = SpeakerState;
+    toolbar.set_items(&toolbar_items(speaker));
     window.set_toolbar(&toolbar);
     let sidebar = ui.sidebar()?;
     window.set_sidebar(&sidebar);
@@ -245,9 +253,9 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         #[cfg(target_os = "ios")]
         _problems: crate::device::show_problems(ui),
         #[cfg(target_os = "ios")]
-        _reading: crate::device::on_reading_change({
+        _reading: crate::device::on_speaker_change({
             let toolbar = toolbar.clone();
-            move |reads_replies| toolbar.set_items(&toolbar_items(reads_replies))
+            move |speaker| toolbar.set_items(&toolbar_items(speaker))
         }),
         options: RefCell::new(None),
         last: RefCell::new(None),
