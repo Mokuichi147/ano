@@ -792,6 +792,11 @@ pub fn begin_reply() {
     host::native(json!({"op": "speech.begin_reply"}));
 }
 
+/// The turn ended, with the whole reply or without it.
+pub fn end_reply() {
+    host::native(json!({"op": "speech.end_reply"}));
+}
+
 pub fn reply(text: &str, complete: bool) {
     host::native(json!({"op": "speech.reply", "text": text, "complete": complete}));
 }

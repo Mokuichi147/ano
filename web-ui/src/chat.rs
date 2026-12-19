@@ -932,6 +932,12 @@ impl Chat {
     }
 
     fn finish_turn(self: &Rc<Self>, event: &Value) {
+        // What was read aloud plays to its end; nothing more of this reply
+        // comes.
+        #[cfg(target_os = "ios")]
+        if self.speaking.get() {
+            crate::device::end_reply();
+        }
         self.end_work();
         self.live.borrow_mut().take();
         self.set_running(false);
