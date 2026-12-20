@@ -1551,7 +1551,7 @@ async fn settings_are_read_saved_and_put_into_effect_by_a_restart() {
     assert_eq!(stale.status(), StatusCode::CONFLICT);
     let invalid = save(
         saved["revision"].clone(),
-        json!({"agent": {"provider": "missing"}}),
+        json!({"agent": {"roles": {"review": "missing"}}}),
     )
     .await
     .unwrap();
@@ -1724,6 +1724,6 @@ async fn the_models_of_the_provider_are_listed() {
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(
         response.json::<Value>().await.unwrap(),
-        json!({"models": ["a", "b"]})
+        json!({"models": ["a", "b"], "provider": "fake"})
     );
 }

@@ -121,9 +121,9 @@ pub struct Settings {
     /// The API keys typed and not saved yet, by provider.
     #[cfg(target_os = "ios")]
     keys: RefCell<std::collections::BTreeMap<String, String>>,
-    /// The models the provider in use listed last, to choose from.
+    /// The provider in use and the models it listed last, to register.
     #[cfg(target_os = "ios")]
-    models: RefCell<Option<Vec<String>>>,
+    models: RefCell<Option<(String, Vec<String>)>>,
 }
 
 /// Build the page from `settings`, as `/api/settings` returns it.
@@ -600,9 +600,8 @@ impl Settings {
                             &at,
                             &with(defaults, Step::Key(name)),
                         )?);
-                        #[cfg(target_os = "ios")]
                         if key(&at) == "agent/model" {
-                            container.append(&self.models_row(&at)?);
+                            container.append(&self.registered_row(&at)?);
                         }
                     }
                 }
@@ -834,8 +833,7 @@ impl Settings {
             } else {
                 with(defaults, Step::Key("*".into()))
             };
-            // Its model is the one of [agent], and it cannot be turned off
-            // or removed.
+            // It cannot be turned off or removed.
             let mut field = field.clone();
             if always {
                 if let Some(fields) = field["fields"].as_array_mut() {
@@ -887,7 +885,54 @@ impl Settings {
             }
         });
         container.append(&add);
+        #[cfg(target_os = "ios")]
+        if matches!(path.as_slice(), [Step::Key(key)] if key == "models") {
+            container.append(&self.models_row()?);
+        }
         Ok(())
+    }
+
+    /// Under the model of `[agent]`: the names registered under `[models]`
+    /// (and the presets) to choose from, since the name brings the provider
+    /// and the effort.
+    fn registered_row(self: &Rc<Self>, model: &Path) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let row = ui.stack(Orientation::Vertical)?;
+        row.set_align(Align::Fill);
+        let mut names: Vec<String> = Vec::new();
+        for table in ["models", "presets"] {
+            if let Some(Value::Object(entries)) = self.value(&vec![Step::Key(table.into())]) {
+                names.extend(entries.keys().cloned());
+            }
+        }
+        if names.is_empty() {
+            let hint = ui.label("「モデル」に登録すると、ここから選べます")?;
+            hint.set_style(TextStyle::Caption);
+            row.append(&hint);
+            return Ok(row);
+        }
+        let combo = ui.combo_box()?;
+        let shown: Vec<&str> = names.iter().map(String::as_str).collect();
+        combo.set_items(&shown);
+        combo.set_sizing(Sizing::fill_width().max_width(560.0));
+        combo.set_accessible_label(Some("登録したモデル"));
+        let current = self
+            .value(model)
+            .and_then(|value| value.as_str().map(str::to_string));
+        match names.iter().position(|name| Some(name) == current.as_ref()) {
+            Some(index) => combo.set_selected(index),
+            None => combo.clear_selection(),
+        }
+        let this = Rc::clone(self);
+        let model = model.clone();
+        combo.on_select(move |index| {
+            if let Some(name) = names.get(index) {
+                this.set(&model, Some(json!(name)));
+                this.render();
+            }
+        });
+        row.append(&combo);
+        Ok(row)
     }
 
     /// An array of tables: one folded part per item, and a button to add one.
@@ -1310,48 +1355,39 @@ impl Settings {
         Ok(())
     }
 
-    /// Under the model of `[agent]`: the models of the provider in use to
-    /// choose from, once listed, and the button that lists them.
-    fn models_row(self: &Rc<Self>, model: &Path) -> naui::Result<Stack> {
+    /// Under `[models]`: the models the provider in use lists, once
+    /// listed, to register one, and the button that lists them.
+    #[cfg(target_os = "ios")]
+    fn models_row(self: &Rc<Self>) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let row = ui.stack(Orientation::Vertical)?;
         row.set_spacing(6.0);
         row.set_align(Align::Fill);
-        if let Some(models) = self
+        if let Some((provider, models)) = self
             .models
             .borrow()
             .as_ref()
-            .filter(|models| !models.is_empty())
+            .filter(|(_, models)| !models.is_empty())
         {
             let combo = ui.combo_box()?;
             let names: Vec<&str> = models.iter().map(String::as_str).collect();
             combo.set_items(&names);
             combo.set_sizing(Sizing::fill_width().max_width(560.0));
             combo.set_accessible_label(Some("接続先のモデル"));
-            let current = self
-                .value(model)
-                .and_then(|value| value.as_str().map(str::to_string));
-            match models
-                .iter()
-                .position(|name| Some(name) == current.as_ref())
-            {
-                Some(index) => combo.set_selected(index),
-                None => combo.clear_selection(),
-            }
+            combo.clear_selection();
             let this = Rc::clone(self);
-            let model = model.clone();
+            let provider = provider.clone();
             let models = models.clone();
             combo.on_select(move |index| {
                 if let Some(name) = models.get(index) {
-                    this.set(&model, Some(json!(name)));
-                    this.render();
+                    this.register(&provider, name);
                 }
             });
             row.append(&combo);
         }
         let list = ui.button("保存して接続し、モデルの一覧を取得")?;
         list.set_tooltip(Some(
-            "設定を保存して ano を起動し直し、使う接続先のモデルを一覧にします",
+            "設定を保存して ano を起動し直し、使う接続先のモデルを一覧にします。選んだモデルを登録します",
         ));
         let this = Rc::clone(self);
         list.on_click(move || {
@@ -1364,6 +1400,35 @@ impl Settings {
         buttons.append(&list);
         row.append(&buttons);
         Ok(row)
+    }
+
+    /// Register `model` of `provider` under `[models]`, and make it the
+    /// model of `[agent]` while that names no registered one.
+    #[cfg(target_os = "ios")]
+    fn register(self: &Rc<Self>, provider: &str, model: &str) {
+        let registered = |this: &Self, name: &str| {
+            ["models", "presets"].iter().any(|table| {
+                this.value(&vec![Step::Key((*table).into()), Step::Key(name.into())])
+                    .is_some()
+            })
+        };
+        let entry = vec![Step::Key("models".into()), Step::Key(model.into())];
+        if !registered(self, model) {
+            self.set(&entry, Some(json!({"provider": provider})));
+        }
+        let agent = vec![Step::Key("agent".into()), Step::Key("model".into())];
+        let current = self
+            .value(&agent)
+            .and_then(|value| value.as_str().map(str::to_string));
+        if !current.is_some_and(|name| registered(self, &name)) {
+            self.set(&agent, Some(json!(model)));
+        }
+        self.expanded.borrow_mut().insert(key(&entry));
+        self.render();
+        self.set_status(
+            &format!("「{model}」を登録しました。「保存」を押してください"),
+            TextColor::Success,
+        );
     }
 
     /// Save, start ano again with what was saved, and list the models of
@@ -1389,12 +1454,12 @@ impl Settings {
         }
         .await;
         self.set_busy(false);
-        let models = match listed {
+        let listed = match listed {
             None => return,
             Some(Err(error)) => return self.set_status(&error, TextColor::Danger),
-            Some(Ok(models)) => models,
+            Some(Ok(listed)) => listed,
         };
-        let Some(models) = models["models"].as_array() else {
+        let Some(models) = listed["models"].as_array() else {
             self.set_status(
                 "この接続先は一覧を返しません。モデル名を入力してください",
                 TextColor::Secondary,
@@ -1406,10 +1471,11 @@ impl Settings {
             .filter_map(|model| model.as_str().map(str::to_string))
             .collect();
         let count = models.len();
-        *self.models.borrow_mut() = Some(models);
+        let provider = listed["provider"].as_str().unwrap_or(API).to_string();
+        *self.models.borrow_mut() = Some((provider, models));
         self.render();
         self.set_status(
-            &format!("{count} 件のモデルがあります。選んだら「保存」を押してください"),
+            &format!("{count} 件のモデルがあります。選ぶと「モデル」に登録します"),
             TextColor::Success,
         );
     }
@@ -1433,8 +1499,8 @@ const FEATURES: &[&str] = &[
 /// server gives under this name even from a file that spells it `[api]`.
 const API: &str = "api";
 
-/// Keys of a provider that `api` does not have: `[agent]` holds its model.
-const NOT_OF_API: &[&str] = &["enabled", "model", "approval_model"];
+/// Keys of a provider that `api` does not have: it cannot be turned off.
+const NOT_OF_API: &[&str] = &["enabled"];
 
 /// Keys a provider takes from `api` when it leaves them out.
 const INHERITED: &[&str] = &["stream", "timeout_secs", "max_retries"];
@@ -1446,7 +1512,7 @@ const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed
 /// the page. The group without tables is where the features go: nearly all
 /// of them are on and stay on, so they come after what people set.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("モデル", &["agent", "providers", "models"]),
+    ("モデル", &["providers", "models", "agent"]),
     ("ツール", &["mcp_servers", "checks", "users"]),
     ("機能", &[]),
     ("ano serve", &["webhook", "automation"]),

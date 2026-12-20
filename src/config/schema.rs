@@ -86,12 +86,6 @@ const APPROVAL_MODES: &[&str] = &["ask", "auto", "allow", "deny"];
 
 const ROLES: &[Field] = &[
     field(
-        "default",
-        "メイン",
-        "メインのエージェントのモデル（「モデル」に登録した名前）",
-        Kind::Text,
-    ),
-    field(
         "delegate",
         "サブエージェント",
         "delegate_task のサブエージェントのモデル",
@@ -106,7 +100,7 @@ const ROLES: &[Field] = &[
     detail(
         "approval",
         "承認",
-        "approval_mode = auto の判定役のモデル（approval_model より優先）",
+        "approval_mode = auto の判定役のモデル。空欄はメインのモデル",
         Kind::Text,
     ),
     detail(
@@ -121,22 +115,8 @@ const AGENT: &[Field] = &[
     field(
         "model",
         "モデル",
-        "接続先 api で使うモデル。接続先が自分のモデルを持たないときにも使います",
+        "「モデル」に登録した名前。接続先と推論の強さはその登録のもの。登録に無い名前は接続先 api のモデル",
         Kind::Text,
-    ),
-    field(
-        "provider",
-        "使う接続先",
-        "実行が使う接続先の名前。空欄は api",
-        Kind::Text,
-    ),
-    field(
-        "reasoning_effort",
-        "推論の強さ",
-        "推論モデルの強さ。使える値はモデルによります",
-        Kind::Choice {
-            options: REASONING_EFFORTS,
-        },
     ),
     detail(
         "reasoning_summary",
@@ -153,12 +133,6 @@ const AGENT: &[Field] = &[
         Kind::Choice {
             options: APPROVAL_MODES,
         },
-    ),
-    detail(
-        "approval_model",
-        "承認の判定モデル",
-        "approval_mode = auto の判定に使うモデル。空欄は model",
-        Kind::Text,
     ),
     detail(
         "project_instructions",
@@ -265,26 +239,12 @@ macro_rules! connection_fields {
     };
 }
 
-const PROVIDER: &[Field] = connection_fields!(
-    field(
-        "enabled",
-        "使う",
-        "オフにすると設定を残したまま使えなくします",
-        Kind::Bool
-    ),
-    field(
-        "model",
-        "モデル",
-        "この接続先に切り替えたときのモデル",
-        Kind::Text
-    ),
-    detail(
-        "approval_model",
-        "承認の判定モデル",
-        "この接続先での approval_mode = auto の判定モデル",
-        Kind::Text
-    ),
-);
+const PROVIDER: &[Field] = connection_fields!(field(
+    "enabled",
+    "使う",
+    "オフにすると設定を残したまま使えなくします",
+    Kind::Bool
+),);
 
 const MODEL: &[Field] = &[
     field(
@@ -641,9 +601,9 @@ pub(super) const LEGACY_API: &[Field] = &[field("api", "", "", Kind::Table { fie
 
 /// Every table of the config file, in the order the page shows them.
 pub const SCHEMA: &[Field] = &[
+    field("providers", "接続先", "モデルにつなぐ先（URL・API キー・API の種類）。どのモデルを使うかは「モデル」で決めます。api は、登録に無いモデルを動かす接続先です", Kind::Named { fields: PROVIDER }),
+    field("models", "モデル", "使うモデルと、その接続先・推論の強さ。名前はモデルの名前で、エージェント・セッション・役割はこの名前で選びます。同じモデルを接続先ごとに登録するときは「モデル名@接続先」と書きます", Kind::Named { fields: MODEL }),
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
-    field("providers", "接続先", "モデルにつなぐ先。api は、ほかを選ばないときに使う接続先です。--provider・/provider と「モデル」の接続先で選びます", Kind::Named { fields: PROVIDER }),
-    field("models", "モデル", "使うモデルと、その接続先・推論の強さ。名前はモデルの名前で、セッションや役割はこの名前で選びます。同じモデルを接続先ごとに登録するときは「モデル名@接続先」と書きます", Kind::Named { fields: MODEL }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
     field("history", "会話の履歴（chronotope）", "会話の原文を chronotope に保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),

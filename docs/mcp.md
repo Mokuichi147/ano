@@ -172,10 +172,9 @@ Responses API 管理方式の server は、`url` へ Streamable HTTP で接続�
 ```toml
 [agent]
 approval_mode = "auto"
-approval_model = "判定用のモデル名"   # 省略時は agent.model。速く安価なモデルが向く
 
 [agent.roles]
-approval = "qwen/qwen3-4b"                   # 接続先・推論の強さも含めて選ぶ場合は [models] に登録した名前で（approval_model より優先）
+approval = "qwen/qwen3-4b"   # 判定用のモデル（[models] に登録した名前）。省略時はメインのモデル。速く安価なモデルが向く
 
 [webhook.run]
 approval_mode = "auto"

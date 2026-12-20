@@ -21,10 +21,10 @@
 | `ano character` / `ano character set` / `ano character list` | キャラクターを表示し、`set --name`・`--tagline`・`--soul`（`--soul-file`）・`--voice`（iOS アプリの読み上げの声）・`--model`（新しいセッションのモデル）で作成・変更します。`list` は複数のキャラクターの `id` を表示し、`--character ID` で最初以外のキャラクターを表示・変更します（[キャラクター](agent-runtime.md#キャラクターcharacter_update)） |
 | `ano mcp tools [LABEL]` | MCP server に接続して提供される tool をすべて表示し、設定で有効なものに印を付けます（[tool の確認と有効化](mcp.md#tool-の確認と有効化)） |
 | `ano mcp edit LABEL` | MCP server の tool をチェックリストで有効化・無効化し、設定ファイルに保存します（`ano mcp enable/disable LABEL TOOL...` でも可） |
-| `ano provider list` | 接続先の一覧（有効・無効、URL、既定モデル、モデルの絞り込み、フォールバック先）を表示します（[接続先の管理](providers.md#接続先の管理)） |
+| `ano provider list` | 接続先の一覧（有効・無効、URL、登録したモデル、モデルの絞り込み、フォールバック先）を表示します（[接続先の管理](providers.md#接続先の管理)） |
 | `ano provider add/set/remove/enable/disable NAME` | 設定ファイルを直接編集せずに、接続先を追加・変更・削除・有効化・無効化します |
 | `ano preset list` | 登録したモデル（`[models]`）と、ロールごとの割り当てを表示します（[モデルとロール](providers.md#モデルとロール)） |
-| `ano preset role ROLE NAME` | メインのエージェントの既定（`default`）・サブエージェント（`delegate`）・レビュー担当（`review`）・承認の判定（`approval`）・自動化のトリアージ（`triage`）に使うモデルを、登録した名前で選びます |
+| `ano preset role ROLE NAME` | メインのエージェント（`default`。`[agent].model`）・サブエージェント（`delegate`）・レビュー担当（`review`）・承認の判定（`approval`）・自動化のトリアージ（`triage`）に使うモデルを、登録した名前で選びます |
 | `ano model list [--provider NAME]` | 接続先に接続して提供されるモデル（と登録したモデル）をすべて表示し、設定で有効なものに印を付けます（[モデルの有効化](providers.md#接続先の管理)） |
 | `ano model add/remove MODEL... [--provider NAME]` | モデル一覧を返さない接続先（ChatGPT サブスクリプションなど）に、使うモデル名を登録・削除します |
 | `ano model edit [--provider NAME]` | 接続先のモデルをチェックリストで有効化・無効化し、設定ファイルに保存します（`ano model enable/disable MODEL... [--provider NAME]` でも可） |
@@ -38,8 +38,8 @@
 | --- | --- |
 | `--workspace PATH` / `--allow-writes` | workspace（既定はカレントディレクトリ）と書き込み許可（[権限と検証コマンド](#権限と検証コマンド)） |
 | `--allow-exec` | `workspace_exec` でのコマンド実行を許可（[コマンド実行](tools.md#コマンド実行workspace_exec)） |
-| `--preset NAME` | `[models]` に登録したモデルを、名前で選ぶ（接続先と推論の強さも登録した値になる）。`default` は `[agent]` の設定。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[モデルとロール](providers.md#モデルとロール)） |
-| `--provider NAME` | `[providers]` の接続先を使う（省略時は既定の接続先、`api` は何も選ばないときの接続先）。接続先に `model` があれば、そのモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
+| `--preset NAME` | `[models]` に登録したモデルを、名前で選ぶ（接続先と推論の強さも登録した値になる）。`default` は `[agent].model`。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[モデルとロール](providers.md#モデルとロール)） |
+| `--provider NAME` | `[providers]` の接続先を使う（省略時は `[agent].model` の接続先）。その接続先に登録したモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
 | `--model NAME` | モデルを変更（選んだ接続先でのモデル名） |
 | `--reasoning-effort LEVEL` | 推論の深さ（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる。`max`・`ultra` は ChatGPT サブスクリプションの Codex モデルなど） |
 | `--goal TEXT` | ゴール（最終的にどうなっていればよいか。満たすべき条件も文中に書ける）を指定し、達成が確認されるまで作業を続ける。プロンプトは省略可（`run` のみ。chat では `/goal`。[ゴールと完了条件](agent-runtime.md#ゴールと完了条件)） |

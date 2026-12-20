@@ -43,21 +43,6 @@ pub fn update_provider(
     })
 }
 
-/// Make `name` the default provider in the config file at `path`
-/// (`[agent].provider`; removed for `api`).
-pub fn use_provider(path: &Path, name: &str) -> Result<()> {
-    edit_config_file(path, true, |text| {
-        let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-        let value = (name != API_PROVIDER).then(|| SettingValue::Text(name.into()));
-        set_value(
-            table_mut(&mut document, "agent")?,
-            "provider",
-            value.as_ref(),
-        );
-        Ok(document.to_string())
-    })
-}
-
 /// Write `changes` to the preset `name` in the config file at `path`,
 /// creating the file when it does not exist. `None` removes a key. `adding`
 /// requires a new preset; otherwise it must exist.
@@ -108,11 +93,17 @@ pub fn remove_preset(path: &Path, name: &str) -> Result<()> {
 }
 
 /// Set the preset of `role` in `[agent.roles]` of the config file at `path`,
-/// or remove it for `None`.
+/// or remove it for `None`. The role `default` is the main agent's:
+/// `[agent].model`, which `None` returns to the built-in model.
 pub fn set_role_preset(path: &Path, role: &str, preset: Option<&str>) -> Result<()> {
     edit_config_file(path, true, |text| {
         let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
         let agent = table_mut(&mut document, "agent")?;
+        if role == DEFAULT_PRESET {
+            let value = preset.map(|name| SettingValue::Text(name.into()));
+            set_value(agent, "model", value.as_ref());
+            return Ok(document.to_string());
+        }
         let roles = agent
             .entry("roles")
             .or_insert(Item::Table(Table::new()))
@@ -132,10 +123,10 @@ pub fn set_role_preset(path: &Path, role: &str, preset: Option<&str>) -> Result<
 /// automation rules, and fallback lists.
 ///
 /// Renaming `api` moves its connection (and its models, filters,
-/// and fallbacks) to `[providers.NEW]`, with `[agent].model` as its model and
-/// the reviewer of `[agent].approval_model`. The shared `timeout_secs`,
-/// `max_retries`, and `stream` stay with `api`. When `api` was the default,
-/// the new provider becomes the default.
+/// and fallbacks) to `[providers.NEW]`. The shared `timeout_secs`,
+/// `max_retries`, and `stream` stay with `api`. A model of `[agent]` on
+/// `api` is registered under `[models]` for the new provider, so the main
+/// agent stays on it.
 pub fn rename_provider(path: &Path, old: &str, new: &str) -> Result<()> {
     edit_config_file(path, false, |text| with_provider_renamed(text, old, new))
 }
@@ -215,22 +206,6 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
                 }
             }
         }
-        if let Some(agent) = document.get_mut("agent").and_then(Item::as_table_like_mut) {
-            if let Some(model) = agent.get("model") {
-                table.insert("model", model.clone());
-            }
-            if let Some(reviewer) = agent.remove("approval_model") {
-                table.insert("approval_model", reviewer);
-            }
-        }
-        if document
-            .get("agent")
-            .and_then(|agent| agent.get("provider"))
-            .is_none()
-        {
-            let agent = table_mut(&mut document, "agent")?;
-            set_value(agent, "provider", Some(&SettingValue::Text(new.into())));
-        }
         Item::Table(table)
     } else {
         if !exists(&document, old) {
@@ -269,9 +244,6 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
             }
         }
     };
-    if let Some(agent) = document.get_mut("agent").and_then(Item::as_table_like_mut) {
-        renamed(agent, "provider");
-    }
     if let Some(api) = document.get_mut("api").and_then(Item::as_table_like_mut) {
         renamed(api, "fallback");
     }
@@ -324,6 +296,9 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
                 set_value(table, key, Some(&SettingValue::Text(to)));
             }
         };
+        if let Some(agent) = document.get_mut("agent").and_then(Item::as_table_like_mut) {
+            chosen(agent, "model");
+        }
         if let Some(roles) = document
             .get_mut("agent")
             .and_then(|agent| agent.get_mut("roles"))
@@ -363,6 +338,33 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
             }
         }
     }
+    // The model of [agent] on `api` stays where it ran.
+    if old == API_PROVIDER {
+        let model = document
+            .get("agent")
+            .and_then(|agent| agent.get("model"))
+            .and_then(Item::as_str)
+            .map_or_else(
+                || crate::application::settings::AgentSettings::default().model,
+                str::to_string,
+            );
+        // Unregistered, or registered without a provider, it ran on `api`.
+        let pinned = match super::migrate::entry(&document, &model) {
+            None => Some(super::migrate::register(&mut document, new, &model, None)?),
+            Some((Some(id), None, effort)) => Some(super::migrate::register_in(
+                &mut document,
+                new,
+                &id,
+                effort.as_deref(),
+                true,
+            )?),
+            Some(_) => None,
+        };
+        if let Some(name) = pinned {
+            let agent = table_mut(&mut document, "agent")?;
+            set_value(agent, "model", Some(&SettingValue::Text(name)));
+        }
+    }
     Ok(document.to_string())
 }
 
@@ -395,6 +397,18 @@ pub fn remove_provider(path: &Path, name: &str) -> Result<()> {
 /// the result is a valid config. With `create`, a missing file is edited as
 /// an empty one and created.
 fn edit_config_file(
+    path: &Path,
+    create: bool,
+    edit: impl FnOnce(&str) -> Result<String>,
+) -> Result<()> {
+    edit_config_text(path, create, |text| {
+        edit(&super::migrate::settle_model_choice_text(text)?)
+    })
+}
+
+/// [`edit_config_file`], with `edit` given the text as the file has it,
+/// earlier spellings and all.
+fn edit_config_text(
     path: &Path,
     create: bool,
     edit: impl FnOnce(&str) -> Result<String>,
@@ -456,16 +470,10 @@ pub(super) fn with_provider_changes(
             bail!("'{API_PROVIDER}' is always there; change it with `ano provider set {API_PROVIDER}`, or give it a name with `ano provider rename {API_PROVIDER} NAME`");
         }
         for (key, value) in changes {
-            let table = match *key {
-                "model" | "approval_model" => document
-                    .entry("agent")
-                    .or_insert(Item::Table(Table::new()))
-                    .as_table_like_mut()
-                    .context("[agent] is not a table")?,
-                "enabled" => bail!("the '{API_PROVIDER}' provider cannot be disabled"),
-                _ => api_table_mut(&mut document)?,
-            };
-            set_value(table, key, value.as_ref());
+            if *key == "enabled" {
+                bail!("the '{API_PROVIDER}' provider cannot be disabled");
+            }
+            set_value(api_table_mut(&mut document)?, key, value.as_ref());
         }
         return Ok(document.to_string());
     }
@@ -618,7 +626,7 @@ pub fn read_settings(path: &Path) -> Result<SettingsFile> {
 /// the file is no longer the one of `revision`, and like the other edits,
 /// when the result would not be a valid config.
 pub fn save_settings(path: &Path, revision_read: &str, values: &serde_json::Value) -> Result<()> {
-    edit_config_file(path, true, |text| {
+    edit_config_text(path, true, |text| {
         let current = std::fs::metadata(path).is_ok().then_some(text);
         if revision(current) != revision_read {
             return Err(SettingsConflict.into());
@@ -636,9 +644,11 @@ fn revision(text: Option<&str>) -> String {
 }
 
 /// What the file sets, with `[api]` under its name among the providers
-/// (`providers.api`), whichever way the file spells it.
+/// (`providers.api`), whichever way the file spells it, and the model of
+/// a run as it is spelled now.
 fn settings_values(text: &str) -> Result<serde_json::Value> {
-    let mut table: toml::Table = toml::from_str(text).context("failed to parse TOML")?;
+    let text = super::migrate::settle_model_choice_text(text)?;
+    let mut table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
     if let Some(api) = table.remove("api") {
         let providers = table
             .entry("providers")
@@ -666,6 +676,8 @@ type Change = (Vec<Segment>, Option<serde_json::Value>);
 
 pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<String> {
     use super::schema::SCHEMA;
+    // Saving writes the model of a run as it is spelled now.
+    let text = &super::migrate::settle_model_choice_text(text)?;
     let old = settings_values(text)?;
     // A page from before `[providers.api]` still sends the provider as
     // `api`; read as it stands, that would be a provider taken away.

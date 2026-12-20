@@ -30,19 +30,28 @@ pub fn connect_provider(config: &AppConfig, name: &str) -> Result<Arc<dyn Respon
             continue;
         }
         let fallback = config.provider_settings(next)?;
-        let model = config.provider_model(next).map(str::to_string);
-        if model
-            .as_ref()
-            .is_some_and(|model| !fallback.model_filter().is_enabled(model))
-        {
-            continue;
-        }
+        let filter = fallback.model_filter();
+        // The provider's model, else the first registered one it enables.
+        let serves: Vec<String> = config
+            .provider_models(next)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let model = match config.provider_model(next) {
+            Some(model) if !filter.is_enabled(model) => continue,
+            Some(model) => Some(model.to_string()),
+            None => serves
+                .iter()
+                .find(|model| filter.is_enabled(model))
+                .cloned(),
+        };
         match create_client(&fallback) {
             Ok(client) => fallbacks.push(FallbackTarget {
                 name: next.clone(),
                 client,
                 model,
-                models: fallback.model_filter(),
+                models: filter,
+                serves,
             }),
             Err(error) => {
                 eprintln!("warning: skipped fallback provider '{next}' of '{name}': {error:#}")
@@ -129,16 +138,13 @@ impl RunModels {
         let mut subagents = SubagentModels::default();
         subagents.set(DELEGATE_ROLE, role("delegate", roles.delegate.as_ref())?);
         subagents.set(REVIEW_ROLE, role("review", roles.review.as_ref())?);
-        // Without a preset, the reviewer is `approval_model` on the main
-        // provider, with the model's default effort.
+        // Without a model of its own, the reviewer is the main model, with
+        // the model's default effort.
         let approval = match role("approval", roles.approval.as_ref())? {
             Some(target) => target,
             None => ModelTarget {
                 client: Arc::clone(&main.client),
-                model: selection
-                    .approval_model
-                    .clone()
-                    .unwrap_or_else(|| selection.choice.model.clone()),
+                model: selection.choice.model.clone(),
                 reasoning_effort: None,
                 context_window: None,
             },

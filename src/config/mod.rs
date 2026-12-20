@@ -7,6 +7,7 @@
 //! and `ano mcp` commands.
 
 mod edit;
+mod migrate;
 pub mod schema;
 mod selection;
 #[cfg(test)]
@@ -14,8 +15,8 @@ mod tests;
 
 pub use edit::{
     read_settings, remove_preset, remove_provider, rename_provider, save_mcp_tool_filters,
-    save_settings, set_role_preset, update_preset, update_provider, use_provider, SettingValue,
-    SettingsConflict, SettingsFile,
+    save_settings, set_role_preset, update_preset, update_provider, SettingValue, SettingsConflict,
+    SettingsFile,
 };
 pub use selection::{ModelRequest, ModelSelection, ModelSettings, PresetSettings, DEFAULT_PRESET};
 
@@ -340,7 +341,8 @@ impl AppConfig {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let mut table: toml::Table = toml::from_str(text).context("failed to parse TOML")?;
+        let text = migrate::settle_model_choice_text(text)?;
+        let mut table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
         reject_environments(&table)?;
         settle_api_provider(&mut table)?;
         let mut config: Self = table.clone().try_into().context("failed to parse TOML")?;
@@ -415,10 +417,6 @@ impl AppConfig {
             validate_provider(name, provider)
                 .with_context(|| format!("invalid providers.{name}"))?;
         }
-        if let Some(provider) = &self.agent.provider {
-            self.provider_settings(provider)
-                .context("invalid agent.provider")?;
-        }
         for (name, model) in &self.models {
             self.validate_model(name, model)
                 .with_context(|| format!("invalid models.{name}"))?;
@@ -428,6 +426,14 @@ impl AppConfig {
             if !self.models.contains_key(name) {
                 self.validate_preset(name, preset)
                     .with_context(|| format!("invalid presets.{name}"))?;
+            }
+        }
+        if let Some(preset) = self.agent_preset() {
+            if preset.model.is_none() {
+                bail!(
+                    "agent.model names '{}', which sets no model; name a model of [models]",
+                    self.agent.settings.model
+                );
             }
         }
         for (role, preset) in self.agent.roles.iter() {
@@ -582,13 +588,44 @@ impl AppConfig {
             .is_none_or(|provider| provider.enabled)
     }
 
-    /// The model a switch to `name` uses by itself: `[agent].model` for
-    /// `api`, the provider's `model` otherwise.
-    pub fn provider_model(&self, name: &str) -> Option<&str> {
-        match self.providers.get(name) {
-            Some(provider) => provider.model.as_deref(),
-            None => Some(&self.agent.settings.model),
+    /// The model of `[agent]` when it runs on the provider `name`.
+    fn agent_model_on(&self, name: &str) -> Option<&str> {
+        match self.agent_preset() {
+            Some(preset) => preset
+                .model
+                .as_deref()
+                .filter(|_| preset.provider.as_deref().unwrap_or(API_PROVIDER) == name),
+            None => (name == API_PROVIDER).then_some(self.agent.settings.model.as_str()),
         }
+    }
+
+    /// The models registered for the provider `name`: the main agent's when
+    /// it runs there, then those of `[models]` and the presets that name
+    /// it. Each once, in the order of their names.
+    pub fn provider_models(&self, name: &str) -> Vec<&str> {
+        let mut models: Vec<&str> = Vec::new();
+        let registered = self.presets.values().filter_map(|preset| {
+            (preset.provider.as_deref() == Some(name))
+                .then_some(preset.model.as_deref())
+                .flatten()
+        });
+        for model in self.agent_model_on(name).into_iter().chain(registered) {
+            if !models.contains(&model) {
+                models.push(model);
+            }
+        }
+        models
+    }
+
+    /// The model a switch to the provider `name` alone uses: the main
+    /// agent's when it runs there, else the one registered for it when
+    /// there is only one.
+    pub fn provider_model(&self, name: &str) -> Option<&str> {
+        self.agent_model_on(name)
+            .or_else(|| match self.provider_models(name).as_slice() {
+                [model] => Some(model),
+                _ => None,
+            })
     }
 
     /// Resolve an unattended run of `user_id` with `run`, under the label
@@ -651,9 +688,8 @@ fn reject_environments(table: &toml::Table) -> Result<()> {
 /// `[providers.api]` in the file, or `[api]`, its earlier spelling.
 pub const API_PROVIDER: &str = "api";
 
-/// Keys of other providers that `api` does not take: its model and reviewer
-/// are those of `[agent]`, and it cannot be turned off.
-pub(crate) const NOT_OF_API: &[&str] = &["enabled", "model", "approval_model"];
+/// Keys of other providers that `api` does not take: it cannot be turned off.
+pub(crate) const NOT_OF_API: &[&str] = &["enabled"];
 
 /// Read `[providers.api]` as `[api]`, the table the settings are parsed
 /// from. A file may use either spelling, not both.
@@ -670,7 +706,7 @@ fn settle_api_provider(table: &mut toml::Table) -> Result<()> {
     }
     for key in NOT_OF_API {
         if api.get(key).is_some() {
-            bail!("providers.{API_PROVIDER}.{key} is not a setting: the '{API_PROVIDER}' provider uses the model and approval_model of [agent], and cannot be disabled");
+            bail!("providers.{API_PROVIDER}.{key} is not a setting: the '{API_PROVIDER}' provider cannot be disabled");
         }
     }
     table.insert("api".into(), api);
@@ -701,8 +737,6 @@ fn validate_provider(name: &str, provider: &ProviderSettings) -> Result<()> {
         bail!("context_window must be greater than zero");
     }
     for (field, value) in [
-        ("model", &provider.model),
-        ("approval_model", &provider.approval_model),
         ("base_url", &provider.base_url),
         ("api_key_env", &provider.api_key_env),
     ] {

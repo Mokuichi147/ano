@@ -24,10 +24,14 @@ const COOLDOWN: Duration = Duration::from_secs(300);
 pub struct FallbackTarget {
     pub name: String,
     pub client: Arc<dyn ResponsesApi>,
-    /// The model to request there; `None` keeps the requested model.
+    /// The model to request there, unless the requested one is among
+    /// `serves`; `None` keeps the requested model.
     pub model: Option<String>,
     /// Models the provider may be used with, for a kept model.
     pub models: ModelFilter,
+    /// Models registered for the provider: a request for one of them keeps
+    /// its model there.
+    pub serves: Vec<String>,
 }
 
 /// A client that sends each request to its primary provider, and to the
@@ -55,6 +59,7 @@ impl FallbackClient {
             client: primary,
             model: None,
             models: ModelFilter::default(),
+            serves: Vec::new(),
         }];
         targets.extend(fallbacks);
         Self {
@@ -90,11 +95,12 @@ impl FallbackClient {
             return None;
         }
         let mut request = payload.clone();
+        let requested = payload["model"].as_str().unwrap_or_default();
+        let served = target.serves.iter().any(|model| model == requested);
         match &target.model {
-            Some(model) => request["model"] = Value::String(model.clone()),
-            None => {
-                let model = payload["model"].as_str().unwrap_or_default();
-                if !target.models.is_enabled(model) {
+            Some(model) if !served => request["model"] = Value::String(model.clone()),
+            _ => {
+                if !target.models.is_enabled(requested) {
                     return None;
                 }
             }
@@ -278,6 +284,7 @@ mod tests {
                 client: Arc::new(OpenAiClient::new("", fallback)),
                 model: model.map(str::to_string),
                 models,
+                serves: vec!["kept-model".into()],
             }],
         )
     }
@@ -310,6 +317,22 @@ mod tests {
         client.create_response(&payload()).await.unwrap();
         assert_eq!(primary_seen.lock().unwrap().len(), 1);
         assert_eq!(fallback_seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_model_the_fallback_serves_is_kept_there() {
+        let (primary, _) = endpoint(StatusCode::SERVICE_UNAVAILABLE).await;
+        let (fallback, fallback_seen) = endpoint(StatusCode::OK).await;
+        let client = client(
+            &primary,
+            &fallback,
+            Some("backup-model"),
+            ModelFilter::default(),
+        );
+        let mut kept = payload();
+        kept["model"] = json!("kept-model");
+        client.create_response(&kept).await.unwrap();
+        assert_eq!(fallback_seen.lock().unwrap()[0]["model"], "kept-model");
     }
 
     #[tokio::test]
