@@ -23,6 +23,27 @@ use serde_json::{json, Value};
 use std::{fs::File, io::ErrorKind, path::PathBuf, sync::Arc};
 
 const SOUL_FILE: &str = "SOUL.md";
+/// Where the characters after the first are kept, under the user's directory.
+const OTHERS_DIR: &str = "characters";
+/// The id of the user's first character.
+pub const FIRST_CHARACTER: &str = "main";
+
+/// `id` as the store keeps it: empty for the first character (`main`, or
+/// empty), otherwise the id itself, which must be ASCII letters, digits,
+/// `-`, and `_`, at most 32 of them.
+pub fn canonical_id(id: &str) -> Result<&str> {
+    if id.is_empty() || id == FIRST_CHARACTER {
+        return Ok("");
+    }
+    if id.len() > 32
+        || !id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        bail!("character id {id:?} must be ASCII letters, digits, '-', and '_', at most 32");
+    }
+    Ok(id)
+}
 const LOCK_FILE: &str = "SOUL.md.lock";
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,14 +112,30 @@ impl CharacterStore {
         Ok(Some(store))
     }
 
-    /// The file that holds `user`'s character.
+    /// The file that holds `user`'s first character.
     pub fn path(&self, user: &str) -> Result<PathBuf> {
-        Ok(user_directory(&self.root, user)?.join(SOUL_FILE))
+        self.path_of(user, "")
     }
 
-    /// `user`'s character, or `None` when there is none yet.
+    /// The file of `user`'s character `id`. The first character, `main`
+    /// (or empty), is `<user>/SOUL.md`, where the earlier single character
+    /// was kept; the others are `<user>/characters/<id>/SOUL.md`.
+    pub fn path_of(&self, user: &str, id: &str) -> Result<PathBuf> {
+        let directory = user_directory(&self.root, user)?;
+        Ok(match canonical_id(id)? {
+            "" => directory.join(SOUL_FILE),
+            id => directory.join(OTHERS_DIR).join(id).join(SOUL_FILE),
+        })
+    }
+
+    /// `user`'s first character, or `None` when there is none yet.
     pub fn read(&self, user: &str) -> Result<Option<Character>> {
-        let path = self.path(user)?;
+        self.read_of(user, "")
+    }
+
+    /// `user`'s character `id`, or `None` when there is no such character.
+    pub fn read_of(&self, user: &str, id: &str) -> Result<Option<Character>> {
+        let path = self.path_of(user, id)?;
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -111,39 +148,135 @@ impl CharacterStore {
             .with_context(|| format!("invalid character file {}", path.display()))
     }
 
-    /// Save `character` for `user`, replacing the current one in one rename.
-    pub fn save(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
-        let _lock = self.lock(user)?;
-        self.save_locked(user, character)
+    /// `user`'s characters with their ids: the first one, then the others
+    /// in the order they were made. A file that cannot be read is an error,
+    /// so nothing offers to write over it.
+    pub fn list(&self, user: &str) -> Result<Vec<(String, Character)>> {
+        let mut characters = Vec::new();
+        if let Some(first) = self.read(user)? {
+            characters.push((FIRST_CHARACTER.to_string(), first));
+        }
+        let others = user_directory(&self.root, user)?.join(OTHERS_DIR);
+        let entries = match std::fs::read_dir(&others) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(characters),
+            Err(error) => {
+                return Err(error).with_context(|| format!("failed to read {}", others.display()))
+            }
+        };
+        let mut ids: Vec<String> = entries
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.path().is_dir())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|id| canonical_id(id).is_ok_and(|id| !id.is_empty()))
+            .collect();
+        // Ids start with the time they were made, in hexadecimal digits of
+        // one length, so their order is the order they were made in.
+        ids.sort();
+        for id in ids {
+            if let Some(character) = self.read_of(user, &id)? {
+                characters.push((id, character));
+            }
+        }
+        Ok(characters)
     }
 
-    /// Apply `update` to `user`'s character and save the result. Reading
-    /// and saving hold the user's lock, so concurrent updates of different
-    /// fields do not undo each other.
+    /// Save `character` as `user`'s first character, replacing the current
+    /// one in one rename.
+    pub fn save(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
+        let _lock = self.lock(user)?;
+        self.save_locked(user, "", character)
+    }
+
+    /// Apply `update` to `user`'s first character and save the result.
     pub fn update(
         &self,
         user: &str,
         update: &CharacterUpdate,
     ) -> Result<(Character, SavedCharacter)> {
+        self.update_of(user, "", update)
+    }
+
+    /// Apply `update` to `user`'s character `id` and save the result.
+    /// Reading and saving hold the user's lock, so concurrent updates of
+    /// different fields do not undo each other. Only the first character
+    /// can be made by an update; the others are made with `create`.
+    pub fn update_of(
+        &self,
+        user: &str,
+        id: &str,
+        update: &CharacterUpdate,
+    ) -> Result<(Character, SavedCharacter)> {
         let _lock = self.lock(user)?;
-        let character = update.apply(self.read(user)?.as_ref())?;
-        let saved = self.save_locked(user, &character)?;
+        let current = self.read_of(user, id)?;
+        if current.is_none() && !canonical_id(id)?.is_empty() {
+            bail!("there is no character '{id}'");
+        }
+        let character = update.apply(current.as_ref())?;
+        let saved = self.save_locked(user, id, &character)?;
         Ok((character, saved))
     }
 
-    fn save_locked(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
+    /// Make a character for `user` from `update`, and return its id: the
+    /// first one when there is none yet, otherwise another one.
+    pub fn create(&self, user: &str, update: &CharacterUpdate) -> Result<(String, Character)> {
+        let _lock = self.lock(user)?;
+        let character = update.apply(None)?;
+        if self.read(user)?.is_none() {
+            self.save_locked(user, "", &character)?;
+            return Ok((FIRST_CHARACTER.to_string(), character));
+        }
+        let mut millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or_default();
+        let id = loop {
+            let id = format!("c{millis:012x}");
+            if !self.path_of(user, &id)?.exists() {
+                break id;
+            }
+            millis += 1;
+        };
+        self.save_locked(user, &id, &character)?;
+        Ok((id, character))
+    }
+
+    /// Remove `user`'s character `id`. The first one stays: it is the one
+    /// runs without a choice talk as.
+    pub fn delete(&self, user: &str, id: &str) -> Result<bool> {
+        if canonical_id(id)?.is_empty() {
+            bail!("the first character cannot be removed; change it instead");
+        }
+        let _lock = self.lock(user)?;
+        let path = self.path_of(user, id)?;
+        let directory = path.parent().context("character file has no directory")?;
+        match std::fs::remove_dir_all(directory) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => {
+                Err(error).with_context(|| format!("failed to remove {}", directory.display()))
+            }
+        }
+    }
+
+    fn save_locked(&self, user: &str, id: &str, character: &Character) -> Result<SavedCharacter> {
         // Fields are public, so check the limits again before they persist.
         let character = Character::new(&character.name, &character.tagline, &character.soul)?
             .with_voice(&character.voice)?
             .with_model(&character.model)?;
-        let path = self.path(user)?;
+        let path = self.path_of(user, id)?;
         let created = !path.exists();
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory)
+                .with_context(|| format!("failed to create {}", directory.display()))?;
+        }
         atomic_write(&path, render_soul_file(&character)?.as_bytes(), None)?;
         Ok(SavedCharacter { path, created })
     }
 
-    /// Hold `user`'s lock (`SOUL.md.lock` beside the file) until the
-    /// returned file is dropped, creating the user's directory first.
+    /// Hold `user`'s lock (`SOUL.md.lock` beside the first character's
+    /// file) until the returned file is dropped, creating the user's
+    /// directory first. One lock covers all of the user's characters.
     fn lock(&self, user: &str) -> Result<File> {
         let path = self.path(user)?;
         let directory = path.parent().context("character file has no directory")?;
@@ -181,14 +314,16 @@ impl CharacterStore {
         registry.register_contextual(definition, move |arguments, context| {
             let store = Arc::clone(&store);
             async move {
-                tokio::task::spawn_blocking(move || store.update_tool(&context.user_id, &arguments))
-                    .await
-                    .context("character_update task failed")?
+                tokio::task::spawn_blocking(move || {
+                    store.update_tool(&context.user_id, &context.character, &arguments)
+                })
+                .await
+                .context("character_update task failed")?
             }
         })
     }
 
-    fn update_tool(&self, user: &str, arguments: &Value) -> Result<Value> {
+    fn update_tool(&self, user: &str, id: &str, arguments: &Value) -> Result<Value> {
         let field = |key: &str| -> Result<Option<String>> {
             match &arguments[key] {
                 Value::Null => Ok(None),
@@ -204,7 +339,7 @@ impl CharacterStore {
             voice: None,
             model: None,
         };
-        let (character, saved) = self.update(user, &update)?;
+        let (character, saved) = self.update_of(user, id, &update)?;
         Ok(json!({
             "status": if saved.created { "created" } else { "updated" },
             "character": character,
@@ -313,16 +448,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let store = CharacterStore::new(root.path());
         assert!(store
-            .update_tool("default", &json!({"soul": "Calm."}))
+            .update_tool("default", "", &json!({"soul": "Calm."}))
             .is_err());
-        assert!(store.update_tool("default", &json!({"name": 3})).is_err());
+        assert!(store
+            .update_tool("default", "", &json!({"name": 3}))
+            .is_err());
 
         let created = store
-            .update_tool("default", &json!({"name": "Mira", "soul": "Calm."}))
+            .update_tool("default", "", &json!({"name": "Mira", "soul": "Calm."}))
             .unwrap();
         assert_eq!(created["status"], "created");
         let updated = store
-            .update_tool("default", &json!({"tagline": "A partner."}))
+            .update_tool("default", "", &json!({"tagline": "A partner."}))
             .unwrap();
         assert_eq!(updated["status"], "updated");
         assert_eq!(
@@ -341,10 +478,10 @@ mod tests {
             )
             .unwrap();
         assert!(store
-            .update_tool("default", &json!({"voice": "other"}))
+            .update_tool("default", "", &json!({"voice": "other"}))
             .is_err());
         store
-            .update_tool("default", &json!({"name": "Luna"}))
+            .update_tool("default", "", &json!({"name": "Luna"}))
             .unwrap();
         let text = std::fs::read_to_string(store.path("default").unwrap()).unwrap();
         assert!(
@@ -352,6 +489,64 @@ mod tests {
             "{text}"
         );
         assert_eq!(store.read("default").unwrap().unwrap().voice, "mira-voice");
+    }
+
+    #[test]
+    fn a_user_keeps_several_characters_beside_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CharacterStore::new(root.path());
+        let named = |name: &str| CharacterUpdate {
+            name: Some(name.into()),
+            ..Default::default()
+        };
+        assert!(store.list("default").unwrap().is_empty());
+        // The first is kept where the single character was.
+        let (first, _) = store.create("default", &named("Mira")).unwrap();
+        assert_eq!(first, FIRST_CHARACTER);
+        assert!(root.path().join("default/SOUL.md").is_file());
+        let (second, _) = store.create("default", &named("Luna")).unwrap();
+        let (third, _) = store.create("default", &named("Sol")).unwrap();
+        assert_ne!(second, third);
+        assert!(second.starts_with('c'));
+        let names: Vec<_> = store
+            .list("default")
+            .unwrap()
+            .into_iter()
+            .map(|(id, character)| (id, character.name))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (first.clone(), "Mira".to_string()),
+                (second.clone(), "Luna".to_string()),
+                (third.clone(), "Sol".to_string())
+            ]
+        );
+
+        // The tool changes the character the run talks as.
+        store
+            .update_tool("default", &second, &json!({"soul": "Quiet."}))
+            .unwrap();
+        assert_eq!(
+            store.read_of("default", &second).unwrap().unwrap().soul,
+            "Quiet."
+        );
+        assert_eq!(store.read("default").unwrap().unwrap().soul, "");
+        assert_eq!(
+            store.read_of("default", "main").unwrap(),
+            store.read("default").unwrap()
+        );
+
+        assert!(store
+            .update_of("default", "c-missing", &named("X"))
+            .is_err());
+        assert!(store.delete("default", "main").is_err());
+        assert!(store.delete("default", &second).unwrap());
+        assert!(!store.delete("default", &second).unwrap());
+        assert_eq!(store.list("default").unwrap().len(), 2);
+        for invalid in ["../x", "a/b", "a b", &"x".repeat(33)] {
+            assert!(store.path_of("default", invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[test]

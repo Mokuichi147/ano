@@ -263,7 +263,21 @@ fn carry_out(app: &Rc<App>, id: &str, action: &str) {
         let body = match app.options().await {
             Ok(options) => {
                 let choice = app.last_choice(&options);
-                crate::setup::new_session(&options, &choice.workspace, &choice.preset)
+                crate::setup::new_session(
+                    &options,
+                    &choice.workspace,
+                    &choice.preset,
+                    // A character removed since it was chosen gives way
+                    // to the first one.
+                    if crate::character::characters(&app.home_value())
+                        .iter()
+                        .any(|character| character["id"] == choice.character.as_str())
+                    {
+                        &choice.character
+                    } else {
+                        crate::character::FIRST
+                    },
+                )
             }
             Err(_) => json!({}),
         };

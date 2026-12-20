@@ -172,6 +172,9 @@ impl ToolDefinition {
 #[derive(Debug, Clone, Default)]
 pub struct ToolContext {
     pub user_id: String,
+    /// The user's character the run talks as: the id of one of their
+    /// characters, or empty for their first one.
+    pub character: String,
     pub environment: String,
     pub workspace: Option<PathBuf>,
     pub allow_writes: bool,

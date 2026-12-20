@@ -664,6 +664,7 @@ impl Agent {
         let parent = scope.tool_context;
         let context = ToolContext {
             user_id: parent.user_id.clone(),
+            character: parent.character.clone(),
             environment: parent.environment.clone(),
             workspace: parent.workspace.clone(),
             allow_writes: spec.context.allow_writes && parent.allow_writes,

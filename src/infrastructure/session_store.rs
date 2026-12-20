@@ -243,6 +243,7 @@ mod tests {
         SessionBinding::new(
             &ToolContext {
                 user_id: "alice".into(),
+                character: String::new(),
                 environment: "review".into(),
                 ..Default::default()
             },

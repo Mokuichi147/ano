@@ -1070,27 +1070,25 @@ async fn spaces_are_served_isolated_with_their_data() {
     }
 }
 
-/// The home page reads and changes the character. A change keeps what it
-/// leaves out, the voice included, and a disabled character says so.
+/// The page lists, makes, changes, and removes the characters. A change
+/// keeps what it leaves out, the voice included, and a disabled character
+/// says so.
 #[tokio::test]
-async fn the_character_is_read_and_changed_with_its_voice() {
+async fn characters_are_made_changed_and_removed() {
     let api = fake_api(Arc::new(Notify::new())).await;
     let disabled = Server::start(&api).await;
     let read: Value = disabled
-        .request(reqwest::Method::GET, "/api/character")
+        .request(reqwest::Method::GET, "/api/characters")
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
-    assert_eq!(read, json!({"enabled": false, "character": null}));
+    assert_eq!(read, json!({"enabled": false, "characters": []}));
     let refused = disabled
-        .request(reqwest::Method::PUT, "/api/character")
-        .json(&json!({"name": "Mira"}))
-        .send()
-        .await
-        .unwrap();
+        .post("/api/characters", json!({"name": "Mira"}))
+        .await;
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
 
     let characters = tempfile::tempdir().unwrap();
@@ -1100,74 +1098,222 @@ async fn the_character_is_read_and_changed_with_its_voice() {
         ));
     })
     .await;
-    let put = |body: Value| {
+    let put = |id: &str, body: Value| {
         server
-            .request(reqwest::Method::PUT, "/api/character")
+            .request(reqwest::Method::PUT, &format!("/api/characters/{id}"))
             .json(&body)
             .send()
     };
-    let read = || async {
+    let list = || async {
         server
-            .request(reqwest::Method::GET, "/api/character")
+            .request(reqwest::Method::GET, "/api/characters")
             .send()
             .await
             .unwrap()
             .json::<Value>()
             .await
-            .unwrap()
+            .unwrap()["characters"]
+            .clone()
     };
-    assert_eq!(read().await, json!({"enabled": true, "character": null}));
-    // Without a character, the name comes first.
+    assert_eq!(list().await, json!([]));
+    // A character needs a name.
     assert_eq!(
-        put(json!({"voice": "mira"})).await.unwrap().status(),
+        server
+            .post("/api/characters", json!({"voice": "mira"}))
+            .await
+            .status(),
         StatusCode::BAD_REQUEST
     );
-    let created = put(json!({"name": "Mira", "soul": "Calm.", "voice": "mira"}))
-        .await
-        .unwrap();
-    assert_eq!(created.status(), StatusCode::OK);
+    let first = server
+        .post(
+            "/api/characters",
+            json!({"name": "Mira", "soul": "Calm.", "voice": "mira"}),
+        )
+        .await;
+    assert_eq!(first.status(), StatusCode::CREATED);
+    assert_eq!(first.json::<Value>().await.unwrap()["id"], "main");
     // The browser's page sends no voice: the app's stays.
-    put(json!({"name": "Luna", "tagline": "A partner."}))
+    put("main", json!({"name": "Luna", "tagline": "A partner."}))
         .await
         .unwrap();
     assert_eq!(
-        read().await["character"],
-        json!({"name": "Luna", "tagline": "A partner.", "soul": "Calm.", "voice": "mira", "model": ""})
+        list().await,
+        json!([{"id": "main", "name": "Luna", "tagline": "A partner.", "soul": "Calm.", "voice": "mira", "model": ""}])
     );
-    put(json!({"voice": ""})).await.unwrap();
-    assert_eq!(read().await["character"]["voice"], "");
+    put("main", json!({"voice": ""})).await.unwrap();
+    assert_eq!(list().await[0]["voice"], "");
     assert_eq!(
-        put(json!({"model": "missing"})).await.unwrap().status(),
+        put("main", json!({"model": "missing"}))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for invalid in [json!({"name": " "}), json!({"color": "red"})] {
+        let status = put("main", invalid.clone()).await.unwrap().status();
+        assert!(status.is_client_error(), "{invalid}: {status}");
+    }
+
+    let second: Value = server
+        .post("/api/characters", json!({"name": "Sol", "model": "quick"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let second = second["id"].as_str().unwrap().to_string();
+    assert_ne!(second, "main");
+    assert_eq!(list().await[1]["name"], "Sol");
+    assert_eq!(
+        put("c-missing", json!({"name": "X"}))
+            .await
+            .unwrap()
+            .status(),
         StatusCode::BAD_REQUEST
     );
 
-    // A new session left to the default talks through the character's
-    // model; one that chose a model keeps it, and so do the sessions started
-    // before the character changed.
-    put(json!({"model": "quick"})).await.unwrap();
-    assert_eq!(read().await["character"]["model"], "quick");
+    // A new session left to the default talks through its character's
+    // model, and says which character it talks as.
     let folder = tempfile::tempdir().unwrap();
-    let session: Value = server
-        .post("/api/sessions", json!({"workspace": folder.path()}))
+    let new_session = |body: Value| server.post("/api/sessions", body);
+    let session: Value = new_session(json!({"workspace": folder.path()}))
         .await
         .json()
         .await
         .unwrap();
+    assert_eq!(
+        (session["character"].as_str(), session["preset"].as_str()),
+        (Some("main"), Some("default"))
+    );
+    let session: Value = new_session(json!({"workspace": folder.path(), "character": second}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["character"], second.as_str());
     assert_eq!(session["preset"], "quick");
     assert!(session["model"].as_str().unwrap().contains("quick-model"));
-    put(json!({"model": "default"})).await.unwrap();
-    assert_eq!(read().await["character"]["model"], "");
-    let session: Value = server
-        .post("/api/sessions", json!({"workspace": folder.path()}))
-        .await
-        .json()
+    let missing = new_session(json!({"workspace": folder.path(), "character": "c-missing"})).await;
+    assert!(missing.status().is_client_error());
+
+    let removed = server
+        .request(
+            reqwest::Method::DELETE,
+            &format!("/api/characters/{second}"),
+        )
+        .send()
         .await
         .unwrap();
-    assert_eq!(session["preset"], "default");
-    for invalid in [json!({"name": " "}), json!({"color": "red"})] {
-        let status = put(invalid.clone()).await.unwrap().status();
-        assert!(status.is_client_error(), "{invalid}: {status}");
+    assert_eq!(removed.status(), StatusCode::NO_CONTENT);
+    let first_stays = server
+        .request(reqwest::Method::DELETE, "/api/characters/main")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first_stays.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(list().await.as_array().unwrap().len(), 1);
+}
+
+/// Every file under `root`.
+fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(root).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            files.extend(walk(&path));
+        } else {
+            files.push(path);
+        }
     }
+    files
+}
+
+/// A session saved as one character talks as it again when it opens, and as
+/// the first one when that character was removed. A session saved before
+/// there were several characters has none, and its file does not change.
+#[tokio::test]
+async fn a_saved_session_keeps_its_character() {
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let saved = tempfile::tempdir().unwrap();
+    let characters = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let store = crate::infrastructure::character::CharacterStore::new(characters.path());
+    let named = |name: &str| crate::domain::character::CharacterUpdate {
+        name: Some(name.into()),
+        ..Default::default()
+    };
+    store.create("default", &named("Mira")).unwrap();
+    let (second, _) = store.create("default", &named("Sol")).unwrap();
+    let start = || {
+        Server::start_with(&api, Some(saved.path()), |harness| {
+            harness.character = Some(Arc::new(
+                crate::infrastructure::character::CharacterStore::new(characters.path()),
+            ));
+        })
+    };
+    let (plain, chosen) = {
+        let server = start().await;
+        let plain: Value = server
+            .post("/api/sessions", json!({"workspace": folder.path()}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let chosen: Value = server
+            .post(
+                "/api/sessions",
+                json!({"workspace": folder.path(), "character": second}),
+            )
+            .await
+            .json()
+            .await
+            .unwrap();
+        close_sessions(&server.state).await;
+        (
+            plain["id"].as_str().unwrap().to_string(),
+            chosen["id"].as_str().unwrap().to_string(),
+        )
+    };
+    let files: Vec<String> = walk(saved.path())
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(files
+        .iter()
+        .all(|text| !text.contains("\"character\": null")));
+    assert_eq!(
+        files.iter().filter(|text| text.contains(&second)).count(),
+        1,
+        "{files:?}"
+    );
+
+    let status = |server: &Server, id: &str| {
+        let request = server.request(reqwest::Method::GET, &format!("/api/sessions/{id}"));
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    {
+        let server = start().await;
+        assert_eq!(status(&server, &plain).await["character"], "main");
+        assert_eq!(status(&server, &chosen).await["character"], second.as_str());
+        close_sessions(&server.state).await;
+    }
+    // With the character turned off, the session is not moved for good.
+    {
+        let server = Server::start_with(&api, Some(saved.path()), |_| {}).await;
+        assert_eq!(status(&server, &chosen).await["character"], second.as_str());
+        close_sessions(&server.state).await;
+    }
+    {
+        let server = start().await;
+        assert_eq!(status(&server, &chosen).await["character"], second.as_str());
+        close_sessions(&server.state).await;
+    }
+    store.delete("default", &second).unwrap();
+    let server = start().await;
+    assert_eq!(status(&server, &chosen).await["character"], "main");
 }
 
 /// The home page gets each enabled feature's part, and `null` for the
