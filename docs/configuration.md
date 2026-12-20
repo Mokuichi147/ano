@@ -113,13 +113,17 @@ Anthropic の API キーで Claude を使うには、`wire_api = "anthropic"` �
 ```toml
 [providers.claude]
 wire_api = "anthropic"
-model = "claude-opus-5-5"
+
+[models."claude-opus-5-5"]
+provider = "claude"
+
+[agent]
+model = "claude-opus-5-5"          # メインのエージェントで使う
 ```
 
 ```sh
 export ANTHROPIC_API_KEY="..."     # または OS 標準の設定ディレクトリの .env に書く
-ano provider add claude --wire-api anthropic --model claude-opus-5-5
-ano provider use claude            # 既定の接続先にする
+ano provider add claude --wire-api anthropic
 ano model list --provider claude   # /v1/models の一覧
 ```
 

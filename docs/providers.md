@@ -2,42 +2,43 @@
 
 ## 複数の接続先を切り替える
 
-接続先は `[providers.<name>]` に名前を付けて登録します。`--provider` を付けない実行では、`[agent].provider` に指定した接続先（既定の接続先）を使います。指定がなければ `api` という名前の接続先（`[providers.api]`）を使います。`api` は書かなくても常にあり、何も書かなければ OpenAI に接続します。
+接続先は `[providers.<name>]` に名前を付けて登録します。接続先に書くのは、どこへどうつなぐか（URL・認証・API の種類）だけです。どのモデルを使うかは [`[models]`](#モデルとロール) に登録し、`[agent].model` にその名前を書くと、モデルと一緒に接続先と推論の強さも決まります。登録に無い名前を書いたときは、`api` という名前の接続先（`[providers.api]`）でそのモデルを使います。`api` は書かなくても常にあり、何も書かなければ OpenAI に接続します。
 
 `[providers.api]` は、以前は `[api]` と書いていました。`[api]` と書いたファイルもそのまま読めます（両方を書くとエラー）。`ano provider set api` と `ano web` の設定画面は、ファイルが `[api]` と書いていればその表のまま書き換え、無ければ `[providers.api]` を作ります。
 
 ```toml
-[agent]
-provider = "lan"                             # 既定の接続先（`ano provider use lan` でも設定できる）
-```
-
-```toml
 [providers.lan]
 base_url = "http://192.168.1.10:1234/v1"    # LAN の LM Studio
-model = "qwen/qwen3-coder-30b"               # この接続先へ切り替えたときのモデル（省略可）
 
 [providers.codex]
 auth = "chatgpt"                             # ChatGPT サブスクリプション（base_url は指定不可）
-model = "gpt-5-codex"
 
 [providers.claude]
 wire_api = "anthropic"                       # Anthropic の API キー（ANTHROPIC_API_KEY）で Claude を使う
-model = "claude-opus-5-5"
+
+[models."qwen/qwen3-coder-30b"]
+provider = "lan"
+
+[models."gpt-5-codex"]
+provider = "codex"
+
+[agent]
+model = "qwen/qwen3-coder-30b"               # 使うモデル（接続先は lan）
 
 [webhook.run]
-provider = "codex"                           # Webhook のジョブの接続先
+preset = "gpt-5-codex"                       # Webhook のジョブのモデル
 ```
 
 ```sh
-ano run --provider lan "テストを実行して結果をまとめて"
-ano run --provider lan --model qwen3:30b "..."   # 接続先とモデルを両方指定
-ano chat --provider codex                        # 接続先の model（gpt-5-codex）を使う
+ano run --preset gpt-5-codex "テストを実行して結果をまとめて"   # 登録したモデルを名前で選ぶ
+ano run --provider lan --model qwen3:30b "..."                   # 接続先とモデルを両方指定
+ano chat --provider codex                                        # codex に登録したモデル（gpt-5-codex）を使う
 ```
 
-- `[providers.api]` を使っていない場合（既定の接続先でもなく、`run` やフォールバック先からも参照されていない場合）、一覧には `api` を表示しません。`[providers.api]` の接続設定を名前付きの接続先に移すには `ano provider rename api NAME` を使います（下記）。
-- 指定できる項目は（`auth`・`chatgpt_auth_file`・`base_url`・`api_key_env`・`wire_api`・`timeout_secs`・`max_retries`・`stream`・`context_window`）と、`model`・`approval_model`（`approval_mode = "auto"` の判定用モデル）・`enabled` です。`api` だけは `model`・`approval_model`・`enabled` を持たず、モデルは `[agent]` のものを使い、無効にはできません。`timeout_secs`・`max_retries`・`stream` を省略すると `[providers.api]` の値を引き継ぎます。`base_url`・`api_key_env`・`wire_api`・`context_window` は引き継がず、`base_url` と `api_key_env` の省略時は OpenAI の既定値（`wire_api = "anthropic"` なら Anthropic の既定値。[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）になります。`context_window` はモデルが1回の要求で受け取れるトークン数で、履歴をその手前で圧縮します（LM Studio は自動で取得。[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
-- モデルは「`[agent]` の既定 → `--preset`/`--provider`/`--model`（無人の実行では `run` の指定） → 対話中の `/preset`/`/provider`/`/model`」の順に上書きします（[モデルとロール](#モデルとロール)）。接続先だけを選んだ場合は、その接続先の `model` に切り替わります。接続先に `model` がなければ、それまでのモデルをそのまま使います。
-- `[agent].model` は `api` のモデルで、`model` のない既定の接続先でも使います。`[agent].approval_model` は `api` 用です。ほかの接続先では、その接続先の `approval_model`（省略時は使用中のモデル）で審査します。
+- `[providers.api]` を使っていない場合（`[agent].model` がほかの接続先のモデルで、`run` やフォールバック先からも参照されていない場合）、一覧には `api` を表示しません。`[providers.api]` の接続設定を名前付きの接続先に移すには `ano provider rename api NAME` を使います（下記）。
+- 指定できる項目は `auth`・`chatgpt_auth_file`・`base_url`・`api_key_env`・`wire_api`・`timeout_secs`・`max_retries`・`stream`・`context_window` と、`enabled` です（`api` は無効にできないので `enabled` を持ちません）。`timeout_secs`・`max_retries`・`stream` を省略すると `[providers.api]` の値を引き継ぎます。`base_url`・`api_key_env`・`wire_api`・`context_window` は引き継がず、`base_url` と `api_key_env` の省略時は OpenAI の既定値（`wire_api = "anthropic"` なら Anthropic の既定値。[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）になります。`context_window` はモデルが1回の要求で受け取れるトークン数で、履歴をその手前で圧縮します（LM Studio は自動で取得。[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
+- モデルは「`[agent].model` → `--preset`/`--provider`/`--model`（無人の実行では `run` の指定） → 対話中の `/preset`/`/provider`/`/model`」の順に上書きします（[モデルとロール](#モデルとロール)）。
+- 接続先だけを選んだ場合、今のモデルがその接続先に登録してあればそのまま使います。そうでなければ、`[agent].model` がその接続先のモデルならそれに、その接続先に登録したモデルが 1 つだけならそれに切り替わります。登録したモデルが無ければ、それまでのモデルをそのまま使います。登録したモデルが複数あってどれとも決まらないときはエラーになるので、`--model` かモデルの名前（`--preset`）も指定してください。
 - `ano chat` では `/provider lan` や `/model qwen3:30b` で、会話を保ったまま切り替えられます。接続先を変えると、それまでの会話が新しい接続先へ送られます。元の接続先でしか読めない暗号化された推論は履歴から除きます。OpenAI の `/responses/compact` で圧縮済みの会話は、ほかの接続先では読めないため移せません（`/clear` か新しいセッションで始めてください）。
 - `--session` の会話は、切り替えた接続先・モデル・推論の強さを記録し、次に `--preset`・`--provider`・`--model` を付けずに再開したときもそれを使います（`--reasoning-effort` だけを付けた場合は、記録した接続先とモデルのまま推論の強さだけを変えます）。保存時と異なる接続先で再開するには `--provider` を明示してください。明示しない限り、別の接続先へ会話を送ることはありません。
 - `ano serve` は、`run`（`[webhook.run]` と自動化のルールの `run`）とロールが参照する接続先へ起動時に接続を確認し、ジョブごとにその `run` の接続先・モデル・推論の強さを使います。無効にした接続先やモデルを選ぶ `run` は起動を止めず、それを使うジョブがエラーになります（あとで有効にすれば再起動は不要です）。
@@ -47,17 +48,18 @@ ano chat --provider codex                        # 接続先の model（gpt-5-co
 `ano provider` で接続先を、`ano model` で接続先ごとのモデルを、設定ファイルを直接編集せずに管理できます。設定ファイルのコメントや書式は保ったまま該当箇所だけを書き換えます。書き換え後の設定が不正になる場合は保存しません。設定ファイルがなければ OS 標準の設定ディレクトリに作成します（[設定ファイル](configuration.md#設定ファイル)）。
 
 ```sh
-ano provider add lan --base-url http://192.168.1.10:1234/v1 --model qwen/qwen3-coder-30b --fallback codex
-ano provider add codex --auth chatgpt --model gpt-5-codex
-ano provider add claude --wire-api anthropic --model claude-opus-5-5
-ano provider use lan                                       # 既定の接続先にする（[agent].provider）
-ano provider set lan --timeout-secs 120 --unset fallback   # 変更と削除（api の model は [agent].model）
-ano provider list                                          # 既定の接続先に (default)
-ano provider rename lan desktop                            # 改名（run・フォールバック先・既定の指定も追従）
+ano provider add lan --base-url http://192.168.1.10:1234/v1 --fallback codex
+ano provider add codex --auth chatgpt
+ano provider add claude --wire-api anthropic
+ano provider set lan --timeout-secs 120 --unset fallback   # 変更と削除
+ano provider list                                          # [agent].model の接続先に (default)
+ano provider rename lan desktop                            # 改名（run・フォールバック先・[models] の指定も追従）
 ano provider remove codex                                  # run やフォールバック先が参照していれば拒否
 ```
 
-`[providers.api]` に接続先（ChatGPT サブスクリプションなど）を設定している場合は、`ano provider rename api chatgpt` で名前付きの接続先に移せます。`[providers.api]` の接続設定（`auth`・`base_url`・`models`・`fallback` など）を `[providers.chatgpt]` に移し、`[agent].model` をそのモデルとして引き継ぎます。`[providers.api]` が既定だった場合は、`chatgpt` が既定の接続先になります。`timeout_secs`・`max_retries`・`stream` は、全接続先で共通の既定値として `api` の表（`[providers.api]`。`[api]` と書いたファイルでは `[api]`）に残します。
+使う接続先は、モデルを選んで決めます（`ano preset role default NAME` で `[agent].model` を変えます）。
+
+`[providers.api]` に接続先（ChatGPT サブスクリプションなど）を設定している場合は、`ano provider rename api chatgpt` で名前付きの接続先に移せます。`[providers.api]` の接続設定（`auth`・`base_url`・`models`・`fallback` など）を `[providers.chatgpt]` に移します。`[agent].model` が `api` のモデル（登録に無い名前）だった場合は、そのモデルを `chatgpt` のモデルとして `[models]` に登録し、主エージェントはそのまま同じ接続で動きます。`timeout_secs`・`max_retries`・`stream` は、全接続先で共通の既定値として `api` の表（`[providers.api]`。`[api]` と書いたファイルでは `[api]`）に残します。
 
 tool と同じように、接続先とモデルを有効化・無効化できます。無効にした接続先やモデルは、`--provider`・`--model`・`run`・`/provider`・`/model` のどこから選んでもエラーになり、フォールバック先からも外れます。`ano model` の `--provider` は、`ano run`・`ano chat` と同じく接続先を選びます。省略すると、`list` はすべての有効な接続先、それ以外は既定の接続先が対象です。
 
@@ -82,11 +84,10 @@ ano provider disable codex                       # 接続先そのものを無�
 ```toml
 [providers.lan]
 base_url = "http://192.168.1.10:1234/v1"
-model = "qwen/qwen3-coder-30b"
 fallback = ["lan2", "codex"]      # lan が使えなければ lan2、次に codex
 ```
 
-- 切り替え先では、その接続先の `model` を使います（`api` なら `[agent].model`）。`model` がない接続先では、要求と同じモデル名を使います。
+- 切り替え先では、その接続先のモデルを使います。`[agent].model` がその接続先のモデルならそれを、そうでなければその接続先に登録したモデルが 1 つだけのときはそれを使います。決まらない接続先では、要求と同じモデル名を使います。
 - 400 などの要求そのものの誤りでは切り替えません。ストリーミングで回答の表示が始まった後も、表示の重複を避けるため切り替えません。
 - 失敗した接続先は5分間、ほかの接続先の後に回します。毎回接続のタイムアウトを待つことはありません。
 - 会話は元の接続先に紐づいたままです。切り替え先には、元の接続先でしか読めない暗号化された推論を除いた履歴を送ります。切り替え先の推論も履歴には残しません。OpenAI の `/responses/compact` で圧縮済みの会話と `/responses/compact` 自体は、元の接続先でしか扱えないため切り替えません。
@@ -107,11 +108,13 @@ description = "範囲の狭い調査"          # 一覧に表示（省略可）
 provider = "codex"
 reasoning_effort = "high"
 
+[agent]
+model = "qwen/qwen3-4b"                  # メインのエージェント（--preset などで選ばない実行）
+
 [agent.roles]                            # ロールごとのモデル（`ano preset role ROLE NAME` でも設定できる）
-default = "qwen/qwen3-4b"                # メインのエージェントの既定（--preset などで選ばない実行）
 delegate = "qwen/qwen3-4b"               # delegate_task のサブエージェント
 review = "gpt-5-codex"                   # review_changes のレビュー担当
-approval = "qwen/qwen3-4b"               # approval_mode = "auto" の判定用モデル
+approval = "qwen/qwen3-4b"               # approval_mode = "auto" の判定用モデル（未設定ならメインと同じ）
 triage = "qwen/qwen3-4b"                 # 自動化のイベントを振り分ける判定用モデル（未設定なら approval と同じ）
 
 [webhook.run]
@@ -122,12 +125,12 @@ preset = "gpt-5-codex"                   # Webhook のジョブの既定（provi
 ano run --preset gpt-5-codex "この設計の問題点を洗い出して"
 ano run --preset gpt-5-codex --reasoning-effort medium "..."   # 登録した値の上に個別の指定を重ねる
 ano preset role review gpt-5-codex                             # レビュー担当のモデル（--unset で解除）
-ano preset role default qwen/qwen3-4b                          # 既定のモデル（`default` で [agent] の設定に戻す）
+ano preset role default qwen/qwen3-4b                          # メインのモデル（[agent].model。--unset で組み込みのモデルに戻す）
 ano preset list                                                # 登録したモデルと、ロールごとの割り当て
 ```
 
 - 登録したモデルは、`--preset`・`/preset`・`ano web` の選択欄・`run` の `preset`・`[agent.roles]` に名前を書いて選びます（オプションや項目の名前は `preset` のままです）。`ano web` の選択欄では、`/` より前（`qwen/` など）を省いて表示します。
-- 推論の強さは、そのモデルに切り替わったときの既定値です。`--model` や接続先の `model` でそのモデルになったときにも効き、`[agent].reasoning_effort` より優先します。`--reasoning-effort`・`/effort`・`run` の `reasoning_effort` は、その上に重なります。同じモデルを別の強さで動かすときは、これらで指定します。
+- 推論の強さは、そのモデルに切り替わったときの既定値です。`--model` や `--provider` でそのモデルになったときにも効きます。`--reasoning-effort`・`/effort`・`run` の `reasoning_effort` は、その上に重なります。同じモデルを別の強さで動かすときは、これらで指定します。
 - `provider` を書いたモデルの強さは、その接続先で使うときだけ効きます。
 - 同じモデルを複数の接続先で使うときは、名前を `モデル名@接続先` にして接続先ごとに登録します（`provider` は書きません）。選ぶときもこの名前を書きます。`--provider` と `--model` でそのモデルになったときは、その接続先の登録の強さが効きます。`ano web` の選択欄では、同じモデルが並ぶときだけ `qwen3.8-27b（mainpc）` のように接続先を添えます。`ano provider rename` は、この名前と、それを書いたロール・`run` の `preset` も書き換えます。
 
@@ -140,13 +143,22 @@ ano preset list                                                # 登録したモ
   ```
 
 - 名前の最後の `@` より後ろは、設定にある接続先の名前のときだけ接続先として読みます。それ以外（`claude-sonnet@20240620` など）は、名前全体がモデルの名前です。
-- `default` は予約された名前で、`[agent]`（`provider`・`model`・`reasoning_effort` と、ロール `default` のモデル）と、無人の実行では `run` の指定から決まる既定の組を表します。`--preset default` や `/preset default` で、セッションに記録した組や対話中の切り替えから既定に戻せます。
-- ロール `default` は、`--preset` などで選ばない実行でメインのエージェントが使うモデルで、`[agent]` の設定の上に重なります。
-- それ以外のロールを指定しないと、サブエージェントとレビュー担当はメインのエージェントと同じ接続先・モデル・推論の強さで動き、承認の判定は従来どおり `approval_model` で行います。
+- `default` は予約された名前で、`[agent].model` と、無人の実行では `run` の指定から決まる既定の組を表します。`--preset default` や `/preset default` で、セッションに記録した組や対話中の切り替えから既定に戻せます。
+- `[agent].model` は、`--preset` などで選ばない実行でメインのエージェントが使うモデルです。`ano preset role default NAME` では、登録した名前を書きます。
+- ロールを指定しないと、サブエージェント・レビュー担当・承認の判定は、メインのエージェントと同じ接続先・モデルで動きます。
 - 自分の差分を同じモデルに確認させると見落としも同じになりがちなので、`review` だけ別のモデルにする使い方が効果的です。レビュー担当やサブエージェントを別の接続先にすると、その接続先へ作業の内容（依頼・差分・ファイルの内容）が送られます。
-- `ano provider rename` は `[models]` の `provider` も書き換えます。ロール `default` のモデルが接続先を指定している間は、`ano provider use` は使えません（`ano preset role default NAME` で変えてください）。
+- `ano provider rename` は `[models]` の `provider` も書き換えます。`[agent].model` の接続先は無効にできません（先に `ano preset role default NAME` で別のモデルにしてください）。
 - `[models]` を書いたファイルは、この表に対応する前の `ano` では読めません。
 
 ### 以前のプリセット（`[presets]`）
 
 接続先・モデル・推論の強さに別の名前を付ける `[presets.<name>]` は、`[models]` に置き換わりました。書いてあるファイルはそのまま読め、名前もこれまでどおり選べますが、`ano web` の設定画面には出ません。`ano preset add/set/edit/remove` は、この表の手入れ用に残っています。移すときは、プリセットの `model` を名前にして `[models."<モデル名>"]` を作り、`provider` と `reasoning_effort` を写して、`[agent.roles]` などに書いた名前をモデルの名前に変えます。`[models]` と同じ名前のプリセットは置けません。
+
+### 以前の書き方
+
+以前は、`[agent]` に `provider`（既定の接続先）・`reasoning_effort`・`approval_model` を、`[agent.roles]` に `default` を、接続先に `model`（その接続先に切り替えたときのモデル）と `approval_model` を書いていました。こう書いたファイルもそのまま読め、読み込むときに今の書き方へ読み替えます。`ano web` の設定画面で保存したときや、`ano provider` などのコマンドで設定ファイルを書き換えたときは、今の書き方で書き戻します。
+
+- `[agent.roles].default` は `[agent].model` になります。
+- `[agent].provider` と、その接続先の `model` は、そのモデルを `[models]` に登録して `[agent].model` にします（同じモデルと接続先の登録やプリセットがあればその名前を使います）。`[agent].reasoning_effort` は、そのモデルの `reasoning_effort` になります（`[models]` に強さが書いてあれば、そちらが優先されていたのでそのままです）。
+- 使っていた接続先の `approval_model`（`api` なら `[agent].approval_model`）は、`[models]` に登録して `[agent.roles].approval` にします（`approval` を書いていればそのまま）。ほかの接続先の `approval_model` は、使われていなかったので消します。
+- 各接続先の `model` は、まだ登録されていなければ `[models]` に登録します。

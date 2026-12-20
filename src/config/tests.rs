@@ -6,7 +6,7 @@ use super::{
 };
 use std::path::{Path, PathBuf};
 
-const PROVIDERS: &str = "[agent]\nmodel = 'gpt-main'\napproval_model = 'gpt-mini'\n[api]\ntimeout_secs = 30\n[providers.local]\nbase_url = 'http://192.168.1.10:1234/v1'\nmodel = 'qwen/qwen3'\n[providers.bare]\nbase_url = 'http://127.0.0.1:8000/v1'\ntimeout_secs = 5\n";
+const PROVIDERS: &str = "[agent]\nmodel = 'gpt-main'\n[agent.roles]\napproval = 'gpt-mini'\n[api]\ntimeout_secs = 30\n[providers.local]\nbase_url = 'http://192.168.1.10:1234/v1'\n[providers.bare]\nbase_url = 'http://127.0.0.1:8000/v1'\ntimeout_secs = 5\n[models.'qwen/qwen3']\nprovider = 'local'\n[models.gpt-mini]\nprovider = 'api'\n";
 
 fn request(provider: Option<&str>, model: Option<&str>) -> ModelRequest {
     ModelRequest {
@@ -17,42 +17,53 @@ fn request(provider: Option<&str>, model: Option<&str>) -> ModelRequest {
 }
 
 #[test]
-fn a_provider_brings_its_model_and_later_layers_override_it() {
+fn a_provider_brings_its_registered_model_and_later_layers_override_it() {
     let config = AppConfig::parse(PROVIDERS).unwrap();
     let chosen = |requests: &[ModelRequest]| {
         let selection = config.select_model(requests).unwrap();
-        (
-            selection.choice.provider,
-            selection.choice.model,
-            selection.approval_model,
-        )
+        (selection.choice.provider, selection.choice.model)
     };
-    let owned = |p: &str, m: &str, a: Option<&str>| (p.into(), m.into(), a.map(Into::into));
-    assert_eq!(chosen(&[]), owned("api", "gpt-main", Some("gpt-mini")));
-    // The reviewer of [agent] belongs to [api]; another provider reviews
-    // with its own model unless it names one.
+    let owned = |p: &str, m: &str| (p.to_string(), m.to_string());
+    assert_eq!(chosen(&[]), owned("api", "gpt-main"));
+    // The provider alone brings the model registered for it.
     assert_eq!(
         chosen(&[request(Some("local"), None)]),
-        owned("local", "qwen/qwen3", None)
+        owned("local", "qwen/qwen3")
     );
     assert_eq!(
         chosen(&[
             request(Some("local"), None),
             request(None, Some("qwen3:30b"))
         ]),
-        owned("local", "qwen3:30b", None)
+        owned("local", "qwen3:30b")
     );
-    // A provider without a model keeps the model of lower layers.
+    // A provider without a registered model keeps the model of lower layers.
     assert_eq!(
         chosen(&[
             request(None, Some("env-model")),
             request(Some("bare"), None)
         ]),
-        owned("bare", "env-model", None)
+        owned("bare", "env-model")
     );
+    // Of several, the main agent's comes first, and the one in use stays.
     assert_eq!(
         chosen(&[request(Some("local"), None), request(Some("api"), None)]),
-        owned("api", "gpt-main", Some("gpt-mini"))
+        owned("api", "gpt-main")
+    );
+    assert_eq!(
+        chosen(&[request(None, Some("gpt-mini")), request(Some("api"), None)]),
+        owned("api", "gpt-mini")
+    );
+    let several = AppConfig::parse(&format!(
+        "{PROVIDERS}[models.'qwen/qwen3-4b']\nprovider = 'local'\n"
+    ))
+    .unwrap();
+    let error = several
+        .select_model(&[request(Some("local"), None)])
+        .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("qwen/qwen3, qwen/qwen3-4b"),
+        "{error:#}"
     );
     assert!(config
         .select_model(&[request(Some("missing"), None)])
@@ -152,7 +163,6 @@ fn presets_and_their_references_are_validated() {
         "[presets.hard]\nreasoning_effort = 'hight'",
         "[presets.odd]\nmodel = 'x'\nunknown = 1",
         "[agent]\npreset = 'quick'",
-        "[agent.roles]\ndefault = 'missing'",
         "[agent.roles]\nreview = 'missing'",
         "[agent.roles]\nplanner = 'default'",
         "[webhook.run]\npreset = 'missing'",
@@ -873,22 +883,21 @@ fn provider_changes_keep_the_rest_of_the_file() {
     assert!(config.providers["lan"].fallback.is_empty());
     assert!(!config.provider_enabled("lan"));
 
-    // `default` is [api], and its model is [agent].model.
+    // `default` is [api]; a provider has no model of its own.
     let default = with_provider_changes(
         text,
         "api",
         false,
-        &[
-            ("base_url", text_value("http://127.0.0.1:11434/v1")),
-            ("model", text_value("llama3")),
-        ],
+        &[("base_url", text_value("http://127.0.0.1:11434/v1"))],
     )
     .unwrap();
     assert!(
         default.contains("base_url = \"http://127.0.0.1:11434/v1\" # LM Studio"),
         "{default}"
     );
-    assert!(default.contains("[agent]\nmodel = \"llama3\""), "{default}");
+    let model =
+        with_provider_changes(text, "api", false, &[("model", text_value("llama3"))]).unwrap();
+    assert!(AppConfig::parse(&model).is_err(), "{model}");
     assert!(with_provider_changes(text, "api", false, &[("enabled", None)]).is_err());
     assert!(with_provider_changes(text, "api", true, &[]).is_err());
 }
@@ -902,7 +911,7 @@ fn provider_files_are_created_and_references_block_removal() {
         &path,
         "lan",
         true,
-        &[("model", Some(SettingValue::Text("qwen".into())))],
+        &[("base_url", Some(SettingValue::Text("http://lan/v1".into())))],
     )
     .unwrap();
     #[cfg(unix)]
@@ -915,7 +924,10 @@ fn provider_files_are_created_and_references_block_removal() {
         assert_eq!(mode & 0o777, 0o700);
     }
     let config = AppConfig::load(&path).unwrap();
-    assert_eq!(config.provider_model("lan"), Some("qwen"));
+    assert_eq!(
+        config.providers["lan"].base_url.as_deref(),
+        Some("http://lan/v1")
+    );
     // An invalid result is never written.
     assert!(update_provider(
         &path,
@@ -940,30 +952,45 @@ fn provider_files_are_created_and_references_block_removal() {
 }
 
 #[test]
-fn the_default_provider_brings_its_model_and_hides_an_unused_api() {
+fn the_earlier_default_provider_still_brings_its_model_and_hides_an_unused_api() {
+    // Written the earlier way: [agent] names the provider, and the provider
+    // its model and reviewer.
     let text = "[agent]\nmodel = 'gpt-main'\nprovider = 'lan'\n[providers.lan]\nmodel = 'qwen'\napproval_model = 'qwen-mini'\n[providers.bare]\n";
     let config = AppConfig::parse(text).unwrap();
     assert_eq!(config.default_provider(), "lan");
     let selection = config.select_model(&[]).unwrap();
     assert_eq!(selection.choice.provider, "lan");
     assert_eq!(selection.choice.model, "qwen");
-    assert_eq!(selection.approval_model.as_deref(), Some("qwen-mini"));
+    assert_eq!(config.agent.roles.approval.as_deref(), Some("qwen-mini"));
+    let reviewer = config
+        .select_role(&[], &selection.choice, "qwen-mini")
+        .unwrap();
+    assert_eq!(
+        (
+            reviewer.choice.provider.as_str(),
+            reviewer.choice.model.as_str()
+        ),
+        ("lan", "qwen-mini")
+    );
     // A default provider without a model uses [agent].model.
     let bare = AppConfig::parse(&text.replace("provider = 'lan'", "provider = 'bare'")).unwrap();
-    assert_eq!(bare.select_model(&[]).unwrap().choice.model, "gpt-main");
+    let selection = bare.select_model(&[]).unwrap();
+    assert_eq!(selection.choice.provider, "bare");
+    assert_eq!(selection.choice.model, "gpt-main");
 
     assert_eq!(
         config.listed_provider_names().collect::<Vec<_>>(),
         ["bare", "lan"]
     );
     // `api` is still selectable, and listed while something uses it.
+    // Nothing is registered for it, so the model stays.
     assert_eq!(
         config
             .select_model(&[request(Some("api"), None)])
             .unwrap()
             .choice
             .model,
-        "gpt-main"
+        "qwen"
     );
     let referenced = AppConfig::parse(&format!("{text}fallback = ['api']")).unwrap();
     assert_eq!(
@@ -980,7 +1007,7 @@ fn the_default_provider_brings_its_model_and_hides_an_unused_api() {
 
 #[test]
 fn renaming_api_moves_its_connection_to_a_named_provider() {
-    let text = "[api]\n# the subscription\nauth = 'chatgpt' # subscription\nmodels = ['gpt-5.6-luna']\ntimeout_secs = 30\n\n[agent]\nmodel = 'gpt-5.6-luna'\napproval_model = 'gpt-5.6-mini'\n\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\nfallback = ['api']\n\n[webhook.run]\nprovider = 'api'\n\n[automation.sources.s]\nkind = 'webhook'\n\n[[automation.rules]]\nname = 'review'\nrun = { provider = 'api' }\n";
+    let text = "[api]\n# the subscription\nauth = 'chatgpt' # subscription\nmodels = ['gpt-5.6-luna']\ntimeout_secs = 30\n\n[agent]\nmodel = 'gpt-5.6-luna'\n\n[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\nfallback = ['api']\n\n[webhook.run]\nprovider = 'api'\n\n[automation.sources.s]\nkind = 'webhook'\n\n[[automation.rules]]\nname = 'review'\nrun = { provider = 'api' }\n";
     let renamed = with_provider_renamed(text, "api", "chatgpt").unwrap();
     let config = AppConfig::parse(&renamed).unwrap();
     assert!(
@@ -993,8 +1020,10 @@ fn renaming_api_moves_its_connection_to_a_named_provider() {
         crate::infrastructure::openai::ApiAuth::Chatgpt
     );
     assert_eq!(chatgpt.models, ["gpt-5.6-luna"]);
-    assert_eq!(chatgpt.model.as_deref(), Some("gpt-5.6-luna"));
-    assert_eq!(chatgpt.approval_model.as_deref(), Some("gpt-5.6-mini"));
+    // The model of [agent] stays on the subscription.
+    assert_eq!(config.agent.settings.model, "gpt-5.6-luna");
+    assert_eq!(config.default_provider(), "chatgpt");
+    assert_eq!(config.provider_model("chatgpt"), Some("gpt-5.6-luna"));
     // Shared transport settings stay, and every reference follows.
     assert_eq!(config.api.timeout_secs, 30);
     assert_eq!(
@@ -1155,7 +1184,7 @@ fn the_settings_schema_names_every_key() {
 /// starts with its own reasoning effort.
 #[test]
 fn models_are_chosen_by_name_with_their_own_effort() {
-    let text = "[agent]\nmodel = 'gpt-main'\nreasoning_effort = 'medium'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen/qwen3-4b'\n[models.'qwen/qwen3-4b']\nprovider = 'lan'\nreasoning_effort = 'low'\ndescription = 'Quick'\n[models.'qwen3.8-27b']\nprovider = 'lan'\nreasoning_effort = 'high'\n[models.bare]\n[models.gpt-main]\nreasoning_effort = 'xhigh'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[presets.other]\nmodel = 'qwen3.8-27b'\n[agent.roles]\nreview = 'qwen3.8-27b'\n";
+    let text = "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[models.'qwen/qwen3-4b']\nprovider = 'lan'\nreasoning_effort = 'low'\ndescription = 'Quick'\n[models.'qwen3.8-27b']\nprovider = 'lan'\nreasoning_effort = 'high'\n[models.bare]\n[models.gpt-main]\nreasoning_effort = 'xhigh'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[presets.other]\nmodel = 'qwen3.8-27b'\n[agent.roles]\nreview = 'qwen3.8-27b'\n";
     let config = AppConfig::parse(text).unwrap();
     let chosen = |requests: &[ModelRequest]| choice(config.select_model(requests).unwrap());
     let preset = ModelRequest::preset;
@@ -1166,7 +1195,7 @@ fn models_are_chosen_by_name_with_their_own_effort() {
             Some(effort.to_string()),
         )
     };
-    // The model of [agent] has its own effort, over [agent]'s.
+    // The model of [agent] has its own effort.
     assert_eq!(chosen(&[]), named("api", "gpt-main", "xhigh"));
     // By name, as a preset: the provider, the model, and its effort.
     assert_eq!(
@@ -1180,7 +1209,7 @@ fn models_are_chosen_by_name_with_their_own_effort() {
     config.check_preset("qwen3.8-27b").unwrap();
     // Reached another way, the model still starts with its effort.
     assert_eq!(
-        chosen(&[request(Some("lan"), None)]),
+        chosen(&[request(Some("lan"), Some("qwen/qwen3-4b"))]),
         named("lan", "qwen/qwen3-4b", "low")
     );
     assert_eq!(
@@ -1243,7 +1272,7 @@ fn models_are_chosen_by_name_with_their_own_effort() {
         assert!(AppConfig::parse(text).is_err(), "{text}");
     }
     // A file without [models] chooses as before.
-    let plain = AppConfig::parse(PRESETS).unwrap();
+    let plain = AppConfig::parse("[presets.quick]\nmodel = 'x'").unwrap();
     assert!(plain.models.is_empty());
 
     // The page saves a model under its name, whatever is in it.
@@ -1450,7 +1479,7 @@ fn the_api_provider_is_saved_in_the_spelling_of_the_file() {
     };
 
     // The earlier spelling stays, with its comments.
-    let old = "# mine\n[api]\n# the LAN\nbase_url = \"http://127.0.0.1:1234/v1\" # LM Studio\ntimeout_secs = 30\n\n[providers.lan]\nmodel = \"qwen\"\n";
+    let old = "# mine\n[api]\n# the LAN\nbase_url = \"http://127.0.0.1:1234/v1\" # LM Studio\ntimeout_secs = 30\n\n[providers.lan]\ntimeout_secs = 5\n";
     let path = directory.path().join("old.toml");
     std::fs::write(&path, old).unwrap();
     let read = super::read_settings(&path).unwrap();
@@ -1497,12 +1526,15 @@ fn the_api_provider_is_saved_in_the_spelling_of_the_file() {
     });
     assert_eq!(text, "[agent]\nmodel = \"m\"\n");
 
-    // What [agent] holds for it is refused, not written.
+    // A key a provider does not have is not written.
     let path = directory.path().join("new.toml");
     let read = super::read_settings(&path).unwrap();
     let mut values = read.values.clone();
     values["providers"]["api"]["model"] = serde_json::json!("x");
-    assert!(super::save_settings(&path, &read.revision, &values).is_err());
+    values["feed"] = serde_json::json!({"enabled": false});
+    super::save_settings(&path, &read.revision, &values).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("model ="), "{text}");
 }
 
 /// `ano provider set api` and `rename api` work on either spelling.
@@ -1533,7 +1565,7 @@ fn the_api_provider_is_edited_in_either_spelling() {
         config.providers["lan"].base_url.as_deref(),
         Some("http://x/v1")
     );
-    assert_eq!(config.providers["lan"].model.as_deref(), Some("m"));
+    assert_eq!(config.provider_model("lan"), Some("m"));
     // What the others share stays with api.
     assert_eq!(config.api.timeout_secs, 30);
     assert_eq!(config.provider_settings("lan").unwrap().timeout_secs, 30);
@@ -1564,10 +1596,10 @@ fn settings_are_saved_without_touching_the_rest_of_the_file() {
         .unwrap()
         .remove("max_tool_rounds");
     values["memory"] = serde_json::json!({"enabled": false});
-    values["providers"]
-        .as_object_mut()
-        .unwrap()
-        .insert("cloud".into(), serde_json::json!({"model": "gpt-x"}));
+    values["providers"].as_object_mut().unwrap().insert(
+        "cloud".into(),
+        serde_json::json!({"base_url": "http://cloud/v1"}),
+    );
     values["mcp_servers"]
         .as_array_mut()
         .unwrap()
@@ -1580,7 +1612,10 @@ fn settings_are_saved_without_touching_the_rest_of_the_file() {
     assert!(!text.contains("max_tool_rounds"), "{text}");
     let config = AppConfig::parse(&text).unwrap();
     assert!(!config.memory.enabled);
-    assert_eq!(config.providers["cloud"].model.as_deref(), Some("gpt-x"));
+    assert_eq!(
+        config.providers["cloud"].base_url.as_deref(),
+        Some("http://cloud/v1")
+    );
     assert_eq!(config.mcp_servers.len(), 2);
     assert_eq!(config.mcp_servers[1].env_vars["TOKEN"], "MY_TOKEN");
 
@@ -1619,7 +1654,7 @@ fn settings_are_not_saved_over_a_change_made_elsewhere_or_when_invalid() {
     assert!(error.downcast_ref::<super::SettingsConflict>().is_some());
 
     let read = super::read_settings(&path).unwrap();
-    let invalid = serde_json::json!({"agent": {"provider": "missing"}});
+    let invalid = serde_json::json!({"agent": {"roles": {"review": "missing"}}});
     assert!(super::save_settings(&path, &read.revision, &invalid).is_err());
     let unknown = serde_json::json!({"agent": {"approval_mode": "sometimes"}});
     assert!(super::save_settings(&path, &read.revision, &unknown).is_err());
@@ -1712,4 +1747,29 @@ fn the_embedded_history_store_resolves_like_the_other_folders() {
         .resolve_paths(directory.path(), Some(home.path()))
         .unwrap();
     assert_eq!(config.history.store_dir, Some(home.path().join("store")));
+}
+
+/// The earlier spellings of the model a run uses are read as they are
+/// spelled now, and saving the settings writes them so.
+#[test]
+fn saving_settings_writes_the_model_choice_as_spelled_now() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let old = "[agent]\nmodel = 'gpt-main' # main\nprovider = 'lan'\nreasoning_effort = 'low'\n[providers.lan]\nbase_url = 'http://lan/v1'\nmodel = 'qwen'\n";
+    std::fs::write(&path, old).unwrap();
+    let read = super::read_settings(&path).unwrap();
+    assert_eq!(read.values["agent"]["model"], "qwen");
+    assert!(read.values["agent"].get("provider").is_none());
+    assert!(read.values["providers"]["lan"].get("model").is_none());
+    assert_eq!(read.values["models"]["qwen"]["provider"], "lan");
+    let before = AppConfig::parse(old).unwrap().select_model(&[]).unwrap();
+
+    super::save_settings(&path, &read.revision, &read.values).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("model = \"qwen\" # main"), "{text}");
+    assert!(!text.contains("provider = 'lan'"), "{text}");
+    assert!(!text.contains("model = 'qwen'"), "{text}");
+    let after = AppConfig::parse(&text).unwrap().select_model(&[]).unwrap();
+    assert_eq!(before.choice, after.choice);
+    assert_eq!(after.choice.reasoning_effort.as_deref(), Some("low"));
 }

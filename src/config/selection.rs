@@ -10,9 +10,8 @@ use crate::{
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-/// The name of the preset that stands for the settings of `[agent]` (with
-/// the preset of `[agent.roles].default`) and, in an unattended run, of its
-/// `run` settings.
+/// The name of the preset that stands for the model of `[agent]` and, in an
+/// unattended run, for its `run` settings.
 pub const DEFAULT_PRESET: &str = "default";
 
 /// A named set of a provider, a model, and a reasoning effort
@@ -119,8 +118,6 @@ impl From<&ModelChoice> for ModelRequest {
 pub struct ModelSelection {
     pub choice: ModelChoice,
     pub api: ApiSettings,
-    /// Reviewer model for `approval_mode = "auto"`; `None` uses the model.
-    pub approval_model: Option<String>,
 }
 
 impl ModelSelection {
@@ -275,54 +272,70 @@ impl AppConfig {
         })
     }
 
-    /// The provider runs use unless one is chosen: that of the preset in
-    /// `[agent.roles].default`, `[agent].provider`, or `api` without either.
+    /// The registered model or preset `[agent].model` names, if it names one.
+    pub fn agent_preset(&self) -> Option<&PresetSettings> {
+        self.presets.get(&self.agent.settings.model)
+    }
+
+    /// What `[agent].model` chooses: the registered model (or preset) of
+    /// that name, else that model on `api`.
+    fn agent_request(&self) -> ModelRequest {
+        let model = &self.agent.settings.model;
+        if self.presets.contains_key(model) {
+            ModelRequest::preset(model)
+        } else {
+            ModelRequest {
+                provider: Some(API_PROVIDER.into()),
+                model: Some(model.clone()),
+                ..ModelRequest::default()
+            }
+        }
+    }
+
+    /// The provider runs use unless one is chosen: that of the model of
+    /// `[agent]`, `api` when it names none.
     pub fn default_provider(&self) -> &str {
-        self.agent
-            .roles
-            .default
-            .as_deref()
-            .and_then(|name| self.presets.get(name))
+        self.agent_preset()
             .and_then(|preset| preset.provider.as_deref())
-            .or(self.agent.provider.as_deref())
             .unwrap_or(API_PROVIDER)
+    }
+
+    /// The model a layer that chooses the provider `name` alone runs, after
+    /// `current`: `current` when it is registered for the provider (see
+    /// `provider_models`), else the provider's model (see `provider_model`),
+    /// else `current` when none is registered. Fails when several are and
+    /// none of them comes first.
+    fn switched_model(&self, name: &str, current: &str) -> Result<Option<String>> {
+        let models = self.provider_models(name);
+        if models.is_empty() || models.contains(&current) {
+            return Ok(None);
+        }
+        match self.provider_model(name) {
+            Some(model) => Ok(Some(model.to_string())),
+            None => bail!(
+                "provider '{name}' has several registered models ({}); choose one of them as well",
+                models.join(", ")
+            ),
+        }
     }
 
     /// Resolve the provider, model, and reasoning effort of a run from
     /// `requests`, lowest precedence first (for example an automation
     /// rule's `run`, then the command line).
     ///
-    /// The settings of `[agent]` come first, then the preset of
-    /// `[agent.roles].default`. In each request, its preset applies first and its
-    /// own fields over it. A request that names a model uses it. A request
-    /// that names only a provider switches to that provider's model
-    /// (`[agent].model` for `api`) when it has one, and otherwise keeps the
-    /// model from lower layers. The effort is kept until a layer sets one,
-    /// or changes to a model that `[models]` gives an effort, which that
-    /// model then starts with (over `[agent].reasoning_effort` too).
+    /// The model of `[agent]` comes first. In each request, its preset
+    /// applies first and its own fields over it. A request that names a
+    /// model uses it. A request that names only a provider switches to the
+    /// model registered for it (see `switched_model`), and otherwise keeps
+    /// the model from lower layers. The effort is kept until a layer sets
+    /// one, or changes to a model that `[models]` gives an effort, which that
+    /// model then starts with.
     pub fn select_model(&self, requests: &[ModelRequest]) -> Result<ModelSelection> {
-        let base = ModelRequest {
-            provider: Some(
-                self.agent
-                    .provider
-                    .clone()
-                    .unwrap_or_else(|| API_PROVIDER.into()),
-            ),
-            reasoning_effort: self.agent.settings.reasoning_effort.clone(),
-            ..ModelRequest::default()
-        };
-        let default = ModelRequest::preset(
-            self.agent
-                .roles
-                .default
-                .as_deref()
-                .unwrap_or(DEFAULT_PRESET),
-        );
+        let base = self.agent_request();
         let mut provider = API_PROVIDER.to_string();
         let mut model = self.agent.settings.model.clone();
         let mut reasoning_effort = None;
-        let mut approval_model = self.agent.approval_model.clone();
-        for (index, request) in [&base, &default].into_iter().chain(requests).enumerate() {
+        for (index, request) in std::iter::once(&base).chain(requests).enumerate() {
             let preset = match request.preset.as_deref() {
                 None | Some(DEFAULT_PRESET) => None,
                 Some(name) => Some(self.preset(name)?),
@@ -340,13 +353,11 @@ impl AppConfig {
                 if let Some(name) = layer_provider {
                     self.provider_settings(name)?;
                     provider.clone_from(name);
-                    if let Some(default) = self.provider_model(name) {
-                        model = default.to_string();
+                    if layer_model.is_none() {
+                        if let Some(switched) = self.switched_model(name, &model)? {
+                            model = switched;
+                        }
                     }
-                    approval_model = match self.providers.get(name) {
-                        Some(settings) => settings.approval_model.clone(),
-                        None => self.agent.approval_model.clone(),
-                    };
                 }
                 if let Some(name) = layer_model {
                     if name.trim().is_empty() {
@@ -358,7 +369,6 @@ impl AppConfig {
                     validate_reasoning_effort("reasoning effort", effort)?;
                     reasoning_effort = Some(effort.clone());
                 }
-                // The effort of [agent] is for models without their own.
                 if (!asked && model != before) || index == 0 {
                     if let Some(effort) = self.model_effort(&provider, &model) {
                         reasoning_effort = Some(effort.to_string());
@@ -380,7 +390,6 @@ impl AppConfig {
                 model,
                 reasoning_effort,
             },
-            approval_model,
         })
     }
 

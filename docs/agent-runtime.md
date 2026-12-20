@@ -32,7 +32,6 @@
 | `max_tool_output_bytes` | 131072 | tool 出力（JSON のバイト数）の上限。超えた出力は先頭と末尾だけを残し、`truncated: true` と元のサイズを付けてモデルへ返します（4096 以上） |
 | `tool_discovery_limit` | 12 | `tool_search` 1回で有効化する tool 数。検索で読み込んだ tool は、この2倍まで残します |
 | `max_output_tokens` | なし | 各応答の出力トークン上限 |
-| `reasoning_effort` | なし | 推論モデルの `reasoning.effort`（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる）。CLI では `--reasoning-effort`、`ano chat` では `/effort`。モデルごとの既定値は [`[models]`](providers.md#モデルとロール) に書く |
 | `reasoning_summary` | なし | 推論の要約（`auto`・`concise`・`detailed`）。要約は `reasoning_summary` イベントとして進捗に表示 |
 | `project_instructions` | `["AGENTS.md"]` | instructions の末尾に追加する workspace 内のファイル（[プロジェクト指示](configuration.md#プロジェクト指示agentsmd)） |
 

@@ -182,10 +182,6 @@ pub struct ProviderSettings {
     pub timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
     pub stream: Option<bool>,
-    /// この接続先へ切り替えたときに使うモデル。省略時は切り替え前のモデルを使う。
-    pub model: Option<String>,
-    /// この接続先での `approval_mode = "auto"` の審査モデル。省略時は `model`。
-    pub approval_model: Option<String>,
     pub models: Vec<String>,
     pub allowed_models: Option<Vec<String>>,
     pub disabled_models: Vec<String>,
@@ -205,8 +201,6 @@ impl Default for ProviderSettings {
             timeout_secs: None,
             max_retries: None,
             stream: None,
-            model: None,
-            approval_model: None,
             models: Vec::new(),
             allowed_models: None,
             disabled_models: Vec::new(),

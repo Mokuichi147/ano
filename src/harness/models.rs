@@ -129,16 +129,13 @@ impl RunModels {
         let mut subagents = SubagentModels::default();
         subagents.set(DELEGATE_ROLE, role("delegate", roles.delegate.as_ref())?);
         subagents.set(REVIEW_ROLE, role("review", roles.review.as_ref())?);
-        // Without a preset, the reviewer is `approval_model` on the main
-        // provider, with the model's default effort.
+        // Without a model of its own, the reviewer is the main model, with
+        // the model's default effort.
         let approval = match role("approval", roles.approval.as_ref())? {
             Some(target) => target,
             None => ModelTarget {
                 client: Arc::clone(&main.client),
-                model: selection
-                    .approval_model
-                    .clone()
-                    .unwrap_or_else(|| selection.choice.model.clone()),
+                model: selection.choice.model.clone(),
                 reasoning_effort: None,
                 context_window: None,
             },

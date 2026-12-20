@@ -3,8 +3,7 @@
 
 use crate::{
     config::{
-        remove_provider, rename_provider, update_provider, use_provider, AppConfig, SettingValue,
-        API_PROVIDER,
+        remove_provider, rename_provider, update_provider, AppConfig, SettingValue, API_PROVIDER,
     },
     infrastructure::openai::{create_client, ApiAuth, ApiSettings, WireApi},
 };
@@ -29,8 +28,8 @@ enum ProviderCommand {
         #[command(flatten)]
         options: ProviderOptions,
     },
-    /// Change the settings of a provider. `api` is [providers.api] (or [api], its earlier spelling), and its model
-    /// is [agent].model.
+    /// Change the settings of a provider. `api` is [providers.api] (or [api],
+    /// its earlier spelling).
     Set {
         name: String,
         #[command(flatten)]
@@ -41,9 +40,6 @@ enum ProviderCommand {
     },
     /// Remove a provider from the config file.
     Remove { name: String },
-    /// Make a provider the default for runs that choose none
-    /// ([agent].provider). `api` returns to the provider used by default.
-    Use { name: String },
     /// Rename a provider and the references to it. Renaming `api` moves the
     /// connection of `api` to [providers.NEW].
     Rename { old: String, new: String },
@@ -73,12 +69,6 @@ struct ProviderOptions {
     /// Where the ChatGPT login is saved, for `--auth chatgpt`.
     #[arg(long, value_name = "PATH")]
     chatgpt_auth_file: Option<PathBuf>,
-    /// Model to use when switching to this provider.
-    #[arg(long)]
-    model: Option<String>,
-    /// Reviewer model for `approval_mode = "auto"` on this provider.
-    #[arg(long, value_name = "MODEL")]
-    approval_model: Option<String>,
     /// Providers to try in order while this one is unavailable. Replaces the
     /// current list; separate names with commas or repeat the option.
     #[arg(long, value_name = "PROVIDER", value_delimiter = ',')]
@@ -116,8 +106,6 @@ enum Field {
     WireApi,
     ApiKeyEnv,
     ChatgptAuthFile,
-    Model,
-    ApprovalModel,
     Fallback,
     TimeoutSecs,
     MaxRetries,
@@ -135,8 +123,6 @@ impl Field {
             Field::WireApi => "wire_api",
             Field::ApiKeyEnv => "api_key_env",
             Field::ChatgptAuthFile => "chatgpt_auth_file",
-            Field::Model => "model",
-            Field::ApprovalModel => "approval_model",
             Field::Fallback => "fallback",
             Field::TimeoutSecs => "timeout_secs",
             Field::MaxRetries => "max_retries",
@@ -196,8 +182,6 @@ impl ProviderOptions {
                 None => None,
             },
         );
-        push("model", text(&self.model));
-        push("approval_model", text(&self.approval_model));
         push(
             "fallback",
             (!self.fallback.is_empty()).then(|| SettingValue::List(self.fallback.clone())),
@@ -248,7 +232,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
             }
             changes.extend(unset.iter().map(|field| (field.key(), None)));
             if changes.is_empty() {
-                bail!("nothing to change; pass settings such as --base-url or --model, or --unset FIELD");
+                bail!("nothing to change; pass settings such as --base-url or --fallback, or --unset FIELD");
             }
             update_provider(config_path, &name, false, &changes)?;
             println!("Updated provider '{name}' in {}.", config_path.display());
@@ -260,30 +244,6 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
             }
             remove_provider(config_path, &name)?;
             println!("Removed provider '{name}' from {}.", config_path.display());
-            Ok(())
-        }
-        ProviderCommand::Use { name } => {
-            config.provider_settings(&name)?;
-            if let Some((preset, provider)) =
-                config.agent.roles.default.as_ref().and_then(|preset| {
-                    let provider = config.presets.get(preset)?.provider.as_ref()?;
-                    Some((preset, provider))
-                })
-            {
-                bail!("the default preset '{preset}' chooses provider '{provider}'; choose another with `ano preset role default NAME` (`default` for [agent]) first");
-            }
-            if !config.provider_enabled(&name) {
-                bail!("provider '{name}' is disabled; enable it with `ano provider enable {name}` first");
-            }
-            if config.default_provider() == name {
-                println!("Provider '{name}' is already the default.");
-                return Ok(());
-            }
-            use_provider(config_path, &name)?;
-            println!(
-                "Runs now use provider '{name}' unless one is chosen.\nSaved to {}.",
-                config_path.display()
-            );
             Ok(())
         }
         ProviderCommand::Rename { old, new } => {
@@ -310,21 +270,10 @@ fn toggle(config: &AppConfig, config_path: &Path, name: &str, enabled: bool) -> 
         bail!("the '{API_PROVIDER}' provider is always there and cannot be disabled; disable its models with `ano model disable` instead");
     }
     if !enabled && config.default_provider() == name {
-        match &config.agent.roles.default {
-            Some(preset)
-                if config
-                    .presets
-                    .get(preset)
-                    .is_some_and(|preset| preset.provider.is_some()) =>
-            {
-                bail!(
-                "provider '{name}' is the default through preset '{preset}'; choose another with `ano preset role default NAME` first"
-            )
-            }
-            _ => bail!(
-                "provider '{name}' is the default; choose another with `ano provider use NAME` first"
-            ),
-        }
+        bail!(
+            "provider '{name}' runs the model of [agent] ('{}'); choose another with `ano preset role default NAME` first",
+            config.agent.settings.model
+        );
     }
     if config.provider_enabled(name) == enabled {
         let state = if enabled { "enabled" } else { "disabled" };
@@ -436,13 +385,14 @@ fn format_providers(config: &AppConfig) -> String {
             "[ ]"
         };
         let mut line = format!("{mark} {name:width$}  {}", endpoint(&settings));
-        if let Some(model) = config.provider_model(name) {
-            line.push_str(&format!("  model {model}"));
-        }
         if config.default_provider() == name {
             line.push_str("  (default)");
         }
         lines.push(line);
+        let registered = config.provider_models(name);
+        if !registered.is_empty() {
+            lines.push(format!("    registered models: {}", registered.join(", ")));
+        }
         if let Some(allowed) = &settings.allowed_models {
             lines.push(format!("    allowed models: {}", allowed.join(", ")));
         }
@@ -461,7 +411,7 @@ fn format_providers(config: &AppConfig) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{model, provider, Cli, Command};
+    use super::super::{model, preset, provider, Cli, Command};
     use super::format_providers;
     use crate::config::AppConfig;
     use crate::infrastructure::openai::WireApi;
@@ -478,6 +428,7 @@ mod tests {
         match Cli::try_parse_from(all)?.command {
             Command::Provider(args) => provider::run(&config, path, args).await?,
             Command::Model(args) => model::run(&config, path, args).await?,
+            Command::Preset(args) => preset::run(&config, path, args).await?,
             _ => unreachable!(),
         }
         AppConfig::load(path)
@@ -505,20 +456,10 @@ mod tests {
 
         let config = provider(
             &path,
-            &[
-                "add",
-                "lan",
-                "--base-url",
-                &url,
-                "--model",
-                "qwen/qwen3",
-                "--fallback",
-                "api",
-            ],
+            &["add", "lan", "--base-url", &url, "--fallback", "api"],
         )
         .await
         .unwrap();
-        assert_eq!(config.provider_model("lan"), Some("qwen/qwen3"));
         assert_eq!(config.providers["lan"].fallback, ["api"]);
         assert!(provider(&path, &["add", "lan"]).await.is_err());
 
@@ -588,15 +529,16 @@ mod tests {
             WireApi::Responses
         );
         assert!(provider(&path, &["set", "lan"]).await.is_err());
-        assert!(
-            provider(&path, &["set", "lan", "--model", "x", "--unset", "model"])
-                .await
-                .is_err()
-        );
-        let config = provider(&path, &["set", "api", "--model", "gpt-x"])
+        assert!(provider(
+            &path,
+            &["set", "lan", "--fallback", "api", "--unset", "fallback"]
+        )
+        .await
+        .is_err());
+        // A provider has no model of its own: models choose providers.
+        assert!(provider(&path, &["set", "lan", "--model", "x"])
             .await
-            .unwrap();
-        assert_eq!(config.agent.settings.model, "gpt-x");
+            .is_err());
 
         let config = provider(&path, &["remove", "lan"]).await.unwrap();
         assert!(config.providers.is_empty());
@@ -677,34 +619,45 @@ mod tests {
         .unwrap();
         provider(
             &path,
-            &[
-                "add",
-                "mainpc",
-                "--base-url",
-                "http://127.0.0.1:9/v1",
-                "--model",
-                "qwen3.8-27b",
-            ],
+            &["add", "mainpc", "--base-url", "http://127.0.0.1:9/v1"],
         )
         .await
         .unwrap();
+        std::fs::write(
+            &path,
+            std::fs::read_to_string(&path).unwrap()
+                + "[models.'qwen3.8-27b']\nprovider = 'mainpc'\n",
+        )
+        .unwrap();
+        assert!(provider(&path, &["use", "mainpc"]).await.is_err());
 
-        let config = provider(&path, &["use", "mainpc"]).await.unwrap();
+        // The model of [agent] chooses the provider.
+        let config = ano(&path, &["preset", "role", "default", "qwen3.8-27b"])
+            .await
+            .unwrap();
         assert_eq!(config.default_provider(), "mainpc");
         assert!(provider(&path, &["disable", "mainpc"]).await.is_err());
         // Models go to the default provider unless --provider says otherwise.
         let config = model(&path, &["add", "extra-model"]).await.unwrap();
         assert_eq!(config.providers["mainpc"].models, ["extra-model"]);
-        let config = provider(&path, &["use", "api"]).await.unwrap();
+        let config = ano(&path, &["preset", "role", "default", "--unset"])
+            .await
+            .unwrap();
         assert_eq!(config.default_provider(), "api");
 
         let config = provider(&path, &["rename", "api", "chatgpt"])
             .await
             .unwrap();
+        // The main agent stays on the connection, with the built-in model
+        // since its own was unset.
         assert_eq!(config.default_provider(), "chatgpt");
         assert_eq!(
-            config.providers["chatgpt"].model.as_deref(),
-            Some("gpt-5.6-luna")
+            config.provider_model("chatgpt"),
+            Some(
+                crate::application::settings::AgentSettings::default()
+                    .model
+                    .as_str()
+            )
         );
         assert_eq!(
             config.listed_provider_names().collect::<Vec<_>>(),

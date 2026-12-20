@@ -10,7 +10,7 @@ use crate::{
     application::settings::REASONING_EFFORTS,
     config::{
         remove_preset, set_role_preset, update_preset, AppConfig, ModelRequest, PresetSettings,
-        SettingValue, API_PROVIDER, DEFAULT_PRESET,
+        SettingValue, DEFAULT_PRESET,
     },
 };
 use anyhow::{bail, Result};
@@ -52,15 +52,16 @@ enum PresetCommand {
     },
     /// Remove a preset from the config file.
     Remove { name: String },
-    /// Choose the preset of a role ([agent.roles]). `default` is the main
-    /// agent's for runs that choose none; the other roles without one use the
-    /// main agent's provider, model, and effort.
+    /// Choose the registered model (or preset) of a role. `default` is the
+    /// main agent's for runs that choose none ([agent].model); the other
+    /// roles ([agent.roles]) without one use the main agent's provider,
+    /// model, and effort.
     Role {
         #[arg(value_enum)]
         role: Role,
-        /// The preset. For the default role, `default` is the settings of
-        /// [agent]; for the others, it is the run's configured provider,
-        /// model, and effort, even after `ano chat` switched away from them.
+        /// The registered model or preset. For the roles besides `default`,
+        /// `default` is the run's configured provider, model, and effort,
+        /// even after `ano chat` switched away from them.
         #[arg(required_unless_present = "unset")]
         preset: Option<String>,
         /// Remove the role's preset.
@@ -107,7 +108,7 @@ impl Field {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Role {
-    /// The main agent, for runs that choose no preset.
+    /// The main agent, for runs that choose no model ([agent].model).
     Default,
     /// Sub-agents started by delegate_task.
     Delegate,
@@ -213,24 +214,26 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: PresetArgs
             unset,
         } => {
             let key = role.key();
-            // The default role's `default` is [agent] itself: no preset.
-            let preset = preset
-                .filter(|_| !unset)
-                .filter(|preset| role != Role::Default || preset != DEFAULT_PRESET);
+            let preset = preset.filter(|_| !unset);
             if let Some(preset) = &preset {
-                config.check_preset(preset)?;
                 if role == Role::Default {
+                    if preset == DEFAULT_PRESET {
+                        bail!("'{DEFAULT_PRESET}' is the model of [agent] itself; name a model of [models]");
+                    }
+                    config.preset(preset)?;
                     config.select_model(&[ModelRequest::preset(preset)])?;
+                } else {
+                    config.check_preset(preset)?;
                 }
             }
             set_role_preset(config_path, key, preset.as_deref())?;
             match (preset, role) {
                 (Some(preset), Role::Default) => {
-                    println!("Runs now use preset '{preset}' unless one is chosen.")
+                    println!("Runs now use '{preset}' unless one is chosen.")
                 }
-                (Some(preset), _) => println!("The {key} role now uses preset '{preset}'."),
+                (Some(preset), _) => println!("The {key} role now uses '{preset}'."),
                 (None, Role::Default) => {
-                    println!("Runs now use the settings of [agent] unless a preset is chosen.")
+                    println!("Runs now use the built-in model unless one is chosen.")
                 }
                 (None, _) => println!("The {key} role now uses the main agent's model."),
             }
@@ -292,7 +295,7 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
         }
     };
     if name == DEFAULT_PRESET {
-        bail!("'{DEFAULT_PRESET}' is the settings of [agent]; choose a preset for runs with `ano preset role default NAME`");
+        bail!("'{DEFAULT_PRESET}' is the model of [agent]; choose it with `ano preset role default NAME`");
     }
     if config.models.contains_key(&name) {
         bail!("'{name}' is a model of [models], not a preset; change [models.\"{name}\"] in the config file or in the settings of `ano web`");
@@ -326,13 +329,12 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
     // [agent], so its models are offered.
     let listed = provider
         .clone()
-        .or_else(|| config.agent.provider.clone())
-        .unwrap_or_else(|| API_PROVIDER.to_string());
+        .unwrap_or_else(|| config.default_provider().to_string());
     let unset_model = match config
         .provider_model(&listed)
         .filter(|_| provider.is_some())
     {
-        Some(model) => format!("(not set: the provider's model, {model})"),
+        Some(model) => format!("(not set: the model registered for the provider, {model})"),
         None => "(not set: keep the model chosen under the preset)".to_string(),
     };
     let settings = config.provider_settings(&listed)?;
@@ -442,6 +444,9 @@ fn preset_changes(
 /// and the automation rules.
 fn users_of(config: &AppConfig, name: &str) -> Vec<String> {
     let mut users = Vec::new();
+    if config.agent.settings.model == name {
+        users.push("agent.model".to_string());
+    }
     for (role, preset) in config.agent.roles.iter() {
         if preset == Some(name) {
             users.push(format!("agent.roles.{role}"));
@@ -471,19 +476,19 @@ fn format_presets(config: &AppConfig) -> String {
         .chain(config.presets.keys().map(String::as_str))
         .collect();
     let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
-    // `default` is what runs use unless they choose: [agent] with its preset.
+    // `default` is what runs use unless they choose: the model of [agent].
     let mut default = match config.select_model(&[]) {
         Ok(selection) => format!("{DEFAULT_PRESET:width$}  {}", selection.describe()),
         Err(error) => format!("{DEFAULT_PRESET:width$}  (unusable: {error:#})"),
     };
-    match &config.agent.roles.default {
-        Some(preset) => default.push_str(&format!("  ([agent] with preset '{preset}')")),
-        None => default.push_str("  ([agent])"),
-    }
+    default.push_str(&format!(
+        "  ([agent].model '{}')",
+        config.agent.settings.model
+    ));
     let mut lines = vec![default];
     for (name, preset) in &config.presets {
         let mut line = format!("{name:width$}  {}", preset.summary());
-        if config.agent.roles.default.as_ref() == Some(name) {
+        if config.agent.settings.model == *name {
             line.push_str("  (default)");
         }
         if let Some(description) = &preset.description {
@@ -491,18 +496,14 @@ fn format_presets(config: &AppConfig) -> String {
         }
         lines.push(line);
     }
-    let roles: Vec<String> = config
-        .agent
-        .roles
-        .iter()
-        .map(|(role, preset)| {
-            let unset = if role == "default" {
-                "([agent])"
-            } else {
-                "(main agent's model)"
-            };
-            format!("  {role:8}  {}", preset.unwrap_or(unset))
-        })
+    let roles: Vec<String> =
+        std::iter::once(format!(
+            "  {:8}  {}",
+            "default", config.agent.settings.model
+        ))
+        .chain(config.agent.roles.iter().map(|(role, preset)| {
+            format!("  {role:8}  {}", preset.unwrap_or("(main agent's model)"))
+        }))
         .collect();
     lines.push(format!("\nroles:\n{}", roles.join("\n")));
     lines.join("\n")
@@ -561,7 +562,7 @@ mod tests {
         let path = directory.path().join("config.toml");
         std::fs::write(
             &path,
-            "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n",
+            "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n",
         )
         .unwrap();
 
@@ -616,7 +617,7 @@ mod tests {
         assert_eq!(config.presets["quick"].description, None);
 
         let config = preset(&path, &["role", "default", "quick"]).await.unwrap();
-        assert_eq!(config.agent.roles.default.as_deref(), Some("quick"));
+        assert_eq!(config.agent.settings.model, "quick");
         assert_eq!(config.default_provider(), "lan");
         let selection = config.select_model(&[]).unwrap();
         assert_eq!(selection.choice.model, "qwen-4b");
@@ -635,11 +636,14 @@ mod tests {
         preset(&path, &["role", "delegate", "--unset"])
             .await
             .unwrap();
-        // The default role's `default` is [agent] without a preset.
-        let config = preset(&path, &["role", "default", "default"])
+        // The default role's `default` would be itself.
+        assert!(preset(&path, &["role", "default", "default"])
+            .await
+            .is_err());
+        let config = preset(&path, &["role", "default", "--unset"])
             .await
             .unwrap();
-        assert_eq!(config.agent.roles.default, None);
+        assert_ne!(config.agent.settings.model, "quick");
         assert!(
             preset(&path, &["edit", "quick"]).await.is_err(),
             "needs a terminal"
