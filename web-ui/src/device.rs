@@ -1,7 +1,8 @@
-//! What only the iOS app has: the page of its connection (where ano sends
-//! the model's requests, with the API key in the keychain) and of reading
-//! replies aloud, the voice buttons beside the composer, and the page shown
-//! when ano cannot start.
+//! What only the iOS app has: the first page, of the connection (where ano
+//! sends the model's requests, with the API key in the keychain) and of
+//! reading replies aloud, before a config file exists; what the settings page
+//! uses of them later (the keychain, reading aloud); and the voice buttons
+//! beside the composer.
 
 use crate::{
     api,
@@ -61,7 +62,7 @@ impl Kind {
 }
 
 /// `192.168.1.10:1234` and the like, as the URL of an API.
-fn normalized(address: &str) -> Result<String, String> {
+pub fn normalized(address: &str) -> Result<String, String> {
     let mut text = address.trim().to_string();
     if !text.is_empty() && !text.contains("://") {
         text = format!("http://{text}");
@@ -81,9 +82,32 @@ fn normalized(address: &str) -> Result<String, String> {
     })
 }
 
+/// The API keys in the keychain, by environment variable.
+pub fn load_keys() -> serde_json::Map<String, Value> {
+    host::native(json!({"op": "keychain.load"}))
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Keep `keys` in the keychain, in place of what it held.
+pub fn save_keys(keys: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let saved = host::native(json!({"op": "keychain.save", "values": Value::Object(keys.clone())}));
+    match saved["error"].as_str() {
+        Some(error) => Err(error.to_string()),
+        None => Ok(()),
+    }
+}
+
+/// Start ano again with the config file and the API keys of the keychain,
+/// which it reads from its environment only when it starts.
+pub async fn restart() -> Result<(), String> {
+    let keys = Value::Object(load_keys());
+    host::restart(Some(host::strings(&keys)), false).await
+}
+
 struct Connection {
     app: Rc<App>,
-    first_run: bool,
     kind: ComboBox,
     local: Stack,
     address: TextInput,
@@ -99,9 +123,9 @@ struct Connection {
     keys: RefCell<serde_json::Map<String, Value>>,
 }
 
-/// The page of the app's own settings. `first_run`: no config file exists
-/// yet, so the page says where to start.
-pub async fn show(app: &Rc<App>, first_run: bool) {
+/// The page shown when no config file exists yet: where to start, with the
+/// connection and reading aloud. Later the settings page holds them.
+pub async fn show_first_run(app: &Rc<App>) {
     let view = app.begin_view();
     let settings = api::get("/api/settings").await;
     if !app.is_view(view) {
@@ -109,25 +133,14 @@ pub async fn show(app: &Rc<App>, first_run: bool) {
     }
     let built = settings
         .map_err(|error| naui::Error::new("read the settings", error))
-        .and_then(|settings| build(app, &settings, first_run));
+        .and_then(|settings| build(app, &settings));
     match built {
         Ok(page) => app.put_page(&page, crate::app::PAGE_WIDTH),
         Err(error) => crate::failure::show_failure(app, &error.to_string()),
     }
 }
 
-/// The button on the settings page that opens this page.
-pub fn entry(app: &Rc<App>) -> naui::Result<Button> {
-    let button = app.ui.button("接続先と読み上げ…")?;
-    let app = Rc::clone(app);
-    button.on_click(move || {
-        let app = Rc::clone(&app);
-        app.clone().spawn(async move { show(&app, false).await });
-    });
-    Ok(button)
-}
-
-fn build(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<Stack> {
+fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
     page.set_spacing(12.0);
@@ -136,15 +149,10 @@ fn build(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<Stack
     let heading = ui.label("接続先と読み上げ")?;
     heading.set_style(TextStyle::Title);
     page.append(&heading);
-    if first_run {
-        let intro = ui.label(
-            "ano が使う AI の接続先を設定してください。同じネットワークの LM Studio や Ollama、または OpenAI・Claude の API を使えます。",
-        )?;
-        intro.set_wrap(true);
-        page.append(&intro);
-    }
-    page.append(&connection(app, settings, first_run)?);
-    page.append(&speech(app)?);
+    page.append(&connection(app, settings)?);
+    let (frame, section) = section(app, "読み上げ")?;
+    section.append(&speech(app)?);
+    page.append(&frame);
     Ok(page)
 }
 
@@ -160,15 +168,7 @@ fn section(app: &App, title: &str) -> naui::Result<(naui::Group, Stack)> {
     Ok((frame, section))
 }
 
-fn note(app: &App, text: &str) -> naui::Result<Label> {
-    let label = app.ui.label(text)?;
-    label.set_wrap(true);
-    label.set_style(TextStyle::Caption);
-    label.set_color(TextColor::Secondary);
-    Ok(label)
-}
-
-fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<naui::Group> {
+fn connection(app: &Rc<App>, settings: &Value) -> naui::Result<naui::Group> {
     let ui = &app.ui;
     let values = &settings["values"];
     let (frame, section) = section(app, "接続先")?;
@@ -184,15 +184,17 @@ fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<
     let address = ui.text_input("")?;
     address.set_placeholder("192.168.1.10:1234");
     let chat_completions = ui.checkbox("Chat Completions API を使う")?;
+    address.set_tooltip(Some(
+        "同じネットワークの LM Studio（1234）や Ollama（11434）などのアドレス。サーバー側で、ほかの機器からの接続を許可してください",
+    ));
     local.append(&address);
     local.append(&chat_completions);
-    local.append(&note(
-        app,
-        "同じネットワークの LM Studio（1234）や Ollama（11434）などに接続します。サーバー側で、ほかの機器からの接続を許可してください。",
-    )?);
     section.append(&local);
 
     let key = ui.password_input()?;
+    key.set_tooltip(Some(
+        "API キーはこの端末のキーチェーンに保存し、端末の外へは移しません",
+    ));
     section.append(&key);
 
     let model_heading = ui.label("モデル")?;
@@ -216,15 +218,9 @@ fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<
     status.set_wrap(true);
     status.set_selectable(true);
     section.append(&status);
-    section.append(&note(
-        app,
-        "API キーはこの端末のキーチェーンに保存し、端末の外へは移しません。",
-    )?);
 
-    let keys = host::native(json!({"op": "keychain.load"}));
     let this = Rc::new(Connection {
         app: Rc::clone(app),
-        first_run,
         kind: kind.clone(),
         local,
         address,
@@ -236,7 +232,7 @@ fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<
         save: save.clone(),
         fetch: fetch.clone(),
         status,
-        keys: RefCell::new(keys.as_object().cloned().unwrap_or_default()),
+        keys: RefCell::new(load_keys()),
     });
     // Until there is a config file, start from a local AI.
     let current = if settings["exists"] == true {
@@ -277,7 +273,7 @@ fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<
             this.app.clone().spawn(async move {
                 if this.save().await {
                     // ano started again: follow it from the start.
-                    crate::platform::reload();
+                    this.app.reload();
                 }
             });
         }
@@ -432,12 +428,8 @@ impl Connection {
                 keys.insert(kind.key_name().into(), json!(key));
             }
         }
-        let keys = Value::Object(self.keys.borrow().clone());
-        let saved = host::native(json!({"op": "keychain.save", "values": keys}));
-        if let Some(error) = saved["error"].as_str() {
-            return Err(error.to_string());
-        }
-        host::restart(Some(host::strings(&keys)), false).await
+        save_keys(&self.keys.borrow())?;
+        restart().await
     }
 
     async fn fetch_models(&self) {
@@ -484,12 +476,10 @@ impl Connection {
         );
         self.models.set_visible(!listed.is_empty());
         *self.listed.borrow_mut() = listed;
-        if self.first_run {
-            self.set_status(
-                "モデルを選んだら「保存して使い始める」を押してください",
-                TextColor::Secondary,
-            );
-        }
+        self.set_status(
+            "モデルを選んだら「保存して使い始める」を押してください",
+            TextColor::Secondary,
+        );
     }
 }
 
@@ -515,9 +505,14 @@ struct Speech {
 
 const SAMPLE: &str = "こんにちは。anoです。今日は何をしましょうか。";
 
-fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
+/// What reading aloud is set with, in a stack: on the first page and in
+/// the settings. A change takes effect at once, as it is the device's own,
+/// not the config file's.
+pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
     let ui = &app.ui;
-    let (frame, section) = section(app, "読み上げ")?;
+    let section = ui.stack(Orientation::Vertical)?;
+    section.set_spacing(8.0);
+    section.set_align(Align::Fill);
     let model = ui.label("")?;
     model.set_wrap(true);
     let progress = ui.progress_bar()?;
@@ -525,6 +520,9 @@ fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
     let model_buttons = ui.flow()?;
     model_buttons.set_spacing(8.0, 8.0);
     let prepare = ui.button("")?;
+    prepare.set_tooltip(Some(
+        "音声はこの端末の中で合成します。約 1.5 GB の通信と空き容量が必要です",
+    ));
     let cancel = ui.button("中止")?;
     model_buttons.append(&prepare);
     model_buttons.append(&cancel);
@@ -533,10 +531,6 @@ fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
     section.append(&progress);
     section.append(&model_buttons);
     section.append(&automatic);
-    section.append(&note(
-        app,
-        "音声はこの端末の中で合成します。モデルの取得には約 1.5 GB の通信と空き容量が必要です。",
-    )?);
 
     let voice_heading = ui.label("声")?;
     voice_heading.set_style(TextStyle::Heading);
@@ -544,6 +538,9 @@ fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
     let voice = ui.combo_box()?;
     section.append(&voice);
     let add = ui.file_picker("参照音声を追加…")?;
+    add.set_tooltip(Some(
+        "使用許可のある 3〜10 秒ほどの音声を使ってください。ファイルアプリの「ano › Voices」にも置けます",
+    ));
     section.append(&add);
     let instructions = ui.text_input("")?;
     instructions.set_placeholder("話し方の指示（例: 落ち着いた話し方。）");
@@ -555,10 +552,6 @@ fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
     section.append(&speed);
     let try_out = ui.button("試しに読み上げる")?;
     section.append(&try_out);
-    section.append(&note(
-        app,
-        "参照音声には、使用許可のある 3〜10 秒ほどの音声を使ってください。参照音声のある声では、返答の途中から文ごとに読み始めます。無い声では、返答が終わってからまとめて読みます。ファイルアプリの「ano › Voices」にも置けます。",
-    )?);
 
     let this = Rc::new(Speech {
         model,
@@ -637,7 +630,7 @@ fn speech(app: &Rc<App>) -> naui::Result<naui::Group> {
             });
         }
     });
-    Ok(frame)
+    Ok(section)
 }
 
 impl Speech {
@@ -809,7 +802,7 @@ pub fn toggle_reading(ui: &naui::Ui) {
     if automatic && state["phase"] == "notInstalled" {
         if let Ok(dialog) = ui.dialog("読み上げのモデルがありません") {
             dialog.set_message(
-                "設定の「接続先と読み上げ」で、読み上げのモデル（約 1.5 GB）を取得すると読み上げます。",
+                "設定の「この端末 › 読み上げ」で、読み上げのモデル（約 1.5 GB）を取得すると読み上げます。",
             );
             dialog.open();
         }
