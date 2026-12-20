@@ -30,19 +30,28 @@ pub fn connect_provider(config: &AppConfig, name: &str) -> Result<Arc<dyn Respon
             continue;
         }
         let fallback = config.provider_settings(next)?;
-        let model = config.provider_model(next).map(str::to_string);
-        if model
-            .as_ref()
-            .is_some_and(|model| !fallback.model_filter().is_enabled(model))
-        {
-            continue;
-        }
+        let filter = fallback.model_filter();
+        // The provider's model, else the first registered one it enables.
+        let serves: Vec<String> = config
+            .provider_models(next)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let model = match config.provider_model(next) {
+            Some(model) if !filter.is_enabled(model) => continue,
+            Some(model) => Some(model.to_string()),
+            None => serves
+                .iter()
+                .find(|model| filter.is_enabled(model))
+                .cloned(),
+        };
         match create_client(&fallback) {
             Ok(client) => fallbacks.push(FallbackTarget {
                 name: next.clone(),
                 client,
                 model,
-                models: fallback.model_filter(),
+                models: filter,
+                serves,
             }),
             Err(error) => {
                 eprintln!("warning: skipped fallback provider '{next}' of '{name}': {error:#}")

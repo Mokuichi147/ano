@@ -8,9 +8,9 @@
 //! each change to it, moves them: the main agent's choice to `[agent].model`,
 //! registering its model under `[models]` when no entry has it, and the
 //! reviewer of the provider in use to `[agent.roles].approval`. A provider's
-//! model stays a choice, under `[models]` when no entry has it. A reviewer
-//! of a provider not in use, and the effort of `[agent]` under a preset of
-//! `[agent.roles].default`, had no effect and are dropped.
+//! model stays a choice, under `[models]` when no entry has it, and presets
+//! and `run` tables that chose the provider alone name it. A reviewer of a
+//! provider not in use had no effect and is dropped.
 
 use super::API_PROVIDER;
 use crate::application::settings::AgentSettings;
@@ -99,28 +99,30 @@ pub(super) fn settle_model_choice(document: &mut DocumentMut) -> Result<bool> {
             .unwrap_or_default()
     };
     // The main agent: the preset of the default role over [agent], else the
-    // model of [agent]'s provider (that of [agent] for `api`).
-    // A preset of the default role that names no model applied over [agent].
+    // model of [agent]'s provider (that of [agent] for `api`). What the
+    // preset leaves out came from [agent]: when [agent] gave it something,
+    // the model is registered with what it gave.
     let mut provider = provider;
     let mut effort = effort;
+    let mut chosen_model = None;
     let default = match default {
-        Some(name) => match document
-            .get("presets")
-            .and_then(|presets| presets.get(&name))
-        {
-            Some(preset)
-                if preset.get("model").is_none()
-                    && document
-                        .get("models")
-                        .and_then(|models| models.get(&name))
-                        .is_none() =>
-            {
-                let text = |key: &str| preset.get(key).and_then(Item::as_str).map(str::to_string);
-                provider = text("provider").unwrap_or(provider);
-                effort = text("reasoning_effort").or(effort);
-                None
+        Some(name) => match entry(document, &name) {
+            Some((own_model, own_provider, own_effort)) => {
+                let inherits = own_model.is_none()
+                    || (own_provider.is_none() && provider != API_PROVIDER)
+                    || (own_effort.is_none() && effort.is_some());
+                if inherits {
+                    provider = own_provider.unwrap_or(provider);
+                    effort = own_effort.or(effort);
+                    chosen_model = own_model;
+                    None
+                } else {
+                    Some(name)
+                }
             }
-            _ => Some(name),
+            None => bail!(
+                "agent.roles.default names '{name}', which is not a model of [models] or a preset"
+            ),
         },
         None => None,
     };
@@ -131,11 +133,12 @@ pub(super) fn settle_model_choice(document: &mut DocumentMut) -> Result<bool> {
             in_use
         }
         None => {
-            let model = match (provider.as_str(), switched_to(&provider).0) {
-                (API_PROVIDER, _) | (_, None) => {
-                    model.unwrap_or_else(|| AgentSettings::default().model)
-                }
-                (_, Some(model)) => model,
+            let model = match (chosen_model, provider.as_str(), switched_to(&provider).0) {
+                (Some(model), _, _) => model,
+                (None, API_PROVIDER, _) | (None, _, None) => model
+                    .clone()
+                    .unwrap_or_else(|| AgentSettings::default().model),
+                (None, _, Some(model)) => model,
             };
             // A name of [models] was the model itself on `api`.
             let taken = ["models", "presets"].iter().any(|table| {
@@ -171,7 +174,75 @@ pub(super) fn settle_model_choice(document: &mut DocumentMut) -> Result<bool> {
             register(document, name, model, None)?;
         }
     }
+    // A preset or a `run` that chose a provider alone switched to its model
+    // (that of [agent] for `api`): it now names it.
+    let switched_model = |name: &str| match name {
+        API_PROVIDER => Some(
+            model
+                .clone()
+                .unwrap_or_else(|| AgentSettings::default().model),
+        ),
+        name => switched_to(name).0,
+    };
+    let fill = |table: &mut dyn TableLike| {
+        if table.get("model").is_some() {
+            return;
+        }
+        let Some(name) = table.get("provider").and_then(Item::as_str) else {
+            return;
+        };
+        if let Some(model) = switched_model(name) {
+            table.insert("model", toml_edit::value(model));
+        }
+    };
+    let root = document.as_table_mut();
+    if let Some(presets) = root.get_mut("presets").and_then(Item::as_table_like_mut) {
+        for (_, preset) in presets.iter_mut() {
+            if let Some(preset) = preset.as_table_like_mut() {
+                fill(preset);
+            }
+        }
+    }
+    if let Some(run) = root
+        .get_mut("webhook")
+        .and_then(|webhook| webhook.get_mut("run"))
+        .and_then(Item::as_table_like_mut)
+    {
+        fill(run);
+    }
+    if let Some(rules) = root
+        .get_mut("automation")
+        .and_then(|automation| automation.get_mut("rules"))
+        .and_then(Item::as_array_of_tables_mut)
+    {
+        for rule in rules.iter_mut() {
+            if let Some(run) = rule.get_mut("run").and_then(Item::as_table_like_mut) {
+                fill(run);
+            }
+        }
+    }
     Ok(true)
+}
+
+/// The model, provider, and effort of the registered model or preset `name`.
+#[allow(clippy::type_complexity)]
+pub(super) fn entry(
+    document: &DocumentMut,
+    name: &str,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let text = |item: &Item, key: &str| item.get(key).and_then(Item::as_str).map(str::to_string);
+    if let Some(item) = document.get("models").and_then(|models| models.get(name)) {
+        let (model, provider) = model_entry(document, name, item);
+        return Some((Some(model), provider, text(item, "reasoning_effort")));
+    }
+    let preset = document
+        .get("presets")
+        .and_then(|presets| presets.get(name))?;
+    Some((
+        text(preset, "model"),
+        text(preset, "provider"),
+        text(preset, "reasoning_effort"),
+    ))
 }
 
 /// Remove `key` from `table` (named `name` in errors) and return its text.
@@ -257,6 +328,18 @@ pub(super) fn register(
     model: &str,
     effort: Option<&str>,
 ) -> Result<String> {
+    register_in(document, provider, model, effort, false)
+}
+
+/// [`register`]; with `pinned`, an entry of `[models]` that names no
+/// provider (and so runs on any) is not one for `provider`.
+pub(super) fn register_in(
+    document: &mut DocumentMut,
+    provider: &str,
+    model: &str,
+    effort: Option<&str>,
+    pinned: bool,
+) -> Result<String> {
     let effort_of = |entry: &Item| {
         entry
             .get("reasoning_effort")
@@ -268,7 +351,10 @@ pub(super) fn register(
     if let Some(models) = document.get("models").and_then(Item::as_table_like) {
         for (name, entry) in models.iter() {
             let (id, own) = model_entry(document, name, entry);
-            let on_provider = own.as_deref().unwrap_or(provider) == provider;
+            let on_provider = match own.as_deref() {
+                Some(own) => own == provider,
+                None => !pinned,
+            };
             // The effort of a model of [models] was over that of [agent].
             if id == model && on_provider {
                 found = Some((name.to_string(), effort_of(entry).is_none()));
@@ -406,6 +492,38 @@ mod tests {
             document["agent"]["roles"]["approval"].as_str(),
             Some("judge")
         );
+    }
+
+    #[test]
+    fn a_default_preset_keeps_what_it_took_from_agent() {
+        let text = "[agent]\nprovider = 'lan'\nreasoning_effort = 'high'\n[agent.roles]\ndefault = 'big'\n[providers.lan]\n[presets.big]\nmodel = 'qwen-72b'\n";
+        let document: DocumentMut = settled(text).parse().unwrap();
+        assert_eq!(document["agent"]["model"].as_str(), Some("qwen-72b"));
+        assert_eq!(
+            document["models"]["qwen-72b"]["provider"].as_str(),
+            Some("lan")
+        );
+        assert_eq!(
+            document["models"]["qwen-72b"]["reasoning_effort"].as_str(),
+            Some("high")
+        );
+        // One that names nothing was an error, and stays one.
+        let dangling = "[agent.roles]\ndefault = 'missing'\n";
+        assert!(settle_model_choice_text(dangling).is_err());
+    }
+
+    #[test]
+    fn a_provider_chosen_alone_names_the_model_it_switched_to() {
+        let text = "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nmodel = 'qwen'\n[presets.quick]\nprovider = 'lan'\nreasoning_effort = 'low'\n[presets.cloud]\nprovider = 'api'\n[webhook.run]\nprovider = 'lan'\n[[automation.rules]]\nname = 'r'\nrun = { provider = 'lan', model = 'own' }\n";
+        let document: DocumentMut = settled(text).parse().unwrap();
+        assert_eq!(document["presets"]["quick"]["model"].as_str(), Some("qwen"));
+        assert_eq!(
+            document["presets"]["cloud"]["model"].as_str(),
+            Some("gpt-main")
+        );
+        assert_eq!(document["webhook"]["run"]["model"].as_str(), Some("qwen"));
+        let rule = &document["automation"]["rules"][0];
+        assert_eq!(rule["run"]["model"].as_str(), Some("own"));
     }
 
     #[test]

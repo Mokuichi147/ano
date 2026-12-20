@@ -1569,6 +1569,15 @@ fn the_api_provider_is_edited_in_either_spelling() {
     // What the others share stays with api.
     assert_eq!(config.api.timeout_secs, 30);
     assert_eq!(config.provider_settings("lan").unwrap().timeout_secs, 30);
+    // A model of [agent] registered without a provider ran on `api`, and
+    // now runs on the provider that took its connection.
+    let text = "[providers.api]\nauth = 'chatgpt'\n[agent]\nmodel = 'gpt-main'\n[models.gpt-main]\nreasoning_effort = 'high'\n";
+    let renamed = with_provider_renamed(text, "api", "chatgpt").unwrap();
+    let config = AppConfig::parse(&renamed).unwrap();
+    let selection = config.select_model(&[]).unwrap();
+    assert_eq!(selection.choice.provider, "chatgpt", "{renamed}");
+    assert_eq!(selection.choice.model, "gpt-main");
+    assert_eq!(selection.choice.reasoning_effort.as_deref(), Some("high"));
     // Nothing left of it: no empty table.
     let renamed =
         with_provider_renamed("[providers.api]\nbase_url = 'http://x/v1'\n", "api", "lan").unwrap();

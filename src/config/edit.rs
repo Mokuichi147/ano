@@ -348,23 +348,24 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
                 || crate::application::settings::AgentSettings::default().model,
                 str::to_string,
             );
-        if !registered(&document, &model) {
-            let name = super::migrate::register(&mut document, new, &model, None)?;
+        // Unregistered, or registered without a provider, it ran on `api`.
+        let pinned = match super::migrate::entry(&document, &model) {
+            None => Some(super::migrate::register(&mut document, new, &model, None)?),
+            Some((Some(id), None, effort)) => Some(super::migrate::register_in(
+                &mut document,
+                new,
+                &id,
+                effort.as_deref(),
+                true,
+            )?),
+            Some(_) => None,
+        };
+        if let Some(name) = pinned {
             let agent = table_mut(&mut document, "agent")?;
             set_value(agent, "model", Some(&SettingValue::Text(name)));
         }
     }
     Ok(document.to_string())
-}
-
-/// Whether `name` is a model of `[models]` or a preset in `document`.
-fn registered(document: &DocumentMut, name: &str) -> bool {
-    ["models", "presets"].iter().any(|table| {
-        document
-            .get(table)
-            .and_then(Item::as_table_like)
-            .is_some_and(|entries| entries.contains_key(name))
-    })
 }
 
 /// The table `name` of `document`, created when missing.
