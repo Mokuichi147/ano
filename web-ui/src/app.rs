@@ -472,18 +472,12 @@ impl App {
         self.fill_sidebar();
     }
 
-    /// Put starting a session, the sessions (most recently used first),
-    /// and what ano keeps in the sidebar, and mark what the content shows.
+    /// Put what ano keeps, the characters, and starting a session above
+    /// the sessions (most recently used first) in the sidebar, and mark
+    /// what the content shows.
     fn fill_sidebar(&self) {
         // The fixed items first, then the sessions, which can be many.
-        let mut fixed =
-            vec![
-                Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
-                    app.show_setup(None)
-                })
-                .icon(naui::ToolbarIcon::Add),
-            ];
-        fixed.extend(home::entries(&self.home.borrow()));
+        let fixed = home::entries(&self.home.borrow());
         let characters = crate::character::entries(&self.home.borrow());
         // Which character each session is with, once there are several.
         let names = {
@@ -500,11 +494,17 @@ impl App {
                     .flatten()
             }
         };
-        let sessions = self
-            .sessions
-            .borrow()
-            .iter()
-            .map(|session| session_entry(session, names(session)))
+        let start = Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
+            app.show_setup(None)
+        })
+        .icon(naui::ToolbarIcon::Add);
+        let sessions = std::iter::once(start)
+            .chain(
+                self.sessions
+                    .borrow()
+                    .iter()
+                    .map(|session| session_entry(session, names(session))),
+            )
             .collect::<Vec<_>>();
         let mut groups: Vec<(Option<&str>, Vec<Entry>)> = vec![
             (None, fixed),

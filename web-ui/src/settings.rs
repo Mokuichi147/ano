@@ -11,7 +11,8 @@
 //! of the file. Saved settings take effect when the server restarts, which
 //! the page offers to do.
 //!
-//! The characters are changed at the top of the page, apart from the file.
+//! The characters are changed at the top of the page, apart from the file,
+//! and saved with it by the same button.
 //!
 //! In the iOS app the page also holds what is the device's own: the API key
 //! of each provider, kept in the keychain on save, and reading aloud, which
@@ -111,6 +112,8 @@ pub struct Settings {
     all: Cell<bool>,
     /// Changes not saved yet.
     dirty: Cell<bool>,
+    /// The characters at the top, saved with the file.
+    characters: RefCell<Option<Rc<crate::character::Editor>>>,
     /// A save or a restart is under way.
     busy: Cell<bool>,
     /// The labels of number fields that hold something not a number.
@@ -174,8 +177,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let body = ui.stack(Orientation::Vertical)?;
     body.set_spacing(8.0);
     body.set_align(Align::Fill);
-    // The characters first, which are changed more often than the file,
-    // and saved on their own.
+    // The characters first, which are changed more often than the file.
     let characters = if app.home_value()["character_enabled"] == true {
         let holder = ui.stack(Orientation::Vertical)?;
         holder.set_align(Align::Fill);
@@ -220,6 +222,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         expanded: Rc::new(RefCell::new(HashSet::new())),
         all: Cell::new(false),
         dirty: Cell::new(false),
+        characters: RefCell::new(None),
         busy: Cell::new(false),
         invalid: RefCell::new(HashSet::new()),
         #[cfg(target_os = "ios")]
@@ -229,7 +232,14 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     });
     this.load(settings);
     if let Some(holder) = characters {
-        crate::character::edit(app, &holder, app.take_editing_character());
+        let shown = Rc::downgrade(&this);
+        let editor = crate::character::Editor::new(app, &holder, move |text, color| {
+            if let Some(this) = shown.upgrade() {
+                this.set_status(text, color);
+            }
+        });
+        editor.show(app.take_editing_character());
+        *this.characters.borrow_mut() = Some(editor);
     }
     // Not in the body, which is built again on each change: the device's own
     // settings are not the file's.
@@ -1008,7 +1018,29 @@ impl Settings {
         self.set_busy(true);
         let this = Rc::clone(self);
         self.app.spawn(async move {
-            if this.store().await {
+            // The characters first: they take effect without a restart.
+            let file_changed = this.dirty.get();
+            let editor = this.characters.borrow().clone();
+            let character_saved = match editor {
+                Some(editor) => match editor.store().await {
+                    Ok(saved) => saved,
+                    Err(error) => {
+                        this.set_status(
+                            &format!("キャラクターを保存できませんでした: {error}"),
+                            TextColor::Danger,
+                        );
+                        this.set_busy(false);
+                        return;
+                    }
+                },
+                None => false,
+            };
+            if character_saved && !file_changed {
+                this.set_status(
+                    "保存しました。キャラクターは新しい会話から反映されます",
+                    TextColor::Success,
+                );
+            } else if this.store().await {
                 this.set_status(
                     "保存しました。「再起動して反映」で使い始めます",
                     TextColor::Success,

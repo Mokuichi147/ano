@@ -8,11 +8,11 @@
 
 use crate::{api, app::App};
 use naui::{
-    Align, Button, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Sizing, Stack,
-    TextArea, TextColor, TextInput, TextStyle,
+    Align, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Sizing, Stack, TextArea,
+    TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 /// The id of the user's first character.
 pub const FIRST: &str = "main";
@@ -107,28 +107,89 @@ pub fn character_box(app: &App, current: &str) -> naui::Result<Option<(ComboBox,
     Ok(Some((combo, ids)))
 }
 
-/// Read the characters into `holder` (the settings page's part), showing
-/// `chosen` (an id), the first one when it is `None` or gone, or a new one
-/// when there is none yet.
-pub fn edit(app: &Rc<App>, holder: &Stack, chosen: Option<String>) {
-    let (app, holder) = (Rc::clone(app), holder.clone());
-    app.clone().spawn(async move {
-        let read = api::get("/api/characters").await;
-        let options = app.options().await.map(|options| (*options).clone());
-        holder.clear();
-        match editor(&app, &holder, read, &options.unwrap_or_default(), chosen) {
-            Ok(editor) => holder.append(&editor),
-            Err(error) => crate::platform::log_error(&error.to_string()),
+/// The settings page's part for the characters: one character at a time,
+/// saved with the page's own button.
+pub struct Editor {
+    app: Rc<App>,
+    holder: Stack,
+    /// The character shown, once read.
+    form: RefCell<Option<Rc<Form>>>,
+    /// Tell the page what happened, under its buttons.
+    status: Say,
+}
+
+/// Say something on the settings page, in a color.
+type Say = Box<dyn Fn(&str, TextColor)>;
+
+impl Editor {
+    /// Show the characters in `holder`, saying on the page through
+    /// `status`.
+    pub fn new(
+        app: &Rc<App>,
+        holder: &Stack,
+        status: impl Fn(&str, TextColor) + 'static,
+    ) -> Rc<Self> {
+        Rc::new(Self {
+            app: Rc::clone(app),
+            holder: holder.clone(),
+            form: RefCell::new(None),
+            status: Box::new(status),
+        })
+    }
+
+    /// Read the characters and show `chosen` (an id), the first one when it
+    /// is `None` or gone, or a new one when there is none yet.
+    pub fn show(self: &Rc<Self>, chosen: Option<String>) {
+        let this = Rc::clone(self);
+        self.app.spawn(async move {
+            let read = api::get("/api/characters").await;
+            let options = this.app.options().await.map(|options| (*options).clone());
+            this.holder.clear();
+            this.form.borrow_mut().take();
+            match editor(&this, read, &options.unwrap_or_default(), chosen) {
+                Ok(page) => this.holder.append(&page),
+                Err(error) => crate::platform::log_error(&error.to_string()),
+            }
+        });
+    }
+
+    /// Save the character shown, when it changed. Whether something was
+    /// saved; why not, when it could not be.
+    pub async fn store(self: &Rc<Self>) -> Result<bool, String> {
+        let form = self.form.borrow().clone();
+        let Some(form) = form else {
+            return Ok(false);
+        };
+        let change = form.change();
+        if change == form.read {
+            return Ok(false);
         }
-    });
+        if change["name"].as_str().is_none_or(str::is_empty) {
+            // A new one left empty is not one to make.
+            if form.id.is_none() && change["soul"].as_str().is_none_or(str::is_empty) {
+                return Ok(false);
+            }
+            return Err("キャラクターの名前を入力してください".to_string());
+        }
+        let saved = match &form.id {
+            Some(id) => api::put_detailed(&format!("/api/characters/{id}"), &change).await,
+            None => api::post_detailed("/api/characters", &change).await,
+        }
+        .map_err(|(error, _)| error)?;
+        // The sidebar's refresh puts the voice into effect.
+        self.app.clone().refresh_sidebar().await;
+        // Shown again as saved, a new one as one to change.
+        self.show(saved["id"].as_str().map(str::to_string).or(form.id.clone()));
+        Ok(true)
+    }
 }
 
 struct Form {
-    app: Rc<App>,
-    /// Where the editor is, to show it again.
-    holder: Stack,
+    editor: std::rc::Weak<Editor>,
     /// The character changed here; `None` for one to make.
     id: Option<String>,
+    /// What the fields held when shown, to tell whether they changed.
+    read: Value,
     name: TextInput,
     soul: TextArea,
     model: ComboBox,
@@ -136,19 +197,17 @@ struct Form {
     models: Vec<String>,
     #[cfg(target_os = "ios")]
     voice: crate::device::VoiceChoice,
-    save: Button,
-    status: Label,
 }
 
 /// `options` is what `/api/options` says: the models to choose from.
 /// `chosen` is the id of the character to show, or `new` for a new one.
 fn editor(
-    app: &Rc<App>,
-    holder: &Stack,
+    this: &Rc<Editor>,
     read: Result<Value, String>,
     options: &Value,
     chosen: Option<String>,
 ) -> naui::Result<Stack> {
+    let app = &this.app;
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
     page.set_spacing(10.0);
@@ -174,11 +233,6 @@ fn editor(
         return Ok(page);
     }
     let characters = read["characters"].as_array().cloned().unwrap_or_default();
-    page.append(&note(
-        app,
-        "エージェントが名乗る名前と話し方です。サイドバーのキャラクターを選ぶと、そのキャラクターと話すセッションを始められます。記憶はキャラクターごとに分かれます。変えた内容は新しい会話から反映されます（上の「保存」や再起動は要りません）。",
-        TextColor::Secondary,
-    )?);
 
     // Which character: one of them, or a new one.
     let new = chosen.as_deref() == Some(NEW) || characters.is_empty();
@@ -213,10 +267,10 @@ fn editor(
             picker.set_selected(index);
         }
         picker.set_sizing(Sizing::fill_width());
-        let (app_for_pick, holder) = (Rc::clone(app), holder.clone());
+        let editor = Rc::downgrade(this);
         picker.on_select(move |index| {
-            if let Some(id) = ids.get(index) {
-                edit(&app_for_pick, &holder, Some(id.clone()));
+            if let (Some(id), Some(editor)) = (ids.get(index), editor.upgrade()) {
+                editor.show(Some(id.clone()));
             }
         });
         page.append(&picker);
@@ -239,11 +293,6 @@ fn editor(
     soul.set_placeholder("例: 明るく、短く話す。敬語は使わない。");
     page.append(&soul);
     field("モデル")?;
-    page.append(&note(
-        app,
-        "このキャラクターと話す新しいセッションで使うモデルです。入力欄の下でモデルを選んだセッションは、そちらを使います。",
-        TextColor::Secondary,
-    )?);
     let (model, models) = model_choice(
         app,
         options,
@@ -253,11 +302,6 @@ fn editor(
     #[cfg(target_os = "ios")]
     let voice = {
         field("声")?;
-        page.append(&note(
-            app,
-            "返答を読み上げる声です。「この端末の設定」のときは、設定の「読み上げ」で選んだ声を使います。",
-            TextColor::Secondary,
-        )?);
         let voice =
             crate::device::VoiceChoice::new(app, character["voice"].as_str().unwrap_or_default())?;
         page.append(voice.widget());
@@ -267,52 +311,63 @@ fn editor(
         .as_ref()
         .and_then(|character| character["id"].as_str())
         .map(str::to_string);
-    let buttons = ui.flow()?;
-    buttons.set_spacing(8.0, 8.0);
-    // Apart from the page's own button, which saves the file.
-    let save = ui.button(if id.is_some() {
-        "このキャラクターを保存"
-    } else {
-        "キャラクターを作成"
-    })?;
-    buttons.append(&save);
     // The first character stays: runs that choose none talk as it.
     let remove = match id.as_deref() {
         Some(id) if id != FIRST => {
-            let remove = ui.button("削除")?;
-            buttons.append(&remove);
+            let remove = ui.button("このキャラクターを削除")?;
+            // As wide as its text, as the page's buttons are.
+            let row = ui.flow()?;
+            row.append(&remove);
+            page.append(&row);
             Some(remove)
         }
         _ => None,
     };
-    let status = ui.label("")?;
-    status.set_wrap(true);
-    page.append(&buttons);
-    page.append(&status);
-    let form = Rc::new(Form {
-        app: Rc::clone(app),
-        holder: holder.clone(),
+    let mut form = Form {
+        editor: Rc::downgrade(this),
         id,
+        read: Value::Null,
         name,
         soul,
         model,
         models,
         #[cfg(target_os = "ios")]
         voice,
-        save: save.clone(),
-        status,
-    });
-    save.on_click({
-        let form = Rc::clone(&form);
+    };
+    form.read = form.change();
+    let form = Rc::new(form);
+    // A change is saved with the page's button, which says so.
+    let changed = {
+        let editor = Rc::downgrade(this);
         move || {
-            let form = Rc::clone(&form);
-            form.app.clone().spawn(async move { form.save().await });
+            if let Some(editor) = editor.upgrade() {
+                (editor.status)("未保存の変更があります", TextColor::Warning);
+            }
         }
+    };
+    form.name.on_change({
+        let changed = changed.clone();
+        move |_| changed()
+    });
+    form.soul.on_change({
+        let changed = changed.clone();
+        move |_| changed()
+    });
+    form.model.on_select({
+        let changed = changed.clone();
+        move |_| changed()
+    });
+    #[cfg(target_os = "ios")]
+    form.voice.widget().on_select({
+        let changed = changed.clone();
+        move |_| changed()
     });
     if let Some(remove) = remove {
         let name = character["name"].as_str().unwrap_or_default().to_string();
+        let form = Rc::clone(&form);
         remove.on_click(move || form.confirm_remove(&name));
     }
+    *this.form.borrow_mut() = Some(form);
     Ok(page)
 }
 
@@ -355,9 +410,10 @@ fn note(app: &App, text: &str, color: TextColor) -> naui::Result<Label> {
 }
 
 impl Form {
-    async fn save(&self) {
+    /// What the fields hold, as `PUT /api/characters/{id}` takes it.
+    fn change(&self) -> Value {
         let mut change = Map::new();
-        change.insert("name".into(), json!(self.name.text()));
+        change.insert("name".into(), json!(self.name.text().trim()));
         change.insert("soul".into(), json!(self.soul.text()));
         let model = self
             .model
@@ -367,46 +423,16 @@ impl Form {
         change.insert("model".into(), json!(model));
         #[cfg(target_os = "ios")]
         change.insert("voice".into(), json!(self.voice.chosen()));
-        let change = Value::Object(change);
-        self.save.set_enabled(false);
-        let saved = match &self.id {
-            Some(id) => api::put_detailed(&format!("/api/characters/{id}"), &change).await,
-            None => api::post_detailed("/api/characters", &change).await,
-        };
-        self.save.set_enabled(true);
-        match saved {
-            Ok(saved) => {
-                // The sidebar's refresh puts the voice into effect.
-                self.app.clone().refresh_sidebar().await;
-                match &self.id {
-                    Some(_) => {
-                        self.status
-                            .set_text("保存しました。新しい会話から反映されます。");
-                        self.status.set_color(TextColor::Success);
-                    }
-                    // Show the new character as one to change.
-                    None => edit(
-                        &self.app,
-                        &self.holder,
-                        saved["id"].as_str().map(str::to_string),
-                    ),
-                }
-            }
-            Err((error, _)) => {
-                self.status
-                    .set_text(&format!("保存できませんでした: {error}"));
-                self.status.set_color(TextColor::Danger);
-            }
-        }
+        Value::Object(change)
     }
 
     /// Ask, then remove the character. Its sessions go on as the first one
     /// when they open again.
     fn confirm_remove(self: &Rc<Self>, name: &str) {
-        let Some(id) = self.id.clone() else {
+        let (Some(id), Some(editor)) = (self.id.clone(), self.editor.upgrade()) else {
             return;
         };
-        let Ok(dialog) = self.app.ui.dialog(&format!("「{name}」を削除しますか？"))
+        let Ok(dialog) = editor.app.ui.dialog(&format!("「{name}」を削除しますか？"))
         else {
             return;
         };
@@ -414,23 +440,26 @@ impl Form {
             "元に戻せません。このキャラクターで話していたセッションは、次に開くときから最初のキャラクターで続きます。",
         );
         dialog.set_buttons(DialogButtons::new().primary("削除").cancel("キャンセル"));
-        let form = Rc::clone(self);
+        let editor = Rc::downgrade(&editor);
         dialog.on_response(move |response| {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
             if response != DialogResponse::Primary {
                 return;
             }
-            let (form, id) = (Rc::clone(&form), id.clone());
-            form.app.clone().spawn(async move {
+            let id = id.clone();
+            editor.app.clone().spawn(async move {
                 match api::delete(&format!("/api/characters/{id}")).await {
                     Ok(_) => {
-                        form.app.clone().refresh_sidebar().await;
-                        edit(&form.app, &form.holder, None);
+                        editor.app.clone().refresh_sidebar().await;
+                        (editor.status)("削除しました", TextColor::Success);
+                        editor.show(None);
                     }
-                    Err(error) => {
-                        form.status
-                            .set_text(&format!("削除できませんでした: {error}"));
-                        form.status.set_color(TextColor::Danger);
-                    }
+                    Err(error) => (editor.status)(
+                        &format!("削除できませんでした: {error}"),
+                        TextColor::Danger,
+                    ),
                 }
             });
         });
