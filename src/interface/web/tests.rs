@@ -1726,4 +1726,39 @@ async fn the_models_of_the_provider_are_listed() {
         response.json::<Value>().await.unwrap(),
         json!({"models": ["a", "b"], "provider": "fake"})
     );
+    // Another provider by name, and one that is not there.
+    let named = server
+        .request(reqwest::Method::GET, "/api/models?provider=fake")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(named.json::<Value>().await.unwrap()["provider"], "fake");
+    let missing = server
+        .request(reqwest::Method::GET, "/api/models?provider=nowhere")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn a_provider_that_lists_no_models_offers_its_own() {
+    // An endpoint without /models.
+    let app = Router::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = format!(
+        "[providers.sub]\nbase_url = '{url}'\nmodels = ['gpt-b', 'gpt-a']\nenabled = false\n[providers.bare]\nbase_url = '{url}'"
+    );
+    let server = Server::start_configured(&config, None, |_| {}).await;
+    let listed = |provider: &'static str| {
+        server
+            .request(reqwest::Method::GET, &format!("/api/models?provider={provider}"))
+            .send()
+    };
+    let sub = listed("sub").await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(sub["models"], json!(["gpt-a", "gpt-b"]));
+    let bare = listed("bare").await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(bare["models"], Value::Null);
 }
