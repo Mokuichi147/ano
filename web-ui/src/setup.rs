@@ -62,6 +62,9 @@ struct Draft {
     send: naui::Button,
     workspace: TextInput,
     preset: ComboBox,
+    /// The character to talk as and the id of each item, when there are
+    /// several.
+    character: Option<(ComboBox, Vec<String>)>,
     note: Label,
     /// A request to start a session is under way.
     starting: Cell<bool>,
@@ -101,7 +104,18 @@ pub fn build(
         "作業フォルダ"
     });
     workspace.set_tooltip(Some(workspace_note(options)));
+    let character = crate::character::character_box(app, &last.character)?;
+    app.speak_as(&last.character);
     let choices = chat::choice_row(app)?;
+    if let Some((combo, ids)) = &character {
+        let (app, ids) = (Rc::clone(app), ids.clone());
+        combo.on_select(move |index| {
+            if let Some(id) = ids.get(index) {
+                app.speak_as(id);
+            }
+        });
+        choices.append(combo);
+    }
     choices.append(&preset);
     choices.append(&workspace);
     choices.append(&send);
@@ -119,6 +133,7 @@ pub fn build(
         send: send.clone(),
         workspace,
         preset,
+        character,
         note,
         starting: Cell::new(false),
     });
@@ -148,10 +163,10 @@ pub fn build(
     Ok((view, prompt))
 }
 
-/// The body of `POST /api/sessions` for `workspace` and `preset`: the
-/// session may write files, and run commands where the server can, and its
-/// approvals follow the server's default mode.
-pub fn new_session(options: &Value, workspace: &str, preset: &str) -> Value {
+/// The body of `POST /api/sessions` for `workspace`, `preset`, and
+/// `character`: the session may write files, and run commands where the
+/// server can, and its approvals follow the server's default mode.
+pub fn new_session(options: &Value, workspace: &str, preset: &str, character: &str) -> Value {
     let mut body = json!({
         "workspace": workspace,
         "allow_writes": true,
@@ -159,6 +174,9 @@ pub fn new_session(options: &Value, workspace: &str, preset: &str) -> Value {
     });
     if preset != chat::DEFAULT_PRESET {
         body["preset"] = json!(preset);
+    }
+    if !character.is_empty() && character != crate::character::FIRST {
+        body["character"] = json!(character);
     }
     body
 }
@@ -220,11 +238,16 @@ impl Draft {
         }
         let preset = chat::preset_name(options, self.preset.selected());
         let workspace = self.workspace.text();
-        app.remember_choice(&workspace, &preset);
+        let character = self
+            .character
+            .as_ref()
+            .and_then(|(combo, ids)| combo.selected().and_then(|index| ids.get(index).cloned()))
+            .unwrap_or_else(|| crate::character::FIRST.to_string());
+        app.remember_choice(&workspace, &preset, &character);
         start_session(
             Rc::clone(app),
             Rc::clone(self),
-            new_session(options, &workspace, &preset),
+            new_session(options, &workspace, &preset, &character),
             text,
         );
     }
@@ -234,6 +257,9 @@ impl Draft {
         self.send.set_enabled(!starting);
         self.workspace.set_enabled(!starting);
         self.preset.set_enabled(!starting);
+        if let Some((combo, _)) = &self.character {
+            combo.set_enabled(!starting);
+        }
     }
 
     fn show_error(&self, text: &str) {

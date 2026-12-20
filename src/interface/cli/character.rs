@@ -1,4 +1,4 @@
-//! `ano character`: show or change the user's character without the model.
+//! `ano character`: show or change the user's characters without the model.
 
 use crate::{
     config::AppConfig,
@@ -11,6 +11,10 @@ use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(super) struct CharacterArgs {
+    /// The id of the character to show or change, as `ano character list`
+    /// shows it; the first one (`main`) when left out.
+    #[arg(long, global = true, default_value = "main")]
+    character: String,
     #[command(subcommand)]
     command: Option<CharacterCommand>,
 }
@@ -19,6 +23,9 @@ pub(super) struct CharacterArgs {
 enum CharacterCommand {
     /// Show the character and where it is kept (the default).
     Show,
+    /// List the characters with their ids. Make another one on the
+    /// characters' page of ano web or the app.
+    List,
     /// Create the character, or change the parts given.
     Set {
         /// The name the agent goes by.
@@ -46,15 +53,25 @@ enum CharacterCommand {
 
 pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result<()> {
     let store = CharacterStore::new(config.character.directory()?);
-    let path = store.path(user)?;
+    let id = args.character.as_str();
+    let path = store.path_of(user, id)?;
     match args.command.unwrap_or(CharacterCommand::Show) {
+        CharacterCommand::List => {
+            let list = store.list(user)?;
+            if list.is_empty() {
+                println!("No character yet. Create one with `ano character set --name NAME`.");
+            }
+            for (id, character) in list {
+                println!("{id}\t{}", character.name);
+            }
+        }
         CharacterCommand::Show => {
             if !config.character.enabled {
                 eprintln!(
                     "(the character is disabled; set [character] enabled = true to use it in runs)"
                 );
             }
-            match store.read(user)? {
+            match store.read_of(user, id)? {
                 Some(character) => {
                     println!("{}", character.name);
                     if !character.tagline.is_empty() {
@@ -109,8 +126,9 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                     );
                 }
             }
-            let (character, saved) = store.update(
+            let (character, saved) = store.update_of(
                 user,
+                id,
                 &CharacterUpdate {
                     name,
                     tagline,

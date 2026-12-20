@@ -43,6 +43,9 @@ pub struct App {
     sessions: RefCell<Vec<Value>>,
     /// What `/api/home` returned last.
     home: RefCell<Value>,
+    /// The id of the character whose voice replies are read in: that of
+    /// the session shown, or the one chosen for the next.
+    speaking_as: RefCell<String>,
     /// The key of the sidebar's item the content shows, if any.
     shown: RefCell<Option<String>>,
     /// Settings, and in the app reading replies aloud.
@@ -73,6 +76,8 @@ pub struct App {
 pub struct Choice {
     pub workspace: String,
     pub preset: String,
+    /// The character's id; `main` for the first.
+    pub character: String,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -245,6 +250,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         entries: RefCell::new(Vec::new()),
         sessions: RefCell::new(Vec::new()),
         home: RefCell::new(Value::Null),
+        speaking_as: RefCell::new(String::new()),
         shown: RefCell::new(None),
         _toolbar: toolbar.clone(),
         content,
@@ -508,12 +514,12 @@ impl App {
         self.shown.borrow().clone()
     }
 
-    /// Keep what `/api/home` returned, and read replies aloud in the
-    /// character's voice, or the device's own when it has none.
+    /// Keep what `/api/home` returned, and read replies aloud in the voice
+    /// of the character of what is shown, which may have changed.
     fn set_home(&self, home: Value) {
-        #[cfg(target_os = "ios")]
-        crate::device::use_character_voice(home["character"]["voice"].as_str().unwrap_or_default());
         *self.home.borrow_mut() = home;
+        let character = self.speaking_as.borrow().clone();
+        self.speak_as(&character);
     }
 
     /// What `/api/home` returned last.
@@ -678,27 +684,46 @@ impl App {
                     .as_str()
                     .unwrap_or(crate::chat::DEFAULT_PRESET)
                     .to_string(),
+                character: session["character"]
+                    .as_str()
+                    .unwrap_or(crate::character::FIRST)
+                    .to_string(),
             },
             None => Choice {
                 workspace: setup::default_workspace(options),
                 preset: crate::chat::DEFAULT_PRESET.to_string(),
+                character: crate::character::FIRST.to_string(),
             },
         }
     }
 
-    /// Start the next session in `workspace` with `preset`.
-    pub fn remember_choice(&self, workspace: &str, preset: &str) {
+    /// Start the next session in `workspace` with `preset`, as `character`.
+    pub fn remember_choice(&self, workspace: &str, preset: &str, character: &str) {
         *self.last.borrow_mut() = Some(Choice {
             workspace: workspace.to_string(),
             preset: preset.to_string(),
+            character: character.to_string(),
         });
     }
 
-    /// Start the next session with `preset`, in the folder chosen last.
+    /// Start the next session with `preset`, in the folder and as the
+    /// character chosen last.
     pub fn remember_preset(&self, preset: &str) {
         let options = self.options.borrow().clone().unwrap_or_default();
-        let workspace = self.last_choice(&options).workspace;
-        self.remember_choice(&workspace, preset);
+        let last = self.last_choice(&options);
+        self.remember_choice(&last.workspace, preset, &last.character);
+    }
+
+    /// Read replies aloud in the voice of `character` (an id), or of the
+    /// first character when it is not one of them; the device's own voice
+    /// when that has none. It is the character of what is shown.
+    pub fn speak_as(&self, character: &str) {
+        *self.speaking_as.borrow_mut() = character.to_string();
+        #[cfg(target_os = "ios")]
+        crate::device::use_character_voice(&crate::character::voice_of(
+            &self.home.borrow(),
+            character,
+        ));
     }
 
     pub async fn options(&self) -> Result<Rc<Value>, String> {
@@ -728,6 +753,7 @@ impl App {
     pub fn open_session(self: &Rc<Self>, status: &Value) {
         self.next_view();
         self.content.clear();
+        self.speak_as(status["character"].as_str().unwrap_or_default());
         match Chat::open(self, status) {
             Ok(chat) => {
                 self.content.append(chat.view());

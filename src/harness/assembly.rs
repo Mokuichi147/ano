@@ -225,6 +225,7 @@ mod tests {
             policy: Default::default(),
             context: crate::domain::tool::ToolContext {
                 user_id: "alice".into(),
+                character: String::new(),
                 workspace: Some(workspace.path().into()),
                 ..Default::default()
             },
@@ -326,6 +327,7 @@ mod tests {
             policy: Default::default(),
             context: crate::domain::tool::ToolContext {
                 user_id: "alice".into(),
+                character: String::new(),
                 ..Default::default()
             },
             approval_mode: ApprovalMode::Ask,

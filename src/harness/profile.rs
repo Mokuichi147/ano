@@ -82,6 +82,7 @@ impl ExecutionProfile {
             policy: user_policy,
             context: ToolContext {
                 user_id: user_id.to_string(),
+                character: String::new(),
                 environment: environment.to_string(),
                 workspace: permissions.workspace,
                 allow_writes: permissions.allow_writes,
@@ -132,6 +133,7 @@ impl ExecutionProfile {
                 .with_restrictions(run.allowed_tools.as_deref(), &run.disabled_tools),
             context: ToolContext {
                 user_id: user_id.to_string(),
+                character: String::new(),
                 environment: label.to_string(),
                 workspace: run.workspace.clone(),
                 allow_writes: run.allow_writes,
@@ -151,10 +153,11 @@ impl ExecutionProfile {
         let can_update = self.policy.is_allowed(CHARACTER_UPDATE_NAME)
             && !self.policy.is_disabled(CHARACTER_UPDATE_NAME)
             && self.approval_mode != ApprovalMode::Deny;
-        let (character, problem) = match store.read(&self.context.user_id) {
-            Ok(character) => (character, None),
-            Err(error) => (None, Some(format!("{error:#}"))),
-        };
+        let (character, problem) =
+            match store.read_of(&self.context.user_id, &self.context.character) {
+                Ok(character) => (character, None),
+                Err(error) => (None, Some(format!("{error:#}"))),
+            };
         // A broken file is not offered for replacement: the user may be
         // editing it, and the model cannot see what it held.
         let can_update = can_update && problem.is_none();
@@ -417,6 +420,7 @@ mod tests {
             policy,
             context: ToolContext {
                 user_id: "default".into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode,
@@ -456,6 +460,7 @@ mod tests {
             policy,
             context: ToolContext {
                 user_id: user.into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode,
@@ -517,6 +522,7 @@ mod tests {
             policy,
             context: ToolContext {
                 user_id: "default".into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode,
@@ -589,6 +595,7 @@ mod tests {
             policy,
             context: ToolContext {
                 user_id: "default".into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode,
@@ -652,6 +659,7 @@ mod tests {
             policy: UserPolicy::default(),
             context: ToolContext {
                 user_id: "default".into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode,
@@ -870,6 +878,7 @@ mod tests {
             policy,
             context: ToolContext {
                 user_id: "default".into(),
+                character: String::new(),
                 ..ToolContext::default()
             },
             approval_mode: ApprovalMode::Ask,

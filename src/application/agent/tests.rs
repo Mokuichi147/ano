@@ -1940,6 +1940,7 @@ impl AgentExtension for ProbeExtension {
             task: "Write it".into(),
             context: ToolContext {
                 user_id: "someone-else".into(),
+                character: String::new(),
                 allow_writes: true,
                 allow_exec: true,
                 ..call.run().context.clone()

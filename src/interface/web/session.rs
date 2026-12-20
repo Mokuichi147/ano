@@ -53,6 +53,11 @@ pub(super) struct NewSession {
     pub(super) environment: Option<String>,
     /// A preset from `[presets]`; `default` is `[agent]`'s choice.
     pub(super) preset: Option<String>,
+    /// The id of the user's character the session talks as; the first one
+    /// when it is left out. Sessions saved before there were several have
+    /// none, and their files stay as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) character: Option<String>,
     pub(super) allow_writes: bool,
     pub(super) allow_exec: bool,
     /// Defaults to `[agent].approval_mode` (`auto` unless set).
@@ -93,6 +98,8 @@ pub(super) struct SessionInfo {
     /// The preset the conversation continues with; `default` is
     /// `[agent]`'s choice.
     pub(super) preset: String,
+    /// The id of the character the session talks as (`main` for the first).
+    pub(super) character: String,
     pub(super) model: String,
     pub(super) endpoint: String,
     pub(super) allow_writes: bool,
@@ -177,11 +184,19 @@ impl WebSession {
             }
         }
         let restoring = existing.is_some();
+        // The first character is named by leaving it out, so a session with
+        // it reads as one saved before there were several.
+        if let Some(id) = request.character.clone() {
+            request.character = session_character(&bench, &id, restoring)?;
+            if let Some(meta) = existing.as_mut() {
+                meta.request.character.clone_from(&request.character);
+            }
+        }
         // A new session left to the default talks through the character's
         // model. It is kept in the session, so a later change of the
         // character does not move the sessions already started.
         if !restoring && request.preset.is_none() {
-            request.preset = character_model(&bench);
+            request.preset = character_model(&bench, request.character.as_deref().unwrap_or(""));
         }
         let (profile, selection) = resolve_profile(&bench, &request)?;
         let choice = selection.choice.clone();
@@ -264,23 +279,27 @@ impl WebSession {
             model: conversation.selection.describe(),
             endpoint: endpoint.clone(),
         };
-        let info = SessionInfo {
-            id: meta.id.clone(),
-            user: context.user_id.clone(),
-            environment: context.environment.clone(),
-            workspace: context.workspace.clone(),
-            branch: None,
-            preset,
-            model: conversation.selection.describe(),
-            endpoint,
-            allow_writes: context.allow_writes,
-            allow_exec: context.allow_exec,
-            approval_mode,
-            created_at_unix: meta.created_at_unix,
-            title: meta.title.clone(),
-            updated_at_unix: meta.updated_at_unix,
-            saved: saved.is_some(),
-        };
+        let info =
+            SessionInfo {
+                id: meta.id.clone(),
+                user: context.user_id.clone(),
+                environment: context.environment.clone(),
+                workspace: context.workspace.clone(),
+                branch: None,
+                preset,
+                character: meta.request.character.clone().unwrap_or_else(|| {
+                    crate::infrastructure::character::FIRST_CHARACTER.to_string()
+                }),
+                model: conversation.selection.describe(),
+                endpoint,
+                allow_writes: context.allow_writes,
+                allow_exec: context.allow_exec,
+                approval_mode,
+                created_at_unix: meta.created_at_unix,
+                title: meta.title.clone(),
+                updated_at_unix: meta.updated_at_unix,
+                saved: saved.is_some(),
+            };
         Ok(Arc::new(Self {
             info,
             log,
@@ -483,13 +502,43 @@ fn turn_finished(
     }
 }
 
-/// The settings of a session's runs and its model, as `ano chat` resolves
-/// them from its options.
-/// The model the user's character talks through, when it has one that the
-/// settings still have.
-fn character_model(bench: &Workbench<'_>) -> Option<String> {
+/// The character `id` of the user as a session keeps it: `None` for the
+/// first one, otherwise the id of one that exists. A saved session
+/// (`restoring`) whose character was removed goes on with the first one,
+/// rather than not opening at all; one whose character cannot be looked up
+/// now (the character is off, or its file unreadable) keeps it, so it is
+/// not moved for good by something passing.
+fn session_character(bench: &Workbench<'_>, id: &str, restoring: bool) -> Result<Option<String>> {
+    let id = crate::infrastructure::character::canonical_id(id)?;
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let found = match bench.harness.character.as_ref() {
+        Some(store) => store.read_of(bench.user, id),
+        None => Err(anyhow::anyhow!(
+            "the character is disabled; turn on [character] in the settings"
+        )),
+    };
+    match found {
+        Ok(Some(_)) => Ok(Some(id.to_string())),
+        Ok(None) if restoring => {
+            eprintln!("warning: there is no character '{id}'; continuing with the first character");
+            Ok(None)
+        }
+        Ok(None) => bail!("there is no character '{id}'"),
+        Err(error) if restoring => {
+            eprintln!("warning: the character '{id}' cannot be read: {error:#}");
+            Ok(Some(id.to_string()))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The model the user's character `id` talks through, when it has one that
+/// the settings still have.
+fn character_model(bench: &Workbench<'_>, id: &str) -> Option<String> {
     let store = bench.harness.character.as_ref()?;
-    let character = match store.read(bench.user) {
+    let character = match store.read_of(bench.user, id) {
         Ok(character) => character?,
         Err(error) => {
             eprintln!("warning: the character's model is not used: {error:#}");
@@ -507,6 +556,8 @@ fn character_model(bench: &Workbench<'_>) -> Option<String> {
     Some(model)
 }
 
+/// The settings of a session's runs and its model, as `ano chat` resolves
+/// them from its options.
 fn resolve_profile(
     bench: &Workbench<'_>,
     request: &NewSession,
@@ -539,6 +590,7 @@ fn resolve_profile(
             approval_mode: request.approval_mode,
         },
     );
+    profile.context.character = request.character.clone().unwrap_or_default();
     let layers: Vec<_> = request
         .preset
         .as_deref()

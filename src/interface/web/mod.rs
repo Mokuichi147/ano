@@ -419,7 +419,11 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
-        .route("/character", get(read_character).put(update_character))
+        .route("/characters", get(list_characters).post(create_character))
+        .route(
+            "/characters/{id}",
+            axum::routing::put(update_character).delete(delete_character),
+        )
         .route("/feed/{item}", post(update_feed_item))
         .route(
             "/settings",
@@ -665,6 +669,11 @@ async fn home(State(state): State<Arc<WebState>>) -> Response {
             // `character` is `null` both when it is off and when there is
             // none yet; the page of the character is there whenever it is on.
             "character_enabled": harness.character.is_some(),
+            // Every character, for choosing one for a session and reading
+            // its replies in its voice.
+            "characters": harness.character.as_ref().map(|store| part(
+                store.list(&user).map(characters_json)
+            )),
             "memory": harness.memory.as_ref().map(|book| part(
                 book.facts(&user).map(|facts| json!(facts))
             )),
@@ -723,23 +732,36 @@ struct FeedItemUpdate {
     done: Option<bool>,
 }
 
-/// The user's character, `null` when there is none yet; disabled says so.
-/// A character file that cannot be read is an error, so the page does not
-/// offer to write over it.
-async fn read_character(State(state): State<Arc<WebState>>) -> Response {
+/// The user's characters, the first one first, each with its `id`;
+/// disabled says so. A character file that cannot be read is an error, so
+/// the page does not offer to write over it.
+async fn list_characters(State(state): State<Arc<WebState>>) -> Response {
     let Some(store) = state.harness.character.clone() else {
-        return Json(json!({"enabled": false, "character": null})).into_response();
+        return Json(json!({"enabled": false, "characters": []})).into_response();
     };
     let user = state.user.clone();
-    match tokio::task::spawn_blocking(move || store.read(&user)).await {
-        Ok(Ok(character)) => Json(json!({"enabled": true, "character": character})).into_response(),
+    match tokio::task::spawn_blocking(move || store.list(&user)).await {
+        Ok(Ok(list)) => {
+            Json(json!({"enabled": true, "characters": characters_json(list)})).into_response()
+        }
         Ok(Err(error)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}")),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
-/// A change to the character from the home page: the fields given replace
-/// the current ones, and the others stay, so a page without the voice (the
+fn characters_json(list: Vec<(String, crate::domain::character::Character)>) -> serde_json::Value {
+    json!(list
+        .into_iter()
+        .map(|(id, character)| {
+            let mut value = json!(character);
+            value["id"] = json!(id);
+            value
+        })
+        .collect::<Vec<_>>())
+}
+
+/// A change to a character from the page: the fields given replace the
+/// current ones, and the others stay, so a page without the voice (the
 /// browser's) keeps the one the app chose.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -753,41 +775,119 @@ struct CharacterChange {
     model: Option<String>,
 }
 
-async fn update_character(
+impl CharacterChange {
+    /// The update this change asks for, once its model is one the settings
+    /// have (`default` is the default's own name).
+    // The error is the response itself, made once per request.
+    #[allow(clippy::result_large_err)]
+    fn update(
+        self,
+        config: &AppConfig,
+    ) -> std::result::Result<crate::domain::character::CharacterUpdate, Response> {
+        let model = self.model.map(|name| {
+            if name.trim() == DEFAULT_PRESET {
+                String::new()
+            } else {
+                name
+            }
+        });
+        if let Some(name) = model.as_deref().map(str::trim) {
+            if !name.is_empty() && config.preset(name).is_err() {
+                return Err(error_response(
+                    StatusCode::BAD_REQUEST,
+                    &format!(
+                        "no model is named '{name}'; register it under [models] in the settings"
+                    ),
+                ));
+            }
+        }
+        Ok(crate::domain::character::CharacterUpdate {
+            name: self.name,
+            tagline: self.tagline,
+            soul: self.soul,
+            voice: self.voice,
+            model,
+        })
+    }
+}
+
+/// The store of characters, or the response that says they are off.
+#[allow(clippy::result_large_err)]
+fn character_store(
+    state: &WebState,
+) -> std::result::Result<Arc<crate::infrastructure::character::CharacterStore>, Response> {
+    state.harness.character.clone().ok_or_else(|| {
+        error_response(
+            StatusCode::NOT_FOUND,
+            "the character is disabled; turn on [character] in the settings",
+        )
+    })
+}
+
+/// Make a character: the first one when there is none yet, otherwise
+/// another. It needs a name.
+async fn create_character(
     State(state): State<Arc<WebState>>,
     Json(change): Json<CharacterChange>,
 ) -> Response {
-    let Some(store) = state.harness.character.clone() else {
-        return error_response(
-            StatusCode::NOT_FOUND,
-            "the character is disabled; turn on [character] in the settings",
-        );
+    let store = match character_store(&state) {
+        Ok(store) => store,
+        Err(response) => return response,
     };
-    // `default` is the default's own name.
-    let mut change = change;
-    if change.model.as_deref().map(str::trim) == Some(DEFAULT_PRESET) {
-        change.model = Some(String::new());
-    }
-    if let Some(name) = change.model.as_deref().map(str::trim) {
-        if !name.is_empty() && state.config.preset(name).is_err() {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                &format!("no model is named '{name}'; register it under [models] in the settings"),
-            );
-        }
-    }
+    let update = match change.update(&state.config) {
+        Ok(update) => update,
+        Err(response) => return response,
+    };
     let user = state.user.clone();
-    let update = crate::domain::character::CharacterUpdate {
-        name: change.name,
-        tagline: change.tagline,
-        soul: change.soul,
-        voice: change.voice,
-        model: change.model,
-    };
-    match tokio::task::spawn_blocking(move || store.update(&user, &update)).await {
-        Ok(Ok((character, _))) => {
-            Json(json!({"enabled": true, "character": character})).into_response()
+    match tokio::task::spawn_blocking(move || store.create(&user, &update)).await {
+        Ok(Ok((id, character))) => {
+            let mut value = json!(character);
+            value["id"] = json!(id);
+            (StatusCode::CREATED, Json(value)).into_response()
         }
+        Ok(Err(error)) => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+async fn update_character(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+    Json(change): Json<CharacterChange>,
+) -> Response {
+    let store = match character_store(&state) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let update = match change.update(&state.config) {
+        Ok(update) => update,
+        Err(response) => return response,
+    };
+    let user = state.user.clone();
+    let id_for_store = id.clone();
+    match tokio::task::spawn_blocking(move || store.update_of(&user, &id_for_store, &update)).await
+    {
+        Ok(Ok((character, _))) => {
+            let mut value = json!(character);
+            value["id"] = json!(id);
+            Json(value).into_response()
+        }
+        Ok(Err(error)) => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Remove a character other than the first. Sessions that talk as it go on
+/// as the first one when they open again.
+async fn delete_character(State(state): State<Arc<WebState>>, Path(id): Path<String>) -> Response {
+    let store = match character_store(&state) {
+        Ok(store) => store,
+        Err(response) => return response,
+    };
+    let user = state.user.clone();
+    match tokio::task::spawn_blocking(move || store.delete(&user, &id)).await {
+        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Ok(false)) => error_response(StatusCode::NOT_FOUND, "there is no such character"),
         Ok(Err(error)) => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
