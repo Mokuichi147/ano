@@ -329,8 +329,10 @@ async fn stop(state: &WebState) {
 }
 
 /// Open the saved sessions again, most recently used first, up to the
-/// limit. A session that cannot be opened (its folder is gone, or its
-/// endpoint changed) is reported and left on disk.
+/// limit. A session whose preset moved to another endpoint follows it,
+/// and one whose preset was removed goes on with the default. A session
+/// that cannot be opened (its folder is gone, or a conversation compacted
+/// by its old endpoint cannot move) is reported and left on disk.
 async fn restore_sessions(state: &WebState) {
     let Some(saved) = &state.saved else {
         return;

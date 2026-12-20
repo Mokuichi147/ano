@@ -170,17 +170,7 @@ fn open_session(
         }
         return Session::open(path, binding.clone(), recover);
     };
-    let mut opened = binding.clone();
-    if moves {
-        opened.endpoint = saved.map(|saved| saved.endpoint).unwrap_or_default();
-    }
-    let mut session = Session::open(path, opened, recover)?;
-    crate::application::ports::ConversationStore::switch_model(
-        &mut session,
-        choice,
-        &binding.endpoint,
-    )?;
-    Ok(session)
+    Session::open_moving(path, binding, recover, choice)
 }
 
 pub(super) async fn run_agent(

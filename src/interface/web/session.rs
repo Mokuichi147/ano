@@ -160,9 +160,25 @@ impl WebSession {
         bench: Workbench<'_>,
         mut request: NewSession,
         saved: Option<Arc<SavedSessions>>,
-        existing: Option<SavedMeta>,
+        mut existing: Option<SavedMeta>,
     ) -> Result<Arc<Self>> {
+        // A saved session whose preset was removed from the settings goes
+        // on with the default one, rather than not opening at all.
+        if let Some(meta) = existing.as_mut() {
+            if let Some(name) = request.preset.clone() {
+                if name != DEFAULT_PRESET && bench.config.preset(&name).is_err() {
+                    eprintln!(
+                        "warning: session {}: the preset '{name}' is no longer in the settings; continuing with '{DEFAULT_PRESET}'",
+                        meta.id
+                    );
+                    request.preset = None;
+                    meta.request.preset = None;
+                }
+            }
+        }
+        let restoring = existing.is_some();
         let (profile, selection) = resolve_profile(&bench, &request)?;
+        let choice = selection.choice.clone();
         // Kept as resolved, so a server started elsewhere opens the same
         // folder, and a missing folder is not created again.
         request.workspace = profile
@@ -187,11 +203,17 @@ impl WebSession {
         let (store, log): (Box<dyn ConversationStore>, EventLog) = match &saved {
             Some(saved) => {
                 // A turn the server was stopped in is recorded as failed.
-                let session = Session::open(
-                    saved.conversation_path(&meta.id)?,
-                    opening.binding().clone(),
-                    true,
-                )?;
+                let path = saved.conversation_path(&meta.id)?;
+                // The settings may have moved the session's preset to
+                // another endpoint since it was saved: it follows.
+                let moved = restoring
+                    && Session::inspect(&path)
+                        .is_ok_and(|data| data.binding.endpoint != opening.binding().endpoint);
+                let session = if moved {
+                    Session::open_moving(path, opening.binding(), true, &choice)?
+                } else {
+                    Session::open(path, opening.binding().clone(), true)?
+                };
                 let data = session.data();
                 let log = EventLog::restored(saved.said(&meta.id)?, &data.plan, &data.usage);
                 saved.write_meta(&meta)?;
