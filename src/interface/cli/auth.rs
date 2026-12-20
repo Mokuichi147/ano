@@ -31,7 +31,7 @@ pub(super) async fn run(settings: &ApiSettings, args: AuthArgs) -> Result<()> {
                 }) => result?,
                 _ = tokio::signal::ctrl_c() => bail!("ChatGPT ログインを中止しました"),
             }
-            println!("ChatGPT にログインしました。config.toml の [api] に auth = \"chatgpt\" を設定すると利用できます。");
+            println!("ChatGPT にログインしました。config.toml の [providers.api]（または接続先）に auth = \"chatgpt\" を設定すると利用できます。");
         }
         AuthCommand::Status { json } => {
             let status = auth.status()?;

@@ -167,7 +167,7 @@ struct AgentOptions {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Connect to a provider from [providers] ('api' is [api]); defaults to [agent].provider"
+        help = "Connect to a provider from [providers] ('api' is the one used unless another is chosen); defaults to [agent].provider"
     )]
     provider: Option<String>,
 

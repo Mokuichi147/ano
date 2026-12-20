@@ -209,7 +209,6 @@ fn providers_inherit_transport_settings_but_not_the_endpoint() {
 #[test]
 fn provider_names_and_references_are_validated() {
     for text in [
-        "[providers.api]\nbase_url = 'http://127.0.0.1:1/v1'",
         "[agent]\nprovider = 'missing'",
         "[providers.'a b']\nbase_url = 'http://127.0.0.1:1/v1'",
         "[providers.local]\nmodel = ''",
@@ -1066,7 +1065,11 @@ fn accepted_keys(prefix: &str) -> Option<std::collections::BTreeSet<String>> {
 fn the_settings_schema_names_every_key() {
     use super::schema::{Field, Kind, SCHEMA};
     fn check(fields: &[Field], header: &str, prefix: &str, checked: &mut Vec<String>) {
-        if let Some(accepted) = accepted_keys(prefix) {
+        if let Some(mut accepted) = accepted_keys(prefix) {
+            // The earlier spelling of [providers.api], checked below.
+            if header.is_empty() {
+                accepted.remove("api");
+            }
             let named: std::collections::BTreeSet<String> =
                 fields.iter().map(|field| field.key.to_string()).collect();
             assert_eq!(named, accepted, "the keys of [{header}]");
@@ -1114,7 +1117,6 @@ fn the_settings_schema_names_every_key() {
         "",
         "agent",
         "agent.roles",
-        "api",
         "providers.entry",
         "mcp_servers",
         "mcp_servers.tool_catalog",
@@ -1127,6 +1129,172 @@ fn the_settings_schema_names_every_key() {
             "[{table}] was not checked: {checked:?}"
         );
     }
+}
+
+/// The `api` provider takes the keys of the others, but for those `[agent]`
+/// holds for it.
+#[test]
+fn the_api_provider_takes_the_keys_of_a_provider() {
+    use super::schema::{Kind, LEGACY_API};
+    let Kind::Table { fields } = &LEGACY_API[0].kind else {
+        panic!("[api] is a table");
+    };
+    let named: std::collections::BTreeSet<String> = fields
+        .iter()
+        .map(|field| field.key.to_string())
+        .filter(|key| !super::NOT_OF_API.contains(&key.as_str()))
+        .collect();
+    assert_eq!(Some(named.clone()), accepted_keys("[api]\n"));
+    assert_eq!(Some(named), accepted_keys("[providers.api]\n"));
+}
+
+/// `[providers.api]` and `[api]` are two spellings of one provider.
+#[test]
+fn the_api_provider_is_read_from_either_spelling() {
+    let settings = "base_url = 'http://127.0.0.1:1234/v1'\ntimeout_secs = 30\nstream = false\nmodels = ['a']\n";
+    let rest =
+        "[providers.lan]\nbase_url = 'http://192.168.1.10:1234/v1'\n[agent]\nmodel = 'main'\n";
+    let old = AppConfig::parse(&format!("[api]\n{settings}{rest}")).unwrap();
+    let new = AppConfig::parse(&format!("[providers.api]\n{settings}{rest}")).unwrap();
+    for config in [&old, &new] {
+        assert_eq!(config.api.base_url, "http://127.0.0.1:1234/v1");
+        assert_eq!(config.api.models, ["a"]);
+        assert_eq!(config.provider_names().collect::<Vec<_>>(), ["api", "lan"]);
+        // The others still take what they leave out from it.
+        let lan = config.provider_settings("lan").unwrap();
+        assert_eq!(lan.timeout_secs, 30);
+        assert!(!lan.stream);
+        let selection = config.select_model(&[]).unwrap();
+        assert_eq!(selection.choice.provider, "api");
+        assert_eq!(selection.choice.model, "main");
+    }
+    // Claude through the api provider takes Anthropic's defaults.
+    let claude = AppConfig::parse("[providers.api]\nwire_api = 'anthropic'").unwrap();
+    assert_eq!(claude.api.api_key_env, "ANTHROPIC_API_KEY");
+
+    for text in [
+        "[api]\n[providers.api]\n",
+        "[providers.api]\nmodel = 'x'",
+        "[providers.api]\napproval_model = 'x'",
+        "[providers.api]\nenabled = false",
+        "[providers.api]\ntimeout_secs = 0",
+    ] {
+        assert!(AppConfig::parse(text).is_err(), "{text}");
+    }
+}
+
+/// The page reads the provider under `providers.api` whichever way the
+/// file spells it, and a save keeps the file's spelling.
+#[test]
+fn the_api_provider_is_saved_in_the_spelling_of_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let save = |name: &str, text: Option<&str>, change: &dyn Fn(&mut serde_json::Value)| {
+        let path = directory.path().join(name);
+        if let Some(text) = text {
+            std::fs::write(&path, text).unwrap();
+        }
+        let read = super::read_settings(&path).unwrap();
+        let mut values = read.values.clone();
+        change(&mut values);
+        super::save_settings(&path, &read.revision, &values).unwrap();
+        std::fs::read_to_string(&path).unwrap()
+    };
+    let set_url = |values: &mut serde_json::Value| {
+        values["providers"]["api"]["base_url"] = serde_json::json!("http://127.0.0.1:9/v1");
+    };
+
+    // The earlier spelling stays, with its comments.
+    let old = "# mine\n[api]\n# the LAN\nbase_url = \"http://127.0.0.1:1234/v1\" # LM Studio\ntimeout_secs = 30\n\n[providers.lan]\nmodel = \"qwen\"\n";
+    let path = directory.path().join("old.toml");
+    std::fs::write(&path, old).unwrap();
+    let read = super::read_settings(&path).unwrap();
+    assert_eq!(read.values["providers"]["api"]["timeout_secs"], 30);
+    assert!(read.values.get("api").is_none());
+    let text = save("old.toml", None, &set_url);
+    assert_eq!(text, old.replace("127.0.0.1:1234", "127.0.0.1:9"), "{text}");
+    // Emptied, the table goes, as any table does.
+    let text = save("old.toml", None, &|values| {
+        values["providers"]["api"] = serde_json::json!({});
+    });
+    assert!(!text.contains("[api]"), "{text}");
+    assert!(text.contains("[providers.lan]"), "{text}");
+
+    // A file without it, or with the new spelling, takes the new one.
+    let text = save(
+        "new.toml",
+        Some("[providers.lan]\nmodel = \"qwen\"\n"),
+        &set_url,
+    );
+    assert!(
+        text.contains("[providers.api]\nbase_url = \"http://127.0.0.1:9/v1\""),
+        "{text}"
+    );
+    assert!(!text.contains("[api]"), "{text}");
+    let text = save("missing.toml", None, &set_url);
+    assert!(text.contains("[providers.api]"), "{text}");
+    assert_eq!(
+        AppConfig::parse(&text).unwrap().api.base_url,
+        "http://127.0.0.1:9/v1"
+    );
+
+    // A page from before [providers.api] sends it as `api`: the same provider.
+    let text = save("old.toml", Some(old), &|values| {
+        let api = values["providers"].as_object_mut().unwrap().remove("api");
+        values["api"] = api.unwrap();
+        values["api"]["timeout_secs"] = serde_json::json!(60);
+    });
+    assert_eq!(text, old.replace("timeout_secs = 30", "timeout_secs = 60"));
+
+    // An api provider that sets nothing is not written.
+    let text = save("empty.toml", Some("[agent]\nmodel = \"m\"\n"), &|values| {
+        values["providers"]["api"] = serde_json::json!({});
+    });
+    assert_eq!(text, "[agent]\nmodel = \"m\"\n");
+
+    // What [agent] holds for it is refused, not written.
+    let path = directory.path().join("new.toml");
+    let read = super::read_settings(&path).unwrap();
+    let mut values = read.values.clone();
+    values["providers"]["api"]["model"] = serde_json::json!("x");
+    assert!(super::save_settings(&path, &read.revision, &values).is_err());
+}
+
+/// `ano provider set api` and `rename api` work on either spelling.
+#[test]
+fn the_api_provider_is_edited_in_either_spelling() {
+    let url = [(
+        "base_url",
+        Some(super::SettingValue::Text("http://x/v1".into())),
+    )];
+    let old = with_provider_changes("[api]\ntimeout_secs = 30\n", "api", false, &url).unwrap();
+    assert_eq!(
+        old,
+        "[api]\ntimeout_secs = 30\nbase_url = \"http://x/v1\"\n"
+    );
+    let new = with_provider_changes("[agent]\nmodel = 'm'\n", "api", false, &url).unwrap();
+    assert!(
+        new.contains("[providers.api]\nbase_url = \"http://x/v1\""),
+        "{new}"
+    );
+    assert_eq!(AppConfig::parse(&new).unwrap().api.base_url, "http://x/v1");
+
+    let text =
+        "[providers.api]\nbase_url = 'http://x/v1'\ntimeout_secs = 30\n[agent]\nmodel = 'm'\n";
+    let renamed = with_provider_renamed(text, "api", "lan").unwrap();
+    let config = AppConfig::parse(&renamed).unwrap();
+    assert_eq!(config.default_provider(), "lan");
+    assert_eq!(
+        config.providers["lan"].base_url.as_deref(),
+        Some("http://x/v1")
+    );
+    assert_eq!(config.providers["lan"].model.as_deref(), Some("m"));
+    // What the others share stays with api.
+    assert_eq!(config.api.timeout_secs, 30);
+    assert_eq!(config.provider_settings("lan").unwrap().timeout_secs, 30);
+    // Nothing left of it: no empty table.
+    let renamed =
+        with_provider_renamed("[providers.api]\nbase_url = 'http://x/v1'\n", "api", "lan").unwrap();
+    assert!(!renamed.contains("[providers.api]"), "{renamed}");
 }
 
 #[test]

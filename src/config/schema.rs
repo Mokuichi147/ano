@@ -121,13 +121,13 @@ const AGENT: &[Field] = &[
     field(
         "model",
         "モデル",
-        "[api] で使うモデル。接続先が自分のモデルを持たないときにも使います",
+        "接続先 api で使うモデル。接続先が自分のモデルを持たないときにも使います",
         Kind::Text,
     ),
     field(
         "provider",
         "使う接続先",
-        "実行が使う接続先（[providers] の名前）。空欄は [api]",
+        "実行が使う接続先の名前。空欄は api",
         Kind::Text,
     ),
     field(
@@ -264,8 +264,6 @@ macro_rules! connection_fields {
         ]
     };
 }
-
-const API: &[Field] = connection_fields!();
 
 const PROVIDER: &[Field] = connection_fields!(
     field(
@@ -633,11 +631,14 @@ macro_rules! feature {
     };
 }
 
+/// `[api]`, the earlier spelling of `[providers.api]`, for writing to a file
+/// that still has it.
+pub(super) const LEGACY_API: &[Field] = &[field("api", "", "", Kind::Table { fields: PROVIDER })];
+
 /// Every table of the config file, in the order the page shows them.
 pub const SCHEMA: &[Field] = &[
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
-    field("api", "既定の接続先 [api]", "[providers] で名前を付けない接続先", Kind::Table { fields: API }),
-    field("providers", "接続先", "名前を付けた接続先。--provider・/provider・プリセットで選びます", Kind::Named { fields: PROVIDER }),
+    field("providers", "接続先", "モデルにつなぐ先。api は、ほかを選ばないときに使う接続先です。--provider・/provider・プリセットで選びます", Kind::Named { fields: PROVIDER }),
     field("presets", "プリセット", "接続先・モデル・推論の強さの組", Kind::Named { fields: PRESET }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
@@ -679,25 +680,27 @@ pub fn defaults() -> Value {
             "compaction": agent.settings.compaction,
             "clear_old_tool_results": agent.settings.clear_old_tool_results,
         },
-        "api": {
-            "base_url": api.base_url,
-            "api_key_env": api.api_key_env,
-            "auth": api.auth,
-            "wire_api": api.wire_api,
-            "stream": api.stream,
-            "timeout_secs": api.timeout_secs,
-            "max_retries": api.max_retries,
+        // stream, timeout_secs, and max_retries come from the api provider;
+        // the page shows the file's values of it when it sets them.
+        "providers": {
+            "*": {
+                "enabled": true,
+                "auth": api.auth,
+                "wire_api": api.wire_api,
+                "stream": api.stream,
+                "timeout_secs": api.timeout_secs,
+                "max_retries": api.max_retries,
+            },
+            "api": {
+                "base_url": api.base_url,
+                "api_key_env": api.api_key_env,
+                "auth": api.auth,
+                "wire_api": api.wire_api,
+                "stream": api.stream,
+                "timeout_secs": api.timeout_secs,
+                "max_retries": api.max_retries,
+            },
         },
-        // stream, timeout_secs, and max_retries come from [api]; the page
-        // shows the file's [api] values when it sets them.
-        "providers": {"*": {
-            "enabled": true,
-            "auth": api.auth,
-            "wire_api": api.wire_api,
-            "stream": api.stream,
-            "timeout_secs": api.timeout_secs,
-            "max_retries": api.max_retries,
-        }},
         "checks": {"*": {"timeout_secs": 90}},
         "mcp_servers": {"*": {
             "transport": "responses",

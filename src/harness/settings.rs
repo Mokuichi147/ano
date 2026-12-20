@@ -27,7 +27,7 @@ pub struct AgentConfig {
     /// Reviewer model for `approval_mode = "auto"`; defaults to `model`.
     pub approval_model: Option<String>,
     /// The provider runs use unless one is chosen, from `[providers]`.
-    /// Without it, runs connect through `[api]`.
+    /// Without it, runs connect through `api` (`[providers.api]`).
     pub provider: Option<String>,
     /// Presets of the main agent, its sub-agents, and the approval reviewer.
     pub roles: ModelRoles,

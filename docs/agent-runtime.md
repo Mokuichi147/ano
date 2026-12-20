@@ -47,7 +47,7 @@
 
 ## 回答のストリーミング
 
-`[api] stream = true`（既定）のとき、CLI は stdout が端末なら回答を生成しながら表示します。
+`[providers.api] stream = true`（既定）のとき、CLI は stdout が端末なら回答を生成しながら表示します。
 
 - 要求に `stream: true` を付け、server-sent events の `response.output_text.delta` を順に表示します。最終的な応答は `response.completed` のものを使うため、tool 実行や履歴の扱いはストリーミングしない場合と同じです。
 - 端末向けの整形は Markdown のブロック（空行で区切られた段落・リスト・表、閉じたコードブロック）ごとに行います。`--raw` では届いた文字をそのまま表示します。
@@ -85,7 +85,7 @@ tool 呼び出しは実行前に保存し、並行実行では応答が返った
 
 会話が長くなったら、モデルのコンテキスト長に近づいたところで履歴を自動で圧縮します。圧縮は情報を捨てる操作なので、できるだけ遅く行います。
 
-- **コンテキスト長**：`[api]` と `[providers.<name>]` の `context_window`（トークン数）で指定します（`ano provider set NAME --context-window N`）。LM Studio と llama.cpp の server（`/v1/models` の `meta.n_ctx`）は読み込み中のモデルのコンテキスト長を返すので、指定がなくても使います（実行の開始時にモデルが読み込まれていなければ、最初の応答の後に問い合わせます）。
+- **コンテキスト長**：`[providers.api]` と `[providers.<name>]` の `context_window`（トークン数）で指定します（`ano provider set NAME --context-window N`）。LM Studio と llama.cpp の server（`/v1/models` の `meta.n_ctx`）は読み込み中のモデルのコンテキスト長を返すので、指定がなくても使います（実行の開始時にモデルが読み込まれていなければ、最初の応答の後に問い合わせます）。
 - **時期**：各応答で報告される実際のトークン数（入力と出力）が、コンテキスト長から余裕分を引いた値に達したら、次の要求の前に圧縮します。余裕分は、次の要求で増える tool の結果と回答のためのもので、コンテキスト長の 1/5（少なくとも 24,000 トークン。小さいコンテキストでは 1/3）です。
 - **あふれた場合**：コンテキスト長が分からない接続先でも、要求が「コンテキスト長を超えた」というエラー（OpenAI・LM Studio・llama.cpp・Ollama の文面）で拒否されたら、履歴を圧縮して一度だけ送り直します。
 - **バイト数のしきい値**：`compact_threshold_bytes`（履歴を JSON にしたときのバイト数）を指定すると、それに達した時点でも圧縮します。

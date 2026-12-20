@@ -28,7 +28,7 @@ ano run "README とソースを読み、実装の概要を説明して"
 ```
 
 - Windows（PowerShell）では `New-Item -ItemType Directory -Force $env:APPDATA\ano\config; Copy-Item config.example.toml $env:APPDATA\ano\config\config.toml`、`$env:OPENAI_API_KEY = "sk-..."` のように読み替えてください。インストールせずに `cargo run -- run ...` でも実行できます。
-- ChatGPT の利用枠を使う場合は `ano auth login` でログインし、`[api]` に `auth = "chatgpt"` を追加します（[ChatGPT サブスクリプション](docs/chatgpt-subscription.md)）。
+- ChatGPT の利用枠を使う場合は `ano auth login` でログインし、`[providers.api]` に `auth = "chatgpt"` を追加します（[ChatGPT サブスクリプション](docs/chatgpt-subscription.md)）。
 - 何も指定しない `ano run` は、カレントディレクトリを読み取り専用で調べます。ファイルを編集させる場合は `--allow-writes` を付けます（[権限と検証コマンド](docs/cli.md#権限と検証コマンド)）。
 
 ## 主なコマンド
@@ -57,10 +57,10 @@ ano run --json --quiet "実装の概要を説明して" | jq .outcome
 
 設定は `./.ano/config.toml`、なければ OS の設定ディレクトリ（クイックスタートでコピーした場所）の `config.toml` から読み、どちらも無ければ既定値で動きます。全項目の例は [config.example.toml](config.example.toml)、詳しくは [docs/configuration.md](docs/configuration.md) を参照してください。API キーは設定ファイルに書かず、環境変数か `.env` で渡します。
 
-ローカル AI は `[api]` の `base_url` を差し替えるだけで使えます。
+ローカル AI は `[providers.api]` の `base_url` を差し替えるだけで使えます。
 
 ```toml
-[api]
+[providers.api]
 base_url = "http://127.0.0.1:1234/v1"      # LM Studio。Ollama なら http://127.0.0.1:11434/v1
 
 [agent]

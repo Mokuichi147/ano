@@ -27,7 +27,8 @@ pub enum SettingValue {
 /// Write `changes` to the settings of the provider `name` in the config file
 /// at `path`, creating the file when it does not exist. `None` removes a key.
 /// `adding` requires a new provider; otherwise it must exist. For `default`,
-/// `model` and `approval_model` go to `[agent]` and the rest to `[api]`.
+/// `model` and `approval_model` go to `[agent]` and the rest to the
+/// provider's table (`[api]` where the file spells it so).
 ///
 /// Comments and formatting are kept, and the file is replaced only when the
 /// result is still a valid config.
@@ -116,16 +117,16 @@ pub fn set_role_preset(path: &Path, role: &str, preset: Option<&str>) -> Result<
 /// references to it: `[agent].provider`, the `run` of `[webhook]` and of the
 /// automation rules, and fallback lists.
 ///
-/// Renaming `api` moves the connection of `[api]` (and its models, filters,
+/// Renaming `api` moves its connection (and its models, filters,
 /// and fallbacks) to `[providers.NEW]`, with `[agent].model` as its model and
 /// the reviewer of `[agent].approval_model`. The shared `timeout_secs`,
-/// `max_retries`, and `stream` stay in `[api]`. When `api` was the default,
+/// `max_retries`, and `stream` stay with `api`. When `api` was the default,
 /// the new provider becomes the default.
 pub fn rename_provider(path: &Path, old: &str, new: &str) -> Result<()> {
     edit_config_file(path, false, |text| with_provider_renamed(text, old, new))
 }
 
-/// Settings of `[api]` that describe its connection rather than transport
+/// Settings of `api` that describe its connection rather than transport
 /// defaults shared by every provider.
 const API_CONNECTION_KEYS: &[&str] = &[
     "auth",
@@ -142,7 +143,7 @@ const API_CONNECTION_KEYS: &[&str] = &[
 
 pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<String> {
     if new == API_PROVIDER {
-        bail!("'{API_PROVIDER}' is reserved for [api]");
+        bail!("'{API_PROVIDER}' is the provider that is always there");
     }
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
     let exists = |document: &DocumentMut, name: &str| {
@@ -156,7 +157,15 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
     }
     let moved = if old == API_PROVIDER {
         let mut table = Table::new();
-        match document.get_mut("api") {
+        let spelled_api = document.contains_key("api");
+        let api = if spelled_api {
+            document.get_mut("api")
+        } else {
+            document
+                .get_mut("providers")
+                .and_then(|providers| providers.get_mut(API_PROVIDER))
+        };
+        match api {
             // Moving the keys with their decor keeps the comments above them.
             Some(Item::Table(api)) => {
                 for key in API_CONNECTION_KEYS {
@@ -175,6 +184,22 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
                 }
             }
             None => {}
+        }
+        // What is left of `[providers.api]` is what the others share; an
+        // empty one says nothing.
+        if !spelled_api {
+            if let Some(providers) = document
+                .get_mut("providers")
+                .and_then(Item::as_table_like_mut)
+            {
+                let empty = providers
+                    .get(API_PROVIDER)
+                    .and_then(Item::as_table_like)
+                    .is_some_and(|api| api.is_empty());
+                if empty {
+                    providers.remove(API_PROVIDER);
+                }
+            }
         }
         if let Some(agent) = document.get_mut("agent").and_then(Item::as_table_like_mut) {
             if let Some(model) = agent.get("model") {
@@ -354,19 +379,18 @@ pub(super) fn with_provider_changes(
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
     if name == API_PROVIDER {
         if adding {
-            bail!("'{API_PROVIDER}' is [api]; change it with `ano provider set {API_PROVIDER}`, or give it a name with `ano provider rename {API_PROVIDER} NAME`");
+            bail!("'{API_PROVIDER}' is always there; change it with `ano provider set {API_PROVIDER}`, or give it a name with `ano provider rename {API_PROVIDER} NAME`");
         }
         for (key, value) in changes {
-            let section = match *key {
-                "model" | "approval_model" => "agent",
+            let table = match *key {
+                "model" | "approval_model" => document
+                    .entry("agent")
+                    .or_insert(Item::Table(Table::new()))
+                    .as_table_like_mut()
+                    .context("[agent] is not a table")?,
                 "enabled" => bail!("the '{API_PROVIDER}' provider cannot be disabled"),
-                _ => "api",
+                _ => api_table_mut(&mut document)?,
             };
-            let table = document
-                .entry(section)
-                .or_insert(Item::Table(Table::new()))
-                .as_table_like_mut()
-                .with_context(|| format!("[{section}] is not a table"))?;
             set_value(table, key, value.as_ref());
         }
         return Ok(document.to_string());
@@ -537,8 +561,21 @@ fn revision(text: Option<&str>) -> String {
     }
 }
 
+/// What the file sets, with `[api]` under its name among the providers
+/// (`providers.api`), whichever way the file spells it.
 fn settings_values(text: &str) -> Result<serde_json::Value> {
-    let table: toml::Table = toml::from_str(text).context("failed to parse TOML")?;
+    let mut table: toml::Table = toml::from_str(text).context("failed to parse TOML")?;
+    if let Some(api) = table.remove("api") {
+        let providers = table
+            .entry("providers")
+            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+            .as_table_mut()
+            .context("providers is not a table")?;
+        if providers.contains_key(API_PROVIDER) {
+            bail!("[api] and [providers.{API_PROVIDER}] are the same provider; keep one of them");
+        }
+        providers.insert(API_PROVIDER.into(), api);
+    }
     serde_json::to_value(table).context("the config file holds a value JSON cannot")
 }
 
@@ -556,6 +593,24 @@ type Change = (Vec<Segment>, Option<serde_json::Value>);
 pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<String> {
     use super::schema::SCHEMA;
     let old = settings_values(text)?;
+    // A page from before `[providers.api]` still sends the provider as
+    // `api`; read as it stands, that would be a provider taken away.
+    let mut values = values.clone();
+    if let Some(table) = values.as_object_mut() {
+        if let Some(api) = table.remove("api") {
+            let providers = table
+                .entry("providers")
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .context("providers is not a table")?;
+            if providers.contains_key(API_PROVIDER) {
+                bail!(
+                    "[api] and [providers.{API_PROVIDER}] are the same provider; keep one of them"
+                );
+            }
+            providers.insert(API_PROVIDER.into(), api);
+        }
+    }
     let mut changes = Vec::new();
     diff_table(
         old.as_object(),
@@ -565,11 +620,67 @@ pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<St
         &mut changes,
     );
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
+    // A file that spells the provider `[api]` keeps that spelling, so
+    // builds from before `[providers.api]` can still read it.
+    let legacy = document.contains_key("api");
     for (path, value) in &changes {
-        apply_in_table(document.as_table_mut(), SCHEMA, path, value.as_ref())
-            .with_context(|| format!("cannot change {}", describe(path)))?;
+        let applied = match path.as_slice() {
+            [Segment::Key(table), Segment::Key(name), rest @ ..]
+                if legacy && table == "providers" && name == API_PROVIDER =>
+            {
+                let mut path = vec![Segment::Key("api".into())];
+                path.extend(rest.iter().cloned());
+                apply_in_table(
+                    document.as_table_mut(),
+                    super::schema::LEGACY_API,
+                    &path,
+                    value.as_ref(),
+                )
+            }
+            _ => apply_in_table(document.as_table_mut(), SCHEMA, path, value.as_ref()),
+        };
+        applied.with_context(|| format!("cannot change {}", describe(path)))?;
+    }
+    // The api provider is there without a table, so an empty one says
+    // nothing, and a build from before `[providers.api]` cannot read it.
+    if let Some(providers) = document
+        .get_mut("providers")
+        .and_then(Item::as_table_like_mut)
+    {
+        let empty = providers
+            .get(API_PROVIDER)
+            .and_then(Item::as_table_like)
+            .is_some_and(|api| api.is_empty());
+        if empty {
+            providers.remove(API_PROVIDER);
+        }
+        if providers.is_empty() {
+            document.remove("providers");
+        }
     }
     Ok(document.to_string())
+}
+
+/// The table of the `api` provider: `[api]` where the file has it,
+/// `[providers.api]` otherwise, made when missing.
+fn api_table_mut(document: &mut DocumentMut) -> Result<&mut dyn TableLike> {
+    if document.contains_key("api") {
+        return document["api"]
+            .as_table_like_mut()
+            .context("[api] is not a table");
+    }
+    let providers = document.entry("providers").or_insert_with(|| {
+        let mut table = Table::new();
+        table.set_implicit(true);
+        Item::Table(table)
+    });
+    providers
+        .as_table_like_mut()
+        .context("providers is not a table")?
+        .entry(API_PROVIDER)
+        .or_insert(Item::Table(Table::new()))
+        .as_table_like_mut()
+        .with_context(|| format!("[providers.{API_PROVIDER}] is not a table"))
 }
 
 fn describe(path: &[Segment]) -> String {
@@ -829,8 +940,11 @@ fn set_json(
         }
         _ => bail!("{key} cannot take {value}"),
     };
-    if let Some(Item::Value(existing)) = table.get(key) {
+    // In place, so the comment above the key stays too.
+    if let Some(Item::Value(existing)) = table.get_mut(key) {
         *converted.decor_mut() = existing.decor().clone();
+        *existing = converted;
+        return Ok(());
     }
     table.insert(key, Item::Value(converted));
     Ok(())

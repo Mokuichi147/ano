@@ -69,7 +69,7 @@ enum PresetCommand {
 
 #[derive(Debug, Default, Args)]
 struct PresetOptions {
-    /// Provider from [providers] ('api' is [api]).
+    /// Provider from [providers] ('api' is the one used unless another is chosen).
     #[arg(long, value_name = "NAME")]
     provider: Option<String>,
     /// Model on the provider.

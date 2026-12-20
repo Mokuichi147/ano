@@ -18,7 +18,7 @@ use std::{
     rc::Rc,
 };
 
-/// What `[api]` points at, as the page offers it.
+/// What the `api` provider points at, as the page offers it.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Local,
@@ -49,7 +49,7 @@ impl Kind {
 
     /// The kind that the config file's `values` use.
     fn of(values: &Value) -> Self {
-        let api = &values["api"];
+        let api = &values["providers"]["api"];
         if api["wire_api"] == "anthropic" {
             return Kind::Claude;
         }
@@ -245,12 +245,13 @@ fn connection(app: &Rc<App>, settings: &Value, first_run: bool) -> naui::Result<
         Kind::Local
     };
     if settings["exists"] == true {
+        let api = &values["providers"]["api"];
         if current == Kind::Local {
             this.address
-                .set_text(values["api"]["base_url"].as_str().unwrap_or_default());
+                .set_text(api["base_url"].as_str().unwrap_or_default());
         }
         this.chat_completions
-            .set_checked(values["api"]["wire_api"] == "chat_completions");
+            .set_checked(api["wire_api"] == "chat_completions");
         this.model
             .set_text(values["agent"]["model"].as_str().unwrap_or_default());
     }
@@ -338,10 +339,20 @@ impl Connection {
             values = json!({});
         }
         let kind = self.selected();
-        let api = values
+        // The server gives the provider under `providers.api`, and writes
+        // it back in the file's own spelling.
+        let providers = values
             .as_object_mut()
-            .map(|values| values.entry("api").or_insert_with(|| json!({})))
+            .map(|values| values.entry("providers").or_insert_with(|| json!({})))
             .ok_or("the settings are not a table")?;
+        if !providers.is_object() {
+            *providers = json!({});
+        }
+        let api = providers
+            .as_object_mut()
+            .expect("a table")
+            .entry("api")
+            .or_insert_with(|| json!({}));
         if !api.is_object() {
             *api = json!({});
         }

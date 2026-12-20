@@ -7,7 +7,9 @@
 # OS 標準の設定ディレクトリの .env にも書けます
 # （カレントディレクトリの .env とシェルの環境変数が優先）。
 
-[api]
+# 接続先。api は、ほかの接続先を選ばないときに使う接続先です（書かなくても常にあります）。
+# 以前は [api] と書いていました。[api] と書いたファイルもそのまま読めます（両方は書けません）。
+[providers.api]
 # 認証方式: "api_key"（既定）または "chatgpt"。
 # ChatGPT を使う場合は先に `ano auth login` を実行してください。
 # auth = "chatgpt"
@@ -44,14 +46,16 @@ stream = true
 # Only api.openai.com requires the key; for other endpoints, requests are sent
 # without an Authorization header when the api_key_env variable is not set.
 
-# Named providers besides [api] (named "api"); `ano provider add/set/remove`
+# Other providers besides api; `ano provider add/set/remove`
 # edits them without opening this file. [agent].provider picks the default;
 # choose another with --provider NAME,
 # `provider = "NAME"` in a `run` table, or /provider NAME in `ano chat`.
-# timeout_secs, max_retries, and stream default to the [api] values;
+# timeout_secs, max_retries, and stream default to the [providers.api] values;
 # base_url, api_key_env, and wire_api do not (they default to OpenAI's, or
 # Anthropic's with wire_api = "anthropic").
-# OPENAI_BASE_URL only overrides [api], never a named provider.
+# OPENAI_BASE_URL only overrides [providers.api], never another provider.
+# model, approval_model, and enabled are theirs only: api uses those of [agent]
+# and cannot be disabled.
 # [providers.lan]
 # base_url = "http://192.168.1.10:1234/v1"
 # Model to switch to with this provider; without it the current model is kept.
@@ -64,7 +68,6 @@ stream = true
 # Models of this provider that may be used: an allowlist and a denylist of
 # exact names or prefixes ending in *. Edit them with `ano model enable`,
 # `ano model disable`, or `ano model edit` (with --provider NAME).
-# [api] takes them too.
 # allowed_models = ["qwen/*"]
 # disabled_models = ["qwen/qwen3-4b"]
 # Providers to try in order while this one cannot be reached, times out, or
@@ -111,7 +114,7 @@ stream = true
 # Override with `ano run --model ...` when needed.
 model = "gpt-6-astra"
 # The provider runs use unless one is chosen (`ano provider use NAME`).
-# Without it, runs connect through [api]; [agent].model is the model of [api]
+# Without it, runs connect through [providers.api]; [agent].model is the model of [providers.api]
 # and of a default provider without its own model.
 # provider = "lan"
 # Total Responses requests; the final request is reserved for a tool-free report.
@@ -127,7 +130,7 @@ tool_timeout_secs = 120
 # Tool outputs longer than this (JSON bytes) are cut to their head and tail.
 max_tool_output_bytes = 131072
 # The history is compacted when a request nears the model's context window
-# (context_window of [api] or the provider; LM Studio reports it), or when a
+# (context_window of [providers.api] or the provider; LM Studio reports it), or when a
 # request is refused as too long. Optionally, also at this many bytes of
 # serialized history. Sessions archive the old history.
 # compact_threshold_bytes = 262144
