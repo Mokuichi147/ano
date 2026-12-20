@@ -84,17 +84,33 @@ pub fn build(
     note.set_wrap(true);
     note.set_selectable(true);
     note.set_sizing(Sizing::fill_width().max_width(560.0));
+    let last = app.last_choice(options);
+    // Who the conversation will be with, once there are characters.
+    let partner = ui.label("")?;
+    partner.set_style(TextStyle::Subtitle);
+    partner.set_color(TextColor::Secondary);
+    let show_partner = {
+        let (app, partner) = (Rc::clone(app), partner.clone());
+        move |id: &str| match crate::character::name_of(&app.home_value(), id) {
+            Some(name) => {
+                partner.set_text(&format!("{name}と話す"));
+                partner.set_visible(true);
+            }
+            None => partner.set_visible(false),
+        }
+    };
+    show_partner(&last.character);
     let intro = ui.stack(Orientation::Vertical)?;
     intro.set_spacing(10.0);
     intro.set_align(Align::Center);
     intro.set_padding(Padding::all(24.0));
     intro.set_sizing(Sizing::fill());
+    intro.append(&partner);
     intro.append(&title);
     intro.append(&note);
 
     let (prompt, send, composer) = chat::composer(app)?;
 
-    let last = app.last_choice(options);
     let preset = chat::preset_box(app, options, &last.preset)?;
     let workspace = ui.text_input(&last.workspace)?;
     workspace.set_sizing(Sizing::fill_width());
@@ -108,10 +124,13 @@ pub fn build(
     app.speak_as(&last.character);
     let choices = chat::choice_row(app)?;
     if let Some((combo, ids)) = &character {
-        let (app, ids) = (Rc::clone(app), ids.clone());
+        let (app, ids, preset) = (Rc::clone(app), ids.clone(), preset.clone());
         combo.on_select(move |index| {
             if let Some(id) = ids.get(index) {
                 app.speak_as(id);
+                show_partner(id);
+                // The default, which is the character's own model.
+                preset.set_selected(0);
             }
         });
         choices.append(combo);

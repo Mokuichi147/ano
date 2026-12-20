@@ -46,6 +46,9 @@ pub struct App {
     /// The id of the character whose voice replies are read in: that of
     /// the session shown, or the one chosen for the next.
     speaking_as: RefCell<String>,
+    /// The character the settings page is to show, asked for from the
+    /// sidebar.
+    editing_character: RefCell<Option<String>>,
     /// The key of the sidebar's item the content shows, if any.
     shown: RefCell<Option<String>>,
     /// Settings, and in the app reading replies aloud.
@@ -251,6 +254,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         sessions: RefCell::new(Vec::new()),
         home: RefCell::new(Value::Null),
         speaking_as: RefCell::new(String::new()),
+        editing_character: RefCell::new(None),
         shown: RefCell::new(None),
         _toolbar: toolbar.clone(),
         content,
@@ -468,27 +472,45 @@ impl App {
         self.fill_sidebar();
     }
 
-    /// Put starting a session, the sessions (most recently used first),
-    /// and what ano keeps in the sidebar, and mark what the content shows.
+    /// Put what ano keeps, the characters, and starting a session above
+    /// the sessions (most recently used first) in the sidebar, and mark
+    /// what the content shows.
     fn fill_sidebar(&self) {
         // The fixed items first, then the sessions, which can be many.
-        let mut fixed =
-            vec![
-                Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
-                    app.show_setup(None)
-                })
-                .icon(naui::ToolbarIcon::Add),
-            ];
-        fixed.extend(crate::character::entry(&self.home.borrow()));
-        fixed.extend(home::entries(&self.home.borrow()));
-        let sessions = self
-            .sessions
-            .borrow()
-            .iter()
-            .map(session_entry)
+        let fixed = home::entries(&self.home.borrow());
+        let characters = crate::character::entries(&self.home.borrow());
+        // Which character each session is with, once there are several.
+        let names = {
+            let home = self.home.borrow();
+            let several = crate::character::characters(&home).len() > 1;
+            move |session: &Value| {
+                several
+                    .then(|| {
+                        crate::character::name_of(
+                            &home,
+                            session["character"].as_str().unwrap_or_default(),
+                        )
+                    })
+                    .flatten()
+            }
+        };
+        let start = Entry::new(NEW_SESSION.to_string(), "新しいセッション", |app| {
+            app.show_setup(None)
+        })
+        .icon(naui::ToolbarIcon::Add);
+        let sessions = std::iter::once(start)
+            .chain(
+                self.sessions
+                    .borrow()
+                    .iter()
+                    .map(|session| session_entry(session, names(session))),
+            )
             .collect::<Vec<_>>();
-        let mut groups: Vec<(Option<&str>, Vec<Entry>)> =
-            vec![(None, fixed), (Some("セッション"), sessions)];
+        let mut groups: Vec<(Option<&str>, Vec<Entry>)> = vec![
+            (None, fixed),
+            (Some("キャラクター"), characters),
+            (Some("セッション"), sessions),
+        ];
         // No heading over nothing.
         groups.retain(|(_, entries)| !entries.is_empty());
         let sections = groups
@@ -628,8 +650,69 @@ impl App {
     /// Show an empty conversation, whose first message starts a session,
     /// with `message` above the composer.
     pub fn show_setup(self: &Rc<Self>, message: Option<Message>) {
+        self.show_setup_marking(NEW_SESSION.to_string(), message);
+    }
+
+    /// Show an empty conversation with the character `id`, as its item in
+    /// the sidebar does.
+    pub fn show_setup_as(self: &Rc<Self>, id: &str) {
+        // Marked at once; the folder and model chosen last stay, once the
+        // options say what they are.
+        self.show(Some(crate::character::key(id)));
+        let (app, id) = (Rc::clone(self), id.to_string());
+        self.spawn(async move {
+            let options = app.options().await.unwrap_or_default();
+            // Something else was chosen while the options were read.
+            if app.shown_key() != Some(crate::character::key(&id)) {
+                return;
+            }
+            // The default model, which is the character's own when it has
+            // one.
+            let last = app.last_choice(&options);
+            app.remember_choice(&last.workspace, crate::chat::DEFAULT_PRESET, &id);
+            app.show_setup_marking(crate::character::key(&id), None);
+        });
+    }
+
+    /// Change the character `id` on the settings page.
+    pub fn edit_character(self: &Rc<Self>, id: &str) {
+        // From the item's menu, the sidebar is still in front on a phone:
+        // choosing the item, as a tap does, brings the content forward,
+        // with a conversation with the character under the settings.
+        let key = crate::character::key(id);
+        let index = self
+            .entries
+            .borrow()
+            .iter()
+            .position(|entry| entry.key == key);
+        if let Some(index) = index {
+            self.sidebar.select(index);
+        }
+        // naui brings the content forward on a phone only for a tap; here
+        // the list is in front, and collapsing it shows the content.
+        if crate::platform::IOS && self.window.size().0 < 700.0 && !self.sidebar.is_collapsed() {
+            self.sidebar.set_collapsed(true);
+        }
+        self.open_character_settings(id);
+    }
+
+    /// Show the settings page with the character `id`, without choosing
+    /// anything in the sidebar.
+    pub fn open_character_settings(self: &Rc<Self>, id: &str) {
+        *self.editing_character.borrow_mut() = Some(id.to_string());
+        let app = Rc::clone(self);
+        self.spawn(async move { app.show_settings().await });
+    }
+
+    /// Which character the settings page shows, once: the one asked for
+    /// from the sidebar.
+    pub fn take_editing_character(&self) -> Option<String> {
+        self.editing_character.borrow_mut().take()
+    }
+
+    fn show_setup_marking(self: &Rc<Self>, key: String, message: Option<Message>) {
         self.close_chat();
-        self.show(Some(NEW_SESSION.to_string()));
+        self.show(Some(key));
         self.show_header(None);
         self.content.clear();
         let view = self.next_view();
@@ -680,8 +763,16 @@ impl App {
                     .as_str()
                     .map(|path| setup::workspace_field(options, path))
                     .unwrap_or_default(),
+                // A model the session got from its character is that
+                // character's default, not a choice to carry over.
                 preset: session["preset"]
                     .as_str()
+                    .filter(|preset| {
+                        crate::character::characters(&self.home.borrow())
+                            .iter()
+                            .find(|character| character["id"] == session["character"])
+                            .is_none_or(|character| character["model"] != *preset)
+                    })
                     .unwrap_or(crate::chat::DEFAULT_PRESET)
                     .to_string(),
                 character: session["character"]
@@ -794,7 +885,15 @@ impl App {
                 let workspace = status["workspace"].as_str();
                 let model = status["model"].as_str().unwrap_or_default();
                 let folder = workspace.map_or("（作業フォルダなし）", folder_name);
-                let summary = format!("{folder}  ·  {model}");
+                // Who the conversation is with comes first, as the title on
+                // a phone.
+                let summary = match crate::character::name_of(
+                    &self.home.borrow(),
+                    status["character"].as_str().unwrap_or_default(),
+                ) {
+                    Some(name) => format!("{name}  ·  {folder}  ·  {model}"),
+                    None => format!("{folder}  ·  {model}"),
+                };
                 if crate::platform::IOS {
                     self.window.set_title(&summary);
                     self.summary.set_visible(false);
@@ -903,7 +1002,9 @@ impl Message {
 /// A session in the sidebar: its title, on one line so that many fit
 /// (its folder shows above the session once open), that it runs, and
 /// deleting it from the menu.
-fn session_entry(session: &Value) -> Entry {
+/// The sidebar's item of `session`, with the name of the character it is
+/// with, when the sidebar tells them apart.
+fn session_entry(session: &Value, character: Option<String>) -> Entry {
     let title = session["title"]
         .as_str()
         .filter(|title| !title.is_empty())
@@ -914,10 +1015,11 @@ fn session_entry(session: &Value) -> Entry {
     let entry = Entry::new(session_key(&id), title, move |app| {
         app.open_session(&opened)
     });
-    let entry = if running {
-        entry.detail("実行中")
-    } else {
-        entry
+    let entry = match (running, character) {
+        (true, Some(name)) => entry.detail(format!("{name} · 実行中")),
+        (true, None) => entry.detail("実行中"),
+        (false, Some(name)) => entry.detail(name),
+        (false, None) => entry,
     };
     entry.action("削除", move |app| app.confirm_delete(&id, running))
 }

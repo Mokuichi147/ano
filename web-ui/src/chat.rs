@@ -65,6 +65,9 @@ pub struct Chat {
     stream: RefCell<Option<EventStream>>,
     /// The copy and read-aloud buttons, which only the latest reply shows.
     reply_actions: RefCell<Option<Stack>>,
+    /// The name of the character the conversation is with, over each of
+    /// its replies; `None` when there are no characters.
+    speaker: Option<String>,
 }
 
 struct Live {
@@ -189,6 +192,10 @@ impl Chat {
             speak_watch: RefCell::new(None),
             stream: RefCell::new(None),
             reply_actions: RefCell::new(None),
+            speaker: crate::character::name_of(
+                &app.home_value(),
+                status["character"].as_str().unwrap_or_default(),
+            ),
         });
         chat.render_plan(&status["plan"]);
         chat.usage.set_text(&timeline::usage(&status["usage"]));
@@ -638,7 +645,7 @@ impl Chat {
         let mut live = self.live.borrow_mut();
         if live.is_none() {
             self.end_work();
-            let (Ok(bubble), Ok(label)) = (bubble(app), app.ui.label("")) else {
+            let (Ok(bubble), Ok(label)) = (self.reply(app), app.ui.label("")) else {
                 return;
             };
             label.set_wrap(true);
@@ -663,6 +670,24 @@ impl Chat {
         }
     }
 
+    /// A reply's bubble, under the name of who says it.
+    fn reply(&self, app: &App) -> naui::Result<Stack> {
+        let bubble = bubble(app)?;
+        self.sign(app, &bubble);
+        Ok(bubble)
+    }
+
+    /// Put the name of the character the conversation is with at the top
+    /// of `bubble`, as a message of someone in a chat app has.
+    fn sign(&self, app: &App, bubble: &Stack) {
+        let Some(name) = &self.speaker else { return };
+        if let Ok(label) = app.ui.label(name) {
+            label.set_style(TextStyle::Heading);
+            label.set_color(TextColor::Accent);
+            bubble.append(&label);
+        }
+    }
+
     /// A complete message, its Markdown `text` laid out, with a button that
     /// copies it; it takes the place of the streamed text.
     fn show_message(&self, app: &App, text: &str) {
@@ -675,10 +700,11 @@ impl Chat {
         let bubble = match self.live.borrow_mut().take() {
             Some(live) => {
                 live.bubble.clear();
+                self.sign(app, &live.bubble);
                 live.bubble
             }
             None => {
-                let Ok(bubble) = bubble(app) else {
+                let Ok(bubble) = self.reply(app) else {
                     return;
                 };
                 self.timeline.append(&bubble);
