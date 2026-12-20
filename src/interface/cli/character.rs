@@ -33,6 +33,10 @@ enum CharacterCommand {
         /// Read the soul from this file instead.
         #[arg(long, value_name = "PATH")]
         soul_file: Option<PathBuf>,
+        /// The voice the iOS app reads replies aloud in: the name of one of
+        /// its voices; "" leaves it to the app's own setting.
+        #[arg(long)]
+        voice: Option<String>,
     },
 }
 
@@ -52,6 +56,9 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                     if !character.tagline.is_empty() {
                         println!("{}", character.tagline);
                     }
+                    if !character.voice.is_empty() {
+                        println!("voice: {}", character.voice);
+                    }
                     if !character.soul.is_empty() {
                         println!("\n{}", character.soul);
                     }
@@ -68,6 +75,7 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
             tagline,
             soul,
             soul_file,
+            voice,
         } => {
             let soul = match soul_file {
                 Some(file) => {
@@ -84,6 +92,7 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                     name,
                     tagline,
                     soul,
+                    voice,
                 },
             )?;
             println!(

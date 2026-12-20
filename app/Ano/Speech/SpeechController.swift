@@ -64,6 +64,19 @@ final class SpeechController {
         }
     }
     var speed: Double { didSet { UserDefaults.standard.set(speed, forKey: "speech.speed") } }
+    /// キャラクターの声。空なら設定の `voice` を使う。設定の値は書き換えず、保存もしない
+    /// （起動のたびに画面がキャラクターから渡し直す）。
+    var characterVoice = "" {
+        didSet {
+            guard characterVoice != oldValue else { return }
+            warmVoice()
+        }
+    }
+    /// 読み上げに使う声: キャラクターの声がこの端末にあればそれ、無ければ設定の声。
+    /// キャラクターは端末をまたいで同じなので、別の端末で選んだ声はここに無いことがある。
+    var spokenVoice: String {
+        voices.contains { $0.name == characterVoice } ? characterVoice : voice
+    }
 
     let voicesDirectory: URL
     @ObservationIgnored private var synthesizer: IrodoriSynthesizer?
@@ -202,7 +215,7 @@ final class SpeechController {
         guard key != warmedKey else { return }
         cancelWarming()
         let requests = Self.warmUpTexts.map {
-            SpeechRequest(text: $0, voice: voice, instructions: instructions.isEmpty ? nil : instructions)
+            SpeechRequest(text: $0, voice: spokenVoice, instructions: instructions.isEmpty ? nil : instructions)
         }
         warming = Task {
             do {
@@ -238,7 +251,7 @@ final class SpeechController {
         "はい。",
     ]
 
-    private var voiceKey: String { "\(voice)\n\(instructions)" }
+    private var voiceKey: String { "\(spokenVoice)\n\(instructions)" }
 
     func refreshVoices() { voices = VoiceStore(directory: voicesDirectory).list() }
 
@@ -320,7 +333,7 @@ final class SpeechController {
     }
 
     private var hasReference: Bool {
-        VoiceStore(directory: voicesDirectory).resolve(voice).referenceURL != nil
+        VoiceStore(directory: voicesDirectory).resolve(spokenVoice).referenceURL != nil
     }
 
     /// コードブロックを除いた全文。
@@ -348,7 +361,7 @@ final class SpeechController {
                 while !queue.isEmpty {
                     try Task.checkCancellation()
                     let text = queue.removeFirst()
-                    let request = SpeechRequest(text: text, voice: voice,
+                    let request = SpeechRequest(text: text, voice: spokenVoice,
                                                 instructions: instructions.isEmpty ? nil : instructions, speed: speed)
                     for try await pcm in synthesizer.synthesize(request) {
                         try Task.checkCancellation()

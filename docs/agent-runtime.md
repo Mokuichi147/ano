@@ -325,7 +325,11 @@ ano character                            # 今のキャラクターと保存先�
 
 会話では「これからはミラと名乗って」「もっと短く話して」のように頼むと、モデルが `character_update` で名前・タグライン・ソウルのうち頼まれた部分を書き換えます。
 
-**保存形式。** `<dir>/<ユーザー>/SOUL.md` に、frontmatter の `name`（64文字以内）と `tagline`（省略可、200文字以内）、本文のソウル（Markdown、4 KiB まで）として保存します。手で編集しても読めます（ほかの frontmatter は無視します）。`dir` を省略した場合の場所はスキルと同じく OS 標準のデータディレクトリ（macOS は `~/Library/Application Support/ano/character`、Linux は `$XDG_DATA_HOME/ano/character`（既定 `~/.local/share/ano/character`）、Windows は `%APPDATA%\ano\data\character`）です。
+ano web とアプリでは、サイドバーの「キャラクター」のページで名前・ひとこと・人柄と話し方を作成・変更できます。
+
+**声。** iOS アプリでは、キャラクターのページで返答を読み上げる声を選べます（「この端末の設定」なら、設定の「読み上げ」で選んだ声）。キャラクターの声は設定の「読み上げ」の声より優先します。ただし、その端末に同じ名前の声が無いときは設定の声で読みます。声は端末の音声の名前なので、モデルには見せず、`character_update` でも変わりません。コマンドでは `ano character set --voice 名前`（`""` で解除）で変えられます。
+
+**保存形式。** `<dir>/<ユーザー>/SOUL.md` に、frontmatter の `name`（64文字以内）と `tagline`（省略可、200文字以内）、`voice`（省略可、64文字以内）、本文のソウル（Markdown、4 KiB まで）として保存します。手で編集しても読めます（ほかの frontmatter は無視します）。`dir` を省略した場合の場所はスキルと同じく OS 標準のデータディレクトリ（macOS は `~/Library/Application Support/ano/character`、Linux は `$XDG_DATA_HOME/ano/character`（既定 `~/.local/share/ano/character`）、Windows は `%APPDATA%\ano\data\character`）です。
 
 ```markdown
 ---

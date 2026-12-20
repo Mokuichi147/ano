@@ -133,7 +133,8 @@ impl CharacterStore {
 
     fn save_locked(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
         // Fields are public, so check the limits again before they persist.
-        let character = Character::new(&character.name, &character.tagline, &character.soul)?;
+        let character = Character::new(&character.name, &character.tagline, &character.soul)?
+            .with_voice(&character.voice)?;
         let path = self.path(user)?;
         let created = !path.exists();
         atomic_write(&path, render_soul_file(&character)?.as_bytes(), None)?;
@@ -194,10 +195,12 @@ impl CharacterStore {
                 _ => bail!("{CHARACTER_UPDATE_NAME}.{key} must be a string"),
             }
         };
+        // The voice is the device's, which the model cannot know: it stays.
         let update = CharacterUpdate {
             name: field("name")?,
             tagline: field("tagline")?,
             soul: field("soul")?,
+            voice: None,
         };
         let (character, saved) = self.update(user, &update)?;
         Ok(json!({
@@ -213,6 +216,8 @@ struct Frontmatter {
     name: String,
     #[serde(default)]
     tagline: String,
+    #[serde(default)]
+    voice: String,
 }
 
 #[derive(Serialize)]
@@ -220,22 +225,25 @@ struct FrontmatterOut<'a> {
     name: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     tagline: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    voice: &'a str,
 }
 
-/// Read a `SOUL.md`: YAML frontmatter with `name` and an optional `tagline`
-/// between `---` lines, then the soul in Markdown. Other frontmatter fields
-/// are accepted and ignored.
+/// Read a `SOUL.md`: YAML frontmatter with `name`, an optional `tagline`,
+/// and an optional `voice` between `---` lines, then the soul in Markdown.
+/// Other frontmatter fields are accepted and ignored.
 fn parse_soul_file(text: &str) -> Result<Character> {
     let (frontmatter, soul) = split_frontmatter(text, SOUL_FILE)?;
     let frontmatter: Frontmatter = serde_yaml_ng::from_str(&frontmatter)
-        .context("the frontmatter needs a string field name (and optionally tagline)")?;
-    Character::new(&frontmatter.name, &frontmatter.tagline, &soul)
+        .context("the frontmatter needs a string field name (and optionally tagline and voice)")?;
+    Character::new(&frontmatter.name, &frontmatter.tagline, &soul)?.with_voice(&frontmatter.voice)
 }
 
 fn render_soul_file(character: &Character) -> Result<String> {
     let frontmatter = serde_yaml_ng::to_string(&FrontmatterOut {
         name: &character.name,
         tagline: &character.tagline,
+        voice: &character.voice,
     })?;
     Ok(format!("---\n{frontmatter}---\n\n{}\n", character.soul))
 }
@@ -312,6 +320,29 @@ mod tests {
             store.read("default").unwrap(),
             Some(Character::new("Mira", "A partner.", "Calm.").unwrap())
         );
+
+        // The tool takes no voice, and leaves the one chosen in the app.
+        store
+            .update(
+                "default",
+                &CharacterUpdate {
+                    voice: Some("mira-voice".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(store
+            .update_tool("default", &json!({"voice": "other"}))
+            .is_err());
+        store
+            .update_tool("default", &json!({"name": "Luna"}))
+            .unwrap();
+        let text = std::fs::read_to_string(store.path("default").unwrap()).unwrap();
+        assert!(
+            text.starts_with("---\nname: Luna\ntagline: A partner.\nvoice: mira-voice\n---\n"),
+            "{text}"
+        );
+        assert_eq!(store.read("default").unwrap().unwrap().voice, "mira-voice");
     }
 
     #[test]
@@ -359,6 +390,7 @@ mod tests {
             name: "Mira".into(),
             tagline: String::new(),
             soul: "s".repeat(MAX_CHARACTER_SOUL_BYTES + 1),
+            voice: String::new(),
         };
         assert!(store.save("default", &oversized).is_err());
         assert_eq!(store.read("default").unwrap(), None);

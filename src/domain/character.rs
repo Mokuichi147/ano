@@ -15,6 +15,7 @@ pub const CHARACTER_UPDATE_NAME: &str = "character_update";
 
 pub const MAX_CHARACTER_NAME_CHARS: usize = 64;
 pub const MAX_CHARACTER_TAGLINE_CHARS: usize = 200;
+pub const MAX_CHARACTER_VOICE_CHARS: usize = 64;
 /// Size limit of the soul. It is part of every request's instructions, which
 /// matters most for local models with small context windows.
 pub const MAX_CHARACTER_SOUL_BYTES: usize = 4 * 1024;
@@ -26,6 +27,11 @@ pub struct Character {
     pub tagline: String,
     /// Markdown on personality, tone, and manner of speaking; may be empty.
     pub soul: String,
+    /// The voice replies are read aloud in: the name of a voice of the
+    /// device that reads them (the iOS app's reference voices). Empty
+    /// leaves it to the device's own setting. It is not shown to the model,
+    /// which cannot know the device's voices.
+    pub voice: String,
 }
 
 impl Character {
@@ -60,22 +66,38 @@ impl Character {
             name: name.to_string(),
             tagline: tagline.to_string(),
             soul: soul.to_string(),
+            voice: String::new(),
         })
+    }
+
+    /// This character, read aloud in `voice`: one line, or empty for the
+    /// device's own voice. Surrounding whitespace is trimmed.
+    pub fn with_voice(mut self, voice: &str) -> Result<Self> {
+        let voice = voice.trim();
+        if voice.chars().count() > MAX_CHARACTER_VOICE_CHARS {
+            bail!("character voice must be at most {MAX_CHARACTER_VOICE_CHARS} characters");
+        }
+        if voice.chars().any(char::is_control) {
+            bail!("character voice must be one line without control characters");
+        }
+        self.voice = voice.to_string();
+        Ok(self)
     }
 }
 
 /// A change to the character: the fields given replace the current ones,
-/// and the others stay. An empty tagline or soul clears it.
+/// and the others stay. An empty tagline, soul, or voice clears it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CharacterUpdate {
     pub name: Option<String>,
     pub tagline: Option<String>,
     pub soul: Option<String>,
+    pub voice: Option<String>,
 }
 
 impl CharacterUpdate {
     pub fn is_empty(&self) -> bool {
-        self.name.is_none() && self.tagline.is_none() && self.soul.is_none()
+        self.name.is_none() && self.tagline.is_none() && self.soul.is_none() && self.voice.is_none()
     }
 
     /// The character after this change to `current`. Without a current
@@ -95,7 +117,8 @@ impl CharacterUpdate {
             &name,
             &pick(&self.tagline, current.map(|c| c.tagline.as_str())),
             &pick(&self.soul, current.map(|c| c.soul.as_str())),
-        )
+        )?
+        .with_voice(&pick(&self.voice, current.map(|c| c.voice.as_str())))
     }
 }
 
@@ -167,5 +190,41 @@ mod tests {
             ..Default::default()
         };
         assert!(unnamed.apply(Some(&current)).is_err());
+    }
+
+    #[test]
+    fn the_voice_is_kept_until_an_update_gives_another() {
+        let current = Character::new("Mira", "", "")
+            .unwrap()
+            .with_voice(" mira-voice ")
+            .unwrap();
+        assert_eq!(current.voice, "mira-voice");
+        let renamed = CharacterUpdate {
+            name: Some("Luna".into()),
+            ..Default::default()
+        }
+        .apply(Some(&current))
+        .unwrap();
+        assert_eq!(renamed.voice, "mira-voice");
+        let revoiced = CharacterUpdate {
+            voice: Some("calm".into()),
+            ..Default::default()
+        }
+        .apply(Some(&current))
+        .unwrap();
+        assert_eq!(
+            (revoiced.name.as_str(), revoiced.voice.as_str()),
+            ("Mira", "calm")
+        );
+        let cleared = CharacterUpdate {
+            voice: Some(String::new()),
+            ..Default::default()
+        }
+        .apply(Some(&current))
+        .unwrap();
+        assert_eq!(cleared.voice, "");
+        for voice in ["two\nlines", &"v".repeat(MAX_CHARACTER_VOICE_CHARS + 1)] {
+            assert!(current.clone().with_voice(voice).is_err(), "{voice:?}");
+        }
     }
 }
