@@ -10,6 +10,10 @@
 //! server writes only what changed. A value equal to its default is left out
 //! of the file. Saved settings take effect when the server restarts, which
 //! the page offers to do.
+//!
+//! In the iOS app the page also holds what is the device's own: the API key
+//! of each provider, kept in the keychain on save, and reading aloud, which
+//! takes effect at once.
 
 use crate::{
     api,
@@ -95,7 +99,7 @@ pub struct Settings {
     revision: RefCell<String>,
     /// Where the sections are built.
     body: Stack,
-    file: Label,
+    /// What happened last, under the buttons.
     status: Label,
     save: Button,
     restart: Button,
@@ -109,6 +113,12 @@ pub struct Settings {
     busy: Cell<bool>,
     /// The labels of number fields that hold something not a number.
     invalid: RefCell<HashSet<String>>,
+    /// The API keys typed and not saved yet, by provider.
+    #[cfg(target_os = "ios")]
+    keys: RefCell<std::collections::BTreeMap<String, String>>,
+    /// The models the provider in use listed last, to choose from.
+    #[cfg(target_os = "ios")]
+    models: RefCell<Option<Vec<String>>>,
 }
 
 /// Build the page from `settings`, as `/api/settings` returns it.
@@ -120,14 +130,6 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     page.set_align(Align::Fill);
 
     // The title is the page's own, over the session (`App::show_settings`).
-    #[cfg(target_os = "ios")]
-    page.append(&crate::device::entry(app)?);
-    let file = ui.label("")?;
-    file.set_style(TextStyle::Caption);
-    file.set_color(TextColor::Secondary);
-    file.set_wrap(true);
-    file.set_selectable(true);
-    page.append(&file);
     let all = ui.checkbox("すべての設定を表示")?;
     all.set_tooltip(Some(
         "上限・保存先・ano serve など、ふだんは変えない設定も表示します",
@@ -147,14 +149,25 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     reload.set_tooltip(Some(
         "保存していない変更を捨てて、設定ファイルを読み直します",
     ));
-    let status = ui.label("")?;
-    status.set_wrap(true);
-    status.set_selectable(true);
-    status.set_sizing(Sizing::fill_width());
     bar.append(&save);
     bar.append(&restart);
     bar.append(&reload);
-    bar.append(&status);
+    // Under the buttons, where a message of any length has the width of
+    // the page; shown while it says something.
+    let status = ui.label("")?;
+    status.set_wrap(true);
+    status.set_selectable(true);
+    status.set_style(TextStyle::Caption);
+    status.set_visible(false);
+    let status_row = ui.stack(Orientation::Vertical)?;
+    status_row.set_align(Align::Fill);
+    status_row.set_padding(Padding {
+        top: 0.0,
+        bottom: 8.0,
+        start: 16.0,
+        end: 16.0,
+    });
+    status_row.append(&status);
 
     let body = ui.stack(Orientation::Vertical)?;
     body.set_spacing(8.0);
@@ -167,6 +180,8 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     layout.set_align(Align::Center);
     bar.set_sizing(Sizing::fill_width().max_width(PAGE_WIDTH));
     layout.append(&bar);
+    status_row.set_sizing(Sizing::fill_width().max_width(PAGE_WIDTH));
+    layout.append(&status_row);
     let divider = ui.separator(Orientation::Horizontal)?;
     layout.append(&divider);
     let scroll = app.page_scroll(&page, PAGE_WIDTH)?;
@@ -180,7 +195,6 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         values: RefCell::new(Value::Null),
         revision: RefCell::new(String::new()),
         body,
-        file,
         status,
         save: save.clone(),
         restart: restart.clone(),
@@ -189,8 +203,19 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         dirty: Cell::new(false),
         busy: Cell::new(false),
         invalid: RefCell::new(HashSet::new()),
+        #[cfg(target_os = "ios")]
+        keys: RefCell::new(Default::default()),
+        #[cfg(target_os = "ios")]
+        models: RefCell::new(None),
     });
     this.load(settings);
+    // Not in the body, which is built again on each change: the device's own
+    // settings are not the file's.
+    #[cfg(target_os = "ios")]
+    {
+        page.append(&this.heading("この端末")?);
+        page.append(&this.speech()?);
+    }
     all.on_toggle({
         let this = Rc::clone(&this);
         move |checked| {
@@ -229,12 +254,6 @@ impl Settings {
             .as_str()
             .unwrap_or_default()
             .to_string();
-        let path = settings["path"].as_str().unwrap_or_default();
-        self.file.set_text(&if settings["exists"] == true {
-            path.to_string()
-        } else {
-            format!("{path}（未作成）")
-        });
         self.dirty.set(false);
         self.invalid.borrow_mut().clear();
         self.render();
@@ -435,11 +454,12 @@ impl Settings {
     fn set_status(&self, text: &str, color: TextColor) {
         self.status.set_text(text);
         self.status.set_color(color);
+        self.status.set_visible(!text.is_empty());
     }
 
     fn changed(&self) {
         self.dirty.set(true);
-        self.set_status("保存していない変更があります", TextColor::Warning);
+        self.set_status("未保存の変更があります", TextColor::Warning);
     }
 
     fn value(&self, path: &Path) -> Option<Value> {
@@ -551,6 +571,10 @@ impl Settings {
                             &at,
                             &with(defaults, Step::Key(name)),
                         )?);
+                        #[cfg(target_os = "ios")]
+                        if key(&at) == "agent/model" {
+                            container.append(&self.models_row(&at)?);
+                        }
                     }
                 }
             }
@@ -915,6 +939,12 @@ impl Settings {
         // The entry's keys, as if it were a table of its own.
         let table = json!({"kind": "table", "fields": field["fields"]});
         self.fill(&inner, &table, path, defaults)?;
+        #[cfg(target_os = "ios")]
+        if let [Step::Key(table), Step::Key(_)] = path.as_slice() {
+            if table == "providers" {
+                inner.append(&self.key_row(path)?);
+            }
+        }
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
             let delete = ui.button(&format!("「{name}」を削除"))?;
@@ -953,35 +983,60 @@ impl Settings {
         if self.busy.get() {
             return;
         }
+        self.set_busy(true);
+        let this = Rc::clone(self);
+        self.app.spawn(async move {
+            if this.store().await {
+                this.set_status(
+                    "保存しました。「再起動して反映」で使い始めます",
+                    TextColor::Success,
+                );
+            }
+            this.set_busy(false);
+        });
+    }
+
+    /// Write the file, and in the iOS app the keychain. Whether it went
+    /// well; what went wrong is in the status.
+    async fn store(self: &Rc<Self>) -> bool {
         if let Some(label) = self.invalid.borrow().iter().next() {
             self.set_status(
                 &format!("「{label}」には整数を入力してください"),
                 TextColor::Danger,
             );
-            return;
+            return false;
         }
-        self.set_busy(true);
         self.set_status("保存しています…", TextColor::Secondary);
+        #[cfg(target_os = "ios")]
+        if let Err(error) = self.normalize_urls() {
+            self.set_status(&error, TextColor::Danger);
+            return false;
+        }
         let body = json!({
             "revision": *self.revision.borrow(),
             "values": *self.values.borrow(),
         });
-        let this = Rc::clone(self);
-        self.app.spawn(async move {
-            match api::put_detailed("/api/settings", &body).await {
-                Ok(settings) => {
-                    this.load(&settings);
-                    this.set_status(
-                        "保存しました。「再起動して反映」で使い始めます",
-                        TextColor::Success,
+        match api::put_detailed("/api/settings", &body).await {
+            Ok(settings) => {
+                // Under the names the saved file gives the providers.
+                #[cfg(target_os = "ios")]
+                let keys = self.typed_keys();
+                self.load(&settings);
+                #[cfg(target_os = "ios")]
+                if let Err(error) = self.store_keys(keys) {
+                    self.set_status(
+                        &format!("API キーを保存できませんでした: {error}"),
+                        TextColor::Danger,
                     );
+                    return false;
                 }
-                Err((error, _)) => {
-                    this.set_status(&format!("保存できませんでした: {error}"), TextColor::Danger)
-                }
+                true
             }
-            this.set_busy(false);
-        });
+            Err((error, _)) => {
+                self.set_status(&format!("保存できませんでした: {error}"), TextColor::Danger);
+                false
+            }
+        }
     }
 
     fn confirm_restart(self: &Rc<Self>) {
@@ -1012,6 +1067,21 @@ impl Settings {
         self.set_busy(true);
         self.set_status("再起動しています…", TextColor::Secondary);
         let this = Rc::clone(self);
+        // ano reads the API keys of the keychain only as it starts.
+        #[cfg(target_os = "ios")]
+        self.app.spawn(async move {
+            match crate::device::restart().await {
+                Ok(()) => this.app.reload(),
+                Err(error) => {
+                    this.set_status(
+                        &format!("再起動できませんでした: {error}"),
+                        TextColor::Danger,
+                    );
+                    this.set_busy(false);
+                }
+            }
+        });
+        #[cfg(not(target_os = "ios"))]
         self.app.spawn(async move {
             let before = api::get("/api/options")
                 .await
@@ -1034,7 +1104,7 @@ impl Settings {
                 if let Ok(options) = api::get("/api/options").await {
                     let now = options["instance"].as_str().map(str::to_string);
                     if now.is_some() && now != before {
-                        crate::platform::reload();
+                        this.app.reload();
                         return;
                     }
                 }
@@ -1045,6 +1115,252 @@ impl Settings {
             );
             this.set_busy(false);
         });
+    }
+}
+
+/// What only the iOS app has: the API keys in the keychain, the models to
+/// choose from, and reading aloud.
+#[cfg(target_os = "ios")]
+impl Settings {
+    /// Reading aloud, folded like a section. Its changes take effect at
+    /// once and are not part of what the page saves.
+    fn speech(self: &Rc<Self>) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let wrapper = ui.stack(Orientation::Vertical)?;
+        wrapper.set_align(Align::Fill);
+        let expander = ui.expander("読み上げ")?;
+        expander.set_sizing(Sizing::fill_width());
+        let inner = ui.stack(Orientation::Vertical)?;
+        inner.set_spacing(8.0);
+        inner.set_padding(Padding::all(8.0));
+        inner.set_align(Align::Fill);
+        expander.set_tooltip(Some(
+            "この端末の設定です。変えるとすぐに反映します（「保存」は要りません）",
+        ));
+        inner.append(&crate::device::speech(&self.app)?);
+        expander.set_child(&inner);
+        self.remember(
+            &expander,
+            &vec![Step::Key("device".into()), Step::Key("speech".into())],
+        );
+        wrapper.append(&expander);
+        self.framed(&wrapper)
+    }
+
+    /// The environment variable the provider at `provider` reads its API
+    /// key from, as ano picks it.
+    fn key_env(&self, provider: &Path) -> String {
+        let env = self
+            .value(&with(provider, Step::Key("api_key_env".into())))
+            .and_then(|value| value.as_str().map(str::to_string))
+            .filter(|env| !env.trim().is_empty());
+        if let Some(env) = env {
+            return env.trim().to_string();
+        }
+        let wire = self.value(&with(provider, Step::Key("wire_api".into())));
+        if wire.as_ref().and_then(Value::as_str) == Some("anthropic") {
+            "ANTHROPIC_API_KEY".into()
+        } else {
+            "OPENAI_API_KEY".into()
+        }
+    }
+
+    /// The API key of the provider at `provider`, kept in the keychain under
+    /// its environment variable on save, never in the file.
+    fn key_row(self: &Rc<Self>, provider: &Path) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let env = self.key_env(provider);
+        let row = ui.stack(Orientation::Vertical)?;
+        row.set_spacing(4.0);
+        row.set_align(Align::Fill);
+        row.set_sizing(Sizing::fill_width());
+        row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
+        row.set_tooltip(Some(&format!(
+            "この端末のキーチェーンに {env} として保存し、設定ファイルには書きません。空欄はキーを使いません"
+        )));
+        let name = ui.label("API キー")?;
+        name.set_color(TextColor::Secondary);
+        name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
+        row.append(&name);
+        let input = ui.password_input()?;
+        input.set_sizing(Sizing::fill_width().max_width(560.0));
+        input.set_accessible_label(Some("API キー"));
+        input.set_placeholder(&format!("{env}（必要な場合）"));
+        let provider = key(provider);
+        let typed = self.keys.borrow().get(&provider).cloned();
+        let stored = crate::device::load_keys()
+            .get(&env)
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        input.set_text(&typed.or(stored).unwrap_or_default());
+        let this = Rc::clone(self);
+        input.on_change(move |text| {
+            this.keys
+                .borrow_mut()
+                .insert(provider.clone(), text.trim().to_string());
+            this.changed();
+        });
+        row.append(&input);
+        Ok(row)
+    }
+
+    /// The keys typed, by the environment variable of their provider in the
+    /// values as they are now.
+    fn typed_keys(&self) -> Vec<(String, String)> {
+        self.keys
+            .borrow()
+            .iter()
+            .map(|(provider, text)| {
+                let path: Path = provider
+                    .split('/')
+                    .map(|step| Step::Key(step.into()))
+                    .collect();
+                (self.key_env(&path), text.clone())
+            })
+            .collect()
+    }
+
+    /// Put `keys` in the keychain: an empty one takes the key out.
+    fn store_keys(&self, keys: Vec<(String, String)>) -> Result<(), String> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut stored = crate::device::load_keys();
+        for (env, text) in keys {
+            if text.is_empty() {
+                stored.remove(&env);
+            } else {
+                stored.insert(env, json!(text));
+            }
+        }
+        crate::device::save_keys(&stored)?;
+        self.keys.borrow_mut().clear();
+        Ok(())
+    }
+
+    /// Each provider's URL as an API's: `192.168.1.10:1234` is
+    /// `http://192.168.1.10:1234/v1`.
+    fn normalize_urls(&self) -> Result<(), String> {
+        let mut values = self.values.borrow_mut();
+        let Some(Value::Object(providers)) = values.get_mut("providers") else {
+            return Ok(());
+        };
+        for (name, provider) in providers.iter_mut() {
+            let Some(url) = provider.get("base_url").and_then(Value::as_str) else {
+                continue;
+            };
+            if url.trim().is_empty() {
+                continue;
+            }
+            let url = crate::device::normalized(url)
+                .map_err(|error| format!("接続先「{name}」の URL: {error}"))?;
+            provider["base_url"] = json!(url);
+        }
+        Ok(())
+    }
+
+    /// Under the model of `[agent]`: the models of the provider in use to
+    /// choose from, once listed, and the button that lists them.
+    fn models_row(self: &Rc<Self>, model: &Path) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let row = ui.stack(Orientation::Vertical)?;
+        row.set_spacing(6.0);
+        row.set_align(Align::Fill);
+        if let Some(models) = self
+            .models
+            .borrow()
+            .as_ref()
+            .filter(|models| !models.is_empty())
+        {
+            let combo = ui.combo_box()?;
+            let names: Vec<&str> = models.iter().map(String::as_str).collect();
+            combo.set_items(&names);
+            combo.set_sizing(Sizing::fill_width().max_width(560.0));
+            combo.set_accessible_label(Some("接続先のモデル"));
+            let current = self
+                .value(model)
+                .and_then(|value| value.as_str().map(str::to_string));
+            match models
+                .iter()
+                .position(|name| Some(name) == current.as_ref())
+            {
+                Some(index) => combo.set_selected(index),
+                None => combo.clear_selection(),
+            }
+            let this = Rc::clone(self);
+            let model = model.clone();
+            let models = models.clone();
+            combo.on_select(move |index| {
+                if let Some(name) = models.get(index) {
+                    this.set(&model, Some(json!(name)));
+                    this.render();
+                }
+            });
+            row.append(&combo);
+        }
+        let list = ui.button("保存して接続し、モデルの一覧を取得")?;
+        list.set_tooltip(Some(
+            "設定を保存して ano を起動し直し、使う接続先のモデルを一覧にします",
+        ));
+        let this = Rc::clone(self);
+        list.on_click(move || {
+            let this = Rc::clone(&this);
+            this.app
+                .clone()
+                .spawn(async move { this.list_models().await });
+        });
+        let buttons = ui.stack(Orientation::Horizontal)?;
+        buttons.append(&list);
+        row.append(&buttons);
+        Ok(row)
+    }
+
+    /// Save, start ano again with what was saved, and list the models of
+    /// the provider it uses.
+    async fn list_models(self: &Rc<Self>) {
+        if self.busy.get() {
+            return;
+        }
+        self.set_busy(true);
+        let listed = async {
+            if !self.store().await {
+                return None;
+            }
+            self.set_status("接続しています…", TextColor::Secondary);
+            if let Err(error) = crate::device::restart().await {
+                return Some(Err(format!("再起動できませんでした: {error}")));
+            }
+            Some(
+                api::get("/api/models")
+                    .await
+                    .map_err(|error| format!("接続できません: {error}")),
+            )
+        }
+        .await;
+        self.set_busy(false);
+        let models = match listed {
+            None => return,
+            Some(Err(error)) => return self.set_status(&error, TextColor::Danger),
+            Some(Ok(models)) => models,
+        };
+        let Some(models) = models["models"].as_array() else {
+            self.set_status(
+                "この接続先は一覧を返しません。モデル名を入力してください",
+                TextColor::Secondary,
+            );
+            return;
+        };
+        let models: Vec<String> = models
+            .iter()
+            .filter_map(|model| model.as_str().map(str::to_string))
+            .collect();
+        let count = models.len();
+        *self.models.borrow_mut() = Some(models);
+        self.render();
+        self.set_status(
+            &format!("{count} 件のモデルがあります。選んだら「保存」を押してください"),
+            TextColor::Success,
+        );
     }
 }
 

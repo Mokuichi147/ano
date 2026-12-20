@@ -45,7 +45,7 @@ pub fn show_failure(app: &Rc<App>, error: &str) {
                 let app = Rc::clone(&owner);
                 owner.spawn(async move {
                     match host::restart(None, set_aside).await {
-                        Ok(()) => crate::platform::reload(),
+                        Ok(()) => app.reload(),
                         Err(error) => show_failure(&app, &error),
                     }
                 });

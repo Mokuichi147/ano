@@ -9,11 +9,12 @@ use std::path::Path;
 /// Turn on `[history]` in the config file at `path`, unless it says either
 /// way: the app has chronotope, so the history works as it is. Turned off
 /// in the settings, it stays off. A file that does not parse is left to
-/// ano to report.
+/// ano to report. No file is made: without one the app starts on the page
+/// of the connection, and the history is turned on once it is saved.
 pub fn turn_on(path: &Path) -> Result<()> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(error).with_context(|| format!("failed to read {}", path.display()))
         }
@@ -53,11 +54,15 @@ mod tests {
     fn the_history_is_turned_on_once_and_left_as_the_file_says() {
         let root = tempfile::tempdir().unwrap();
         let config = root.path().join("config.toml");
-        // No file yet: one with the history on.
+        // No file yet: none is made, so the app starts on the first page.
+        turn_on(&config).unwrap();
+        assert!(!config.exists());
+        // The file the first page saves: the history is turned on in it.
+        std::fs::write(&config, "[agent]\nmodel = 'm'\n").unwrap();
         turn_on(&config).unwrap();
         assert_eq!(
             std::fs::read_to_string(&config).unwrap(),
-            "[history]\nenabled = true\n"
+            "[agent]\nmodel = 'm'\n\n[history]\nenabled = true\n"
         );
         // A file of the user's keeps what it has.
         let kept = "# mine\n[api]\nbase_url = 'http://x/v1'\n\n[history]\nprincipal = 'me'\n";

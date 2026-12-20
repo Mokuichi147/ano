@@ -388,7 +388,10 @@ impl App {
             match settings {
                 #[cfg(target_os = "ios")]
                 Ok(settings) if settings["exists"] == false => {
-                    crate::device::show(&self, true).await;
+                    // The sidebar is the same as later, though nothing in
+                    // it is open.
+                    Rc::clone(&self).refresh_sidebar().await;
+                    crate::device::show_first_run(&self).await;
                     return;
                 }
                 Ok(_) => {}
@@ -402,9 +405,11 @@ impl App {
     }
 
     /// Start a view of the app's own, in place of what the content shows.
+    /// The settings over the content go, or they would hide it.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn begin_view(&self) -> u64 {
         let view = self.next_view();
+        self.close_settings();
         self.close_chat();
         self.show(None);
         self.show_header(None);
@@ -584,6 +589,25 @@ impl App {
         if self.settings.borrow_mut().take().is_some() {
             self.pages.pop_all();
         }
+    }
+
+    /// Build the screens again, as after ano restarted. On iOS the pages
+    /// over them go first: they are on the window's navigation, which would
+    /// keep them over the new screens. The screens are built once they have
+    /// slid away, as UIKit stops the app when the navigation is built again
+    /// while it still moves. Elsewhere the pages go with the screens.
+    pub fn reload(&self) {
+        #[cfg(target_os = "ios")]
+        if !self.pages.is_empty() {
+            self.settings.borrow_mut().take();
+            self.pages.pop_all();
+            self.tasks.after(
+                std::time::Duration::from_millis(600),
+                crate::platform::reload,
+            );
+            return;
+        }
+        crate::platform::reload();
     }
 
     /// Show an empty conversation, whose first message starts a session,
