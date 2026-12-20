@@ -16,6 +16,7 @@
 
 mod api;
 mod app;
+mod character;
 mod chat;
 #[cfg(target_os = "ios")]
 mod device;

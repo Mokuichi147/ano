@@ -419,6 +419,7 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
+        .route("/character", get(read_character).put(update_character))
         .route("/feed/{item}", post(update_feed_item))
         .route(
             "/settings",
@@ -661,6 +662,9 @@ async fn home(State(state): State<Arc<WebState>>) -> Response {
             "character": harness.character.as_ref().map(|store| part(
                 store.read(&user).map(|character| json!(character))
             )),
+            // `character` is `null` both when it is off and when there is
+            // none yet; the page of the character is there whenever it is on.
+            "character_enabled": harness.character.is_some(),
             "memory": harness.memory.as_ref().map(|book| part(
                 book.facts(&user).map(|facts| json!(facts))
             )),
@@ -717,6 +721,76 @@ struct FeedItemUpdate {
     /// 1, -1, or 0 to clear.
     rating: Option<i8>,
     done: Option<bool>,
+}
+
+/// The user's character, `null` when there is none yet; disabled says so.
+/// A character file that cannot be read is an error, so the page does not
+/// offer to write over it.
+async fn read_character(State(state): State<Arc<WebState>>) -> Response {
+    let Some(store) = state.harness.character.clone() else {
+        return Json(json!({"enabled": false, "character": null})).into_response();
+    };
+    let user = state.user.clone();
+    match tokio::task::spawn_blocking(move || store.read(&user)).await {
+        Ok(Ok(character)) => Json(json!({"enabled": true, "character": character})).into_response(),
+        Ok(Err(error)) => error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}")),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// A change to the character from the home page: the fields given replace
+/// the current ones, and the others stay, so a page without the voice (the
+/// browser's) keeps the one the app chose.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CharacterChange {
+    name: Option<String>,
+    tagline: Option<String>,
+    soul: Option<String>,
+    /// The name of a voice of the device; "" for the device's own setting.
+    voice: Option<String>,
+    /// The name a model is chosen by; "" for the default.
+    model: Option<String>,
+}
+
+async fn update_character(
+    State(state): State<Arc<WebState>>,
+    Json(change): Json<CharacterChange>,
+) -> Response {
+    let Some(store) = state.harness.character.clone() else {
+        return error_response(
+            StatusCode::NOT_FOUND,
+            "the character is disabled; turn on [character] in the settings",
+        );
+    };
+    // `default` is the default's own name.
+    let mut change = change;
+    if change.model.as_deref().map(str::trim) == Some(DEFAULT_PRESET) {
+        change.model = Some(String::new());
+    }
+    if let Some(name) = change.model.as_deref().map(str::trim) {
+        if !name.is_empty() && state.config.preset(name).is_err() {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("no model is named '{name}'; register it under [models] in the settings"),
+            );
+        }
+    }
+    let user = state.user.clone();
+    let update = crate::domain::character::CharacterUpdate {
+        name: change.name,
+        tagline: change.tagline,
+        soul: change.soul,
+        voice: change.voice,
+        model: change.model,
+    };
+    match tokio::task::spawn_blocking(move || store.update(&user, &update)).await {
+        Ok(Ok((character, _))) => {
+            Json(json!({"enabled": true, "character": character})).into_response()
+        }
+        Ok(Err(error)) => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// The user's spaces, most recently updated first; empty when spaces are

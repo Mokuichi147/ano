@@ -493,6 +493,8 @@ struct Speech {
     automatic: Checkbox,
     voice: ComboBox,
     voices: RefCell<Vec<String>>,
+    /// Says that the character's voice is read in instead.
+    character_voice: Label,
     instructions: TextInput,
     speed: Slider,
     speed_label: Label,
@@ -537,6 +539,11 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
     section.append(&voice_heading);
     let voice = ui.combo_box()?;
     section.append(&voice);
+    let character_voice = ui.label("")?;
+    character_voice.set_wrap(true);
+    character_voice.set_color(TextColor::Secondary);
+    character_voice.set_visible(false);
+    section.append(&character_voice);
     let add = ui.file_picker("参照音声を追加…")?;
     add.set_tooltip(Some(
         "使用許可のある 3〜10 秒ほどの音声を使ってください。ファイルアプリの「ano › Voices」にも置けます",
@@ -561,6 +568,7 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
         automatic: automatic.clone(),
         voice: voice.clone(),
         voices: RefCell::new(Vec::new()),
+        character_voice,
         instructions: instructions.clone(),
         speed: speed.clone(),
         speed_label,
@@ -684,32 +692,17 @@ impl Speech {
         self.automatic
             .set_checked(state["automatic"].as_bool().unwrap_or(false));
 
-        let voices: Vec<(String, String)> = state["voices"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|voice| {
-                let name = voice["name"].as_str().unwrap_or_default().to_string();
-                let label = match voice["description"].as_str() {
-                    Some(description) if !description.is_empty() => {
-                        format!("{name}（{description}）")
-                    }
-                    _ => name.clone(),
-                };
-                (name, label)
-            })
-            .collect();
         let current = state["voice"].as_str().unwrap_or_default().to_string();
-        let mut names: Vec<String> = voices.iter().map(|(name, _)| name.clone()).collect();
-        let mut labels: Vec<String> = voices.into_iter().map(|(_, label)| label).collect();
-        if !current.is_empty() && !names.contains(&current) {
-            labels.push(format!("{current}（見つかりません）"));
-            names.push(current.clone());
-        }
+        let (names, labels) = voice_items(state, &current);
         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
         self.voice.set_items(&label_refs);
         select(&self.voice, names.iter().position(|name| *name == current));
         *self.voices.borrow_mut() = names;
+        let character = state["character_voice"].as_str().unwrap_or_default();
+        self.character_voice.set_visible(!character.is_empty());
+        self.character_voice.set_text(&format!(
+            "いまはキャラクターの声「{character}」で読み上げます。キャラクターのページで変えられます。"
+        ));
 
         let instructions = state["instructions"].as_str().unwrap_or_default();
         if self.instructions.text() != instructions {
@@ -728,6 +721,75 @@ impl Speech {
         self.try_out
             .set_enabled(speaking || phase != "notInstalled");
         self.updating.set(false);
+    }
+}
+
+/// The voices of `state` (from `speech.state`) as names and labels for a
+/// combo box, with `current` at the end when the device has no such voice.
+fn voice_items(state: &Value, current: &str) -> (Vec<String>, Vec<String>) {
+    let (mut names, mut labels): (Vec<String>, Vec<String>) = state["voices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|voice| {
+            let name = voice["name"].as_str().unwrap_or_default().to_string();
+            let label = match voice["description"].as_str() {
+                Some(description) if !description.is_empty() => {
+                    format!("{name}（{description}）")
+                }
+                _ => name.clone(),
+            };
+            (name, label)
+        })
+        .unzip();
+    if !current.is_empty() && !names.iter().any(|name| name == current) {
+        labels.push(format!("{current}（見つかりません）"));
+        names.push(current.to_string());
+    }
+    (names, labels)
+}
+
+/// Read replies aloud in the character's `voice`, in place of the voice
+/// chosen in the settings; empty goes back to that one. The Swift side
+/// keeps the settings' voice as it is.
+pub fn use_character_voice(voice: &str) {
+    host::native(json!({"op": "speech.character", "voice": voice}));
+}
+
+/// A choice of the character's voice: the device's own setting first, then
+/// the device's voices.
+pub struct VoiceChoice {
+    combo: ComboBox,
+    /// The voice of each item; "" for the device's setting.
+    names: Vec<String>,
+}
+
+impl VoiceChoice {
+    pub fn new(app: &App, current: &str) -> naui::Result<Self> {
+        host::native(json!({"op": "speech.refresh_voices"}));
+        let state = host::native(json!({"op": "speech.state"}));
+        let (voices, labels) = voice_items(&state, current);
+        let mut names = vec![String::new()];
+        names.extend(voices);
+        let mut items = vec!["この端末の設定".to_string()];
+        items.extend(labels);
+        let combo = app.ui.combo_box()?;
+        let item_refs: Vec<&str> = items.iter().map(String::as_str).collect();
+        combo.set_items(&item_refs);
+        select(&combo, names.iter().position(|name| name == current));
+        Ok(Self { combo, names })
+    }
+
+    pub fn widget(&self) -> &ComboBox {
+        &self.combo
+    }
+
+    /// The voice chosen; "" for the device's setting.
+    pub fn chosen(&self) -> String {
+        self.combo
+            .selected()
+            .and_then(|index| self.names.get(index).cloned())
+            .unwrap_or_default()
     }
 }
 

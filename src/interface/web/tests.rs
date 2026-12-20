@@ -1070,6 +1070,106 @@ async fn spaces_are_served_isolated_with_their_data() {
     }
 }
 
+/// The home page reads and changes the character. A change keeps what it
+/// leaves out, the voice included, and a disabled character says so.
+#[tokio::test]
+async fn the_character_is_read_and_changed_with_its_voice() {
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let disabled = Server::start(&api).await;
+    let read: Value = disabled
+        .request(reqwest::Method::GET, "/api/character")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read, json!({"enabled": false, "character": null}));
+    let refused = disabled
+        .request(reqwest::Method::PUT, "/api/character")
+        .json(&json!({"name": "Mira"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::NOT_FOUND);
+
+    let characters = tempfile::tempdir().unwrap();
+    let server = Server::start_with(&api, None, |harness| {
+        harness.character = Some(Arc::new(
+            crate::infrastructure::character::CharacterStore::new(characters.path()),
+        ));
+    })
+    .await;
+    let put = |body: Value| {
+        server
+            .request(reqwest::Method::PUT, "/api/character")
+            .json(&body)
+            .send()
+    };
+    let read = || async {
+        server
+            .request(reqwest::Method::GET, "/api/character")
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(read().await, json!({"enabled": true, "character": null}));
+    // Without a character, the name comes first.
+    assert_eq!(
+        put(json!({"voice": "mira"})).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    let created = put(json!({"name": "Mira", "soul": "Calm.", "voice": "mira"}))
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::OK);
+    // The browser's page sends no voice: the app's stays.
+    put(json!({"name": "Luna", "tagline": "A partner."}))
+        .await
+        .unwrap();
+    assert_eq!(
+        read().await["character"],
+        json!({"name": "Luna", "tagline": "A partner.", "soul": "Calm.", "voice": "mira", "model": ""})
+    );
+    put(json!({"voice": ""})).await.unwrap();
+    assert_eq!(read().await["character"]["voice"], "");
+    assert_eq!(
+        put(json!({"model": "missing"})).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // A new session left to the default talks through the character's
+    // model; one that chose a model keeps it, and so do the sessions started
+    // before the character changed.
+    put(json!({"model": "quick"})).await.unwrap();
+    assert_eq!(read().await["character"]["model"], "quick");
+    let folder = tempfile::tempdir().unwrap();
+    let session: Value = server
+        .post("/api/sessions", json!({"workspace": folder.path()}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["preset"], "quick");
+    assert!(session["model"].as_str().unwrap().contains("quick-model"));
+    put(json!({"model": "default"})).await.unwrap();
+    assert_eq!(read().await["character"]["model"], "");
+    let session: Value = server
+        .post("/api/sessions", json!({"workspace": folder.path()}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["preset"], "default");
+    for invalid in [json!({"name": " "}), json!({"color": "red"})] {
+        let status = put(invalid.clone()).await.unwrap().status();
+        assert!(status.is_client_error(), "{invalid}: {status}");
+    }
+}
+
 /// The home page gets each enabled feature's part, and `null` for the
 /// others.
 #[tokio::test]

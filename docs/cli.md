@@ -18,7 +18,7 @@
 | `ano routines` / `add` / `remove` | リマインダーと定期作業を次の時刻つきで一覧し、作成・削除します（[ルーティン](automation.md#会話から作るリマインダーと定期作業routines)） |
 | `ano feed` / `rate` / `done` | フィードの項目を一覧し、評価・済みを付けます（[フィード](agent-runtime.md#フィードfeed_post--feed_read)） |
 | `ano spaces` / `remove` | スペースを一覧し、削除します（[スペース](agent-runtime.md#スペースspace_save--space_read--space_data_set)） |
-| `ano character` / `ano character set` | キャラクターを表示し、`set --name`・`--tagline`・`--soul`（`--soul-file`）で作成・変更します（[キャラクター](agent-runtime.md#キャラクターcharacter_update)） |
+| `ano character` / `ano character set` | キャラクターを表示し、`set --name`・`--tagline`・`--soul`（`--soul-file`）・`--voice`（iOS アプリの読み上げの声）・`--model`（新しいセッションのモデル）で作成・変更します（[キャラクター](agent-runtime.md#キャラクターcharacter_update)） |
 | `ano mcp tools [LABEL]` | MCP server に接続して提供される tool をすべて表示し、設定で有効なものに印を付けます（[tool の確認と有効化](mcp.md#tool-の確認と有効化)） |
 | `ano mcp edit LABEL` | MCP server の tool をチェックリストで有効化・無効化し、設定ファイルに保存します（`ano mcp enable/disable LABEL TOOL...` でも可） |
 | `ano provider list` | 接続先の一覧（有効・無効、URL、既定モデル、モデルの絞り込み、フォールバック先）を表示します（[接続先の管理](providers.md#接続先の管理)） |

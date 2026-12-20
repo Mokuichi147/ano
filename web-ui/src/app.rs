@@ -428,7 +428,7 @@ impl App {
         let current = self.chat().map(|chat| chat.id().to_string());
         let (sessions, home) = (api::get("/api/sessions").await, api::get("/api/home").await);
         if let Ok(home) = home {
-            *self.home.borrow_mut() = home;
+            self.set_home(home);
         }
         match sessions {
             Ok(Value::Array(sessions)) if !sessions.is_empty() => {
@@ -457,7 +457,7 @@ impl App {
             *self.sessions.borrow_mut() = sessions;
         }
         if let Ok(home) = home {
-            *self.home.borrow_mut() = home;
+            self.set_home(home);
         }
         self.fill_sidebar();
     }
@@ -473,6 +473,7 @@ impl App {
                 })
                 .icon(naui::ToolbarIcon::Add),
             ];
+        fixed.extend(crate::character::entry(&self.home.borrow()));
         fixed.extend(home::entries(&self.home.borrow()));
         let sessions = self
             .sessions
@@ -505,6 +506,14 @@ impl App {
     /// The key of the sidebar's item the content shows.
     pub fn shown_key(&self) -> Option<String> {
         self.shown.borrow().clone()
+    }
+
+    /// Keep what `/api/home` returned, and read replies aloud in the
+    /// character's voice, or the device's own when it has none.
+    fn set_home(&self, home: Value) {
+        #[cfg(target_os = "ios")]
+        crate::device::use_character_voice(home["character"]["voice"].as_str().unwrap_or_default());
+        *self.home.borrow_mut() = home;
     }
 
     /// What `/api/home` returned last.
