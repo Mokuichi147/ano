@@ -8,11 +8,11 @@
 
 use crate::{api, app::App};
 use naui::{
-    Align, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Sizing, Stack, TextArea,
-    TextColor, TextInput, TextStyle,
+    Align, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing, Stack,
+    TextArea, TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 /// The id of the user's first character.
 pub const FIRST: &str = "main";
@@ -107,13 +107,16 @@ pub fn character_box(app: &App, current: &str) -> naui::Result<Option<(ComboBox,
     Ok(Some((combo, ids)))
 }
 
-/// The settings page's part for the characters: one character at a time,
-/// saved with the page's own button.
+/// The settings page's part for the characters: each folds open to change
+/// it, and the last makes a new one. Saved with the page's own button.
 pub struct Editor {
     app: Rc<App>,
     holder: Stack,
-    /// The character shown, once read.
-    form: RefCell<Option<Rc<Form>>>,
+    /// The characters shown, the new one last, once read.
+    forms: RefCell<Vec<Rc<Form>>>,
+    /// The ids of the characters open, `new` for the new one; kept when
+    /// they are shown again.
+    open: RefCell<HashSet<String>>,
     /// Tell the page what happened, under its buttons.
     status: Say,
 }
@@ -132,55 +135,69 @@ impl Editor {
         Rc::new(Self {
             app: Rc::clone(app),
             holder: holder.clone(),
-            form: RefCell::new(None),
+            forms: RefCell::new(Vec::new()),
+            open: RefCell::new(HashSet::new()),
             status: Box::new(status),
         })
     }
 
-    /// Read the characters and show `chosen` (an id), the first one when it
-    /// is `None` or gone, or a new one when there is none yet.
+    /// Read the characters and show them, `chosen` (an id, or `new`) open
+    /// as well as those open before.
     pub fn show(self: &Rc<Self>, chosen: Option<String>) {
+        if let Some(chosen) = chosen {
+            self.open.borrow_mut().insert(chosen);
+        }
         let this = Rc::clone(self);
         self.app.spawn(async move {
             let read = api::get("/api/characters").await;
             let options = this.app.options().await.map(|options| (*options).clone());
             this.holder.clear();
-            this.form.borrow_mut().take();
-            match editor(&this, read, &options.unwrap_or_default(), chosen) {
+            this.forms.borrow_mut().clear();
+            match editor(&this, read, &options.unwrap_or_default()) {
                 Ok(page) => this.holder.append(&page),
                 Err(error) => crate::platform::log_error(&error.to_string()),
             }
         });
     }
 
-    /// Save the character shown, when it changed. Whether something was
-    /// saved; why not, when it could not be.
+    /// Save the characters that changed. Whether one was saved; why not,
+    /// when one could not be.
     pub async fn store(self: &Rc<Self>) -> Result<bool, String> {
-        let form = self.form.borrow().clone();
-        let Some(form) = form else {
-            return Ok(false);
-        };
-        let change = form.change();
-        if change == form.read {
-            return Ok(false);
-        }
-        if change["name"].as_str().is_none_or(str::is_empty) {
-            // A new one left empty is not one to make.
-            if form.id.is_none() && change["soul"].as_str().is_none_or(str::is_empty) {
-                return Ok(false);
+        let forms = self.forms.borrow().clone();
+        let mut saved_any = false;
+        for form in forms {
+            let change = form.change();
+            if change == form.read {
+                continue;
             }
-            return Err("キャラクターの名前を入力してください".to_string());
+            if change["name"].as_str().is_none_or(str::is_empty) {
+                // A new one left empty is not one to make.
+                if form.id.is_none() && change["soul"].as_str().is_none_or(str::is_empty) {
+                    continue;
+                }
+                return Err("キャラクターの名前を入力してください".to_string());
+            }
+            let saved = match &form.id {
+                Some(id) => api::put_detailed(&format!("/api/characters/{id}"), &change).await,
+                None => api::post_detailed("/api/characters", &change).await,
+            }
+            .map_err(|(error, _)| error)?;
+            // A new one stays open, as one to change.
+            if form.id.is_none() {
+                let mut open = self.open.borrow_mut();
+                open.remove(NEW);
+                if let Some(id) = saved["id"].as_str() {
+                    open.insert(id.to_string());
+                }
+            }
+            saved_any = true;
         }
-        let saved = match &form.id {
-            Some(id) => api::put_detailed(&format!("/api/characters/{id}"), &change).await,
-            None => api::post_detailed("/api/characters", &change).await,
+        if saved_any {
+            // The sidebar's refresh puts the voice into effect.
+            self.app.clone().refresh_sidebar().await;
+            self.show(None);
         }
-        .map_err(|(error, _)| error)?;
-        // The sidebar's refresh puts the voice into effect.
-        self.app.clone().refresh_sidebar().await;
-        // Shown again as saved, a new one as one to change.
-        self.show(saved["id"].as_str().map(str::to_string).or(form.id.clone()));
-        Ok(true)
+        Ok(saved_any)
     }
 }
 
@@ -200,17 +217,11 @@ struct Form {
 }
 
 /// `options` is what `/api/options` says: the models to choose from.
-/// `chosen` is the id of the character to show, or `new` for a new one.
-fn editor(
-    this: &Rc<Editor>,
-    read: Result<Value, String>,
-    options: &Value,
-    chosen: Option<String>,
-) -> naui::Result<Stack> {
+fn editor(this: &Rc<Editor>, read: Result<Value, String>, options: &Value) -> naui::Result<Stack> {
     let app = &this.app;
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
-    page.set_spacing(10.0);
+    page.set_spacing(8.0);
     page.set_align(Align::Fill);
     let read = match read {
         Ok(read) => read,
@@ -233,50 +244,58 @@ fn editor(
         return Ok(page);
     }
     let characters = read["characters"].as_array().cloned().unwrap_or_default();
-
-    // Which character: one of them, or a new one.
-    let new = chosen.as_deref() == Some(NEW) || characters.is_empty();
-    let shown = if new {
-        None
-    } else {
-        characters
-            .iter()
-            .find(|character| character["id"].as_str() == chosen.as_deref())
-            .or_else(|| characters.first())
-            .cloned()
-    };
-    if !characters.is_empty() {
-        let mut ids: Vec<String> = characters
-            .iter()
-            .map(|character| character["id"].as_str().unwrap_or_default().to_string())
-            .collect();
-        let mut names: Vec<String> = characters
-            .iter()
-            .map(|character| character["name"].as_str().unwrap_or_default().to_string())
-            .collect();
-        ids.push(NEW.to_string());
-        names.push("＋ 新しいキャラクター".to_string());
-        let picker = ui.combo_box()?;
-        let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        picker.set_items(&name_refs);
-        let selected = match &shown {
-            Some(character) => ids.iter().position(|id| character["id"] == id.as_str()),
-            None => Some(ids.len() - 1),
+    // With none yet, the new one is what there is to do.
+    if characters.is_empty() {
+        this.open.borrow_mut().insert(NEW.to_string());
+    }
+    for character in characters.iter().map(Some).chain([None]) {
+        let key = character
+            .and_then(|character| character["id"].as_str())
+            .unwrap_or(NEW)
+            .to_string();
+        let title = match character {
+            Some(character) => character["name"].as_str().unwrap_or_default().to_string(),
+            None => "＋ 新しいキャラクター".to_string(),
         };
-        if let Some(index) = selected {
-            picker.set_selected(index);
-        }
-        picker.set_sizing(Sizing::fill_width());
+        let expander = ui.expander(&title)?;
+        expander.set_sizing(Sizing::fill_width());
+        let (inner, form) = fields(this, character, options)?;
+        expander.set_child(&inner);
+        expander.set_expanded(this.open.borrow().contains(&key));
         let editor = Rc::downgrade(this);
-        picker.on_select(move |index| {
-            if let (Some(id), Some(editor)) = (ids.get(index), editor.upgrade()) {
-                editor.show(Some(id.clone()));
+        expander.on_toggle(move |open| {
+            if let Some(editor) = editor.upgrade() {
+                let mut shown = editor.open.borrow_mut();
+                if open {
+                    shown.insert(key.clone());
+                } else {
+                    shown.remove(&key);
+                }
             }
         });
-        page.append(&picker);
+        // In a frame, as the settings' sections are.
+        let frame = ui.group("")?;
+        frame.set_padding(Padding::all(4.0));
+        frame.set_child(&expander);
+        page.append(&frame);
+        this.forms.borrow_mut().push(form);
     }
+    Ok(page)
+}
 
-    let character = shown.clone().unwrap_or(Value::Null);
+/// The fields of `character`, or of a new one when it is `None`.
+fn fields(
+    this: &Rc<Editor>,
+    character: Option<&Value>,
+    options: &Value,
+) -> naui::Result<(Stack, Rc<Form>)> {
+    let app = &this.app;
+    let ui = &app.ui;
+    let page = ui.stack(Orientation::Vertical)?;
+    page.set_spacing(10.0);
+    page.set_align(Align::Fill);
+    page.set_padding(Padding::all(8.0));
+    let character = character.cloned().unwrap_or(Value::Null);
     let field = |label: &str| -> naui::Result<()> {
         let label = ui.label(label)?;
         label.set_style(TextStyle::Heading);
@@ -307,10 +326,7 @@ fn editor(
         page.append(voice.widget());
         voice
     };
-    let id = shown
-        .as_ref()
-        .and_then(|character| character["id"].as_str())
-        .map(str::to_string);
+    let id = character["id"].as_str().map(str::to_string);
     // The first character stays: runs that choose none talk as it.
     let remove = match id.as_deref() {
         Some(id) if id != FIRST => {
@@ -367,8 +383,7 @@ fn editor(
         let form = Rc::clone(&form);
         remove.on_click(move || form.confirm_remove(&name));
     }
-    *this.form.borrow_mut() = Some(form);
-    Ok(page)
+    Ok((page, form))
 }
 
 /// A choice of the character's model: the default first, then the models

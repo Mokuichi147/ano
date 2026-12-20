@@ -179,16 +179,13 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     body.set_align(Align::Fill);
     // The characters first, which are changed more often than the file.
     let characters = if app.home_value()["character_enabled"] == true {
+        // Folded, as the file's sections are.
         let holder = ui.stack(Orientation::Vertical)?;
         holder.set_align(Align::Fill);
-        holder.set_padding(Padding::all(8.0));
         let heading = ui.label("キャラクター")?;
         heading.set_style(TextStyle::Subtitle);
         page.append(&heading);
-        let frame = ui.group("")?;
-        frame.set_padding(Padding::all(4.0));
-        frame.set_child(&holder);
-        page.append(&frame);
+        page.append(&holder);
         Some(holder)
     } else {
         None
