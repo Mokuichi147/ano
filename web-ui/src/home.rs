@@ -83,6 +83,32 @@ fn show_feature(app: &Rc<App>, field: &str) {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    // With several characters, each remembers its own facts.
+    let by_character = app.home_value()["character_memory"]
+        .as_array()
+        .filter(|list| field == "memory" && list.len() > 1)
+        .cloned();
+    if let Some(characters) = by_character {
+        let page = page(app, feature.title).and_then(|page| {
+            for character in &characters {
+                let name = character["name"].as_str().unwrap_or_default();
+                let heading = app.ui.label(name)?;
+                heading.set_style(TextStyle::Heading);
+                page.append(&heading);
+                let facts = character["facts"].as_array().cloned().unwrap_or_default();
+                if facts.is_empty() {
+                    page.append(&secondary(app, feature.empty)?);
+                }
+                for fact in &facts {
+                    page.append(&app.ui.separator(Orientation::Horizontal)?);
+                    page.append(&one_line(app, fact.as_str().unwrap_or_default())?);
+                }
+            }
+            Ok(page)
+        });
+        app.show_page(page_key(field), page);
+        return;
+    }
     let page = page(app, feature.title).and_then(|page| {
         if items.is_empty() {
             page.append(&secondary(app, feature.empty)?);

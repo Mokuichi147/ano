@@ -112,7 +112,7 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 | `POST /api/sessions/{id}/preset` | `{"preset": "名前"}` で以後のターンのモデルを、登録した名前で切り替え（`default` は `[agent]` の設定）。実行中や登録していない名前なら 409 で、何も変えない |
 | `POST /api/sessions/{id}/approvals/{approval}` | `{"approved": true}` で承認要求に答える。待っている要求が無ければ 404 |
 | `GET /api/sessions/{id}/events` | イベントの Server-Sent Events |
-| `GET /api/home` | ホームの中身（`character`（最初のキャラクター）・`characters`・`memory`・`objectives`・`routines`・`feed`・`spaces`。無効な機能は `null`、読めなかったものは `{"error": ...}`。`character_enabled` はキャラクターが有効か） |
+| `GET /api/home` | ホームの中身（`character`（最初のキャラクター）・`characters`・`memory`（最初のキャラクターの記憶）・`character_memory`（キャラクターごとの `id`・`name`・`facts`）・`objectives`・`routines`・`feed`・`spaces`。無効な機能は `null`、読めなかったものは `{"error": ...}`。`character_enabled` はキャラクターが有効か） |
 | `GET /api/characters` | キャラクターの一覧（最初のキャラクター（`id` は `main`）から作った順に、`id`・`name`・`tagline`・`soul`・`voice`・`model`。`[character]` が無効なら `enabled: false`） |
 | `POST /api/characters` | `{"name", "tagline", "soul", "voice", "model"}` でキャラクターを作り、`id` を付けて返す（`name` が必要。`model` は設定にある名前か `default`） |
 | `PUT /api/characters/{id}` | 渡したものだけを変える（`""` で消す） |
