@@ -1027,6 +1027,12 @@ impl Settings {
                 inner.append(&self.key_row(path)?);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let [Step::Key(table), Step::Index(_)] = path.as_slice() {
+            if table == "mcp_servers" {
+                inner.append(&self.login_row(path)?);
+            }
+        }
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
             let delete = ui.button(&format!("「{name}」を削除"))?;
@@ -1451,6 +1457,148 @@ impl Settings {
         *self.models.borrow_mut() = (provider.to_string(), Some(models));
         self.render();
         self.set_status(&status, TextColor::Success);
+    }
+}
+
+/// What only the apps have: OAuth login to an MCP server. The authorization
+/// server sends the browser back to a listener on 127.0.0.1, which the
+/// browser reaches only on the device that runs ano.
+#[cfg(not(target_arch = "wasm32"))]
+impl Settings {
+    /// Under an MCP server: the button that logs in to it with OAuth.
+    fn login_row(self: &Rc<Self>, server: &Path) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let row = ui.stack(Orientation::Horizontal)?;
+        row.set_spacing(8.0);
+        row.set_align(Align::Center);
+        let login = ui.button("OAuth でログイン")?;
+        login.set_tooltip(Some(
+            "「OAuth」をオンにしたサーバーに使います。設定を保存してから認可のページを開き、許可されたら接続を確かめます。認可が切れたときもここから入り直します",
+        ));
+        let this = Rc::clone(self);
+        let server = server.clone();
+        login.on_click(move || {
+            let this = Rc::clone(&this);
+            let server = server.clone();
+            this.app
+                .clone()
+                .spawn(async move { this.log_in(&server).await });
+        });
+        row.append(&login);
+        Ok(row)
+    }
+
+    async fn log_in(self: &Rc<Self>, server: &Path) {
+        if self.busy.get() {
+            return;
+        }
+        let label = self
+            .value(&with(server, Step::Key("label".into())))
+            .and_then(|label| label.as_str().map(str::to_string))
+            .filter(|label| !label.is_empty());
+        let Some(label) = label else {
+            return self.set_status("サーバーの名前を入れてください", TextColor::Danger);
+        };
+        if self.value(&with(server, Step::Key("oauth".into()))) != Some(json!(true)) {
+            return self.set_status(
+                &format!("「{label}」の「OAuth」をオンにしてください"),
+                TextColor::Danger,
+            );
+        }
+        self.set_busy(true);
+        let cancelled = Rc::new(Cell::new(false));
+        let finished = self.authorize(&label, &cancelled).await;
+        self.set_busy(false);
+        match finished {
+            None => {}
+            Some(Ok(finished)) => {
+                let tools = finished["tools"].as_u64().unwrap_or(0);
+                let mut status = format!("「{label}」にログインしました（ツール {tools} 個）");
+                if finished["restart"] == true {
+                    status.push_str("。このサーバーを使うには「再起動して反映」を押してください");
+                }
+                self.set_status(&status, TextColor::Success);
+            }
+            Some(Err(_)) if cancelled.get() => {
+                self.set_status("ログインをやめました", TextColor::Secondary);
+            }
+            Some(Err(error)) => self.set_status(&error, TextColor::Danger),
+        }
+    }
+
+    /// Save, then have the user authorize ano on the server's page and wait
+    /// for ano to connect. `None` when saving failed, which the status says.
+    async fn authorize(
+        self: &Rc<Self>,
+        label: &str,
+        cancelled: &Rc<Cell<bool>>,
+    ) -> Option<Result<Value, String>> {
+        if !self.store().await {
+            return None;
+        }
+        self.set_status("認可のページを開いています…", TextColor::Secondary);
+        let started = match api::post("/api/mcp/login", &json!({"label": label})).await {
+            Ok(started) => started,
+            Err(error) => return Some(Err(format!("ログインを始められません: {error}"))),
+        };
+        let url = started["url"].as_str().unwrap_or_default();
+        let _sheet = AuthorizationPage::open(&self.app, url, cancelled);
+        self.set_status(
+            "開いたページで ano を許可してください",
+            TextColor::Secondary,
+        );
+        Some(
+            api::post("/api/mcp/login/wait", &json!({}))
+                .await
+                .map_err(|error| format!("ログインできませんでした: {error}")),
+        )
+    }
+}
+
+/// Where the user authorizes ano. In the iOS app it is a sheet over the
+/// app, so that iOS does not stop ano while the user signs in; closing it
+/// cancels the login. It closes when dropped.
+#[cfg(not(target_arch = "wasm32"))]
+struct AuthorizationPage {
+    #[cfg(target_os = "ios")]
+    _closed: crate::host::Subscription,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AuthorizationPage {
+    #[cfg_attr(not(target_os = "ios"), allow(unused_variables))]
+    fn open(app: &Rc<App>, url: &str, cancelled: &Rc<Cell<bool>>) -> Self {
+        #[cfg(target_os = "ios")]
+        {
+            let closed = crate::host::listen({
+                let app = Rc::clone(app);
+                let cancelled = Rc::clone(cancelled);
+                move |event| {
+                    if event["event"] == "oauth" && event["phase"] == "cancelled" {
+                        cancelled.set(true);
+                        app.spawn(async {
+                            if let Err(error) = api::delete("/api/mcp/login").await {
+                                crate::platform::log_error(&error);
+                            }
+                        });
+                    }
+                }
+            });
+            crate::host::native(json!({"op": "oauth.open", "url": url}));
+            Self { _closed: closed }
+        }
+        #[cfg(not(target_os = "ios"))]
+        {
+            crate::platform::open_url(&app.ui, url);
+            Self {}
+        }
+    }
+}
+
+#[cfg(target_os = "ios")]
+impl Drop for AuthorizationPage {
+    fn drop(&mut self) {
+        crate::host::native(json!({"op": "oauth.close"}));
     }
 }
 

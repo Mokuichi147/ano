@@ -134,7 +134,7 @@ impl OAuthStore {
             .await
             .with_context(|| format!("failed to load OAuth credentials of MCP server '{label}'"))?;
         if !authorized {
-            bail!("MCP server '{label}' requires OAuth authorization; run `ano mcp login {label}`");
+            bail!("MCP server '{label}' requires OAuth authorization; run `ano mcp login {label}` or log in from the settings page");
         }
         Ok(AuthClient::new(reqwest::Client::new(), manager))
     }

@@ -472,7 +472,7 @@ async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<Mc
             initialized.with_context(|| {
                     let label = &config.label;
                     if config.oauth {
-                        format!("failed to initialize MCP server '{label}' (if its authorization expired, run `ano mcp login {label}`)")
+                        format!("failed to initialize MCP server '{label}' (if its authorization expired, run `ano mcp login {label}` or log in from the settings page)")
                     } else {
                         format!("failed to initialize MCP server '{label}'")
                     }

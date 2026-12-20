@@ -3,8 +3,11 @@ use super::{
     session::TurnRefused, startup_message, WebOptions, WebState, MAX_SESSIONS, TOKEN_ENV,
 };
 use crate::{
-    application::registry::ToolRegistry, config::AppConfig, domain::tool::ToolDefinition,
-    harness::Harness, infrastructure::mcp::McpPool,
+    application::registry::ToolRegistry,
+    config::AppConfig,
+    domain::tool::ToolDefinition,
+    harness::Harness,
+    infrastructure::{mcp::McpPool, mcp_oauth::OAuthStore},
 };
 use axum::{http::StatusCode, routing::post, Json, Router};
 use futures::StreamExt;
@@ -145,6 +148,8 @@ impl Server {
             restart: Notify::new(),
             restarting: std::sync::atomic::AtomicBool::new(false),
             instance: "test".into(),
+            mcp_login: tokio::sync::Mutex::new(None),
+            oauth: OAuthStore::new(workspace.path().join("oauth")),
         });
         restore_sessions(&state).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1761,4 +1766,204 @@ async fn a_provider_that_lists_no_models_offers_its_own() {
     assert_eq!(sub["models"], json!(["gpt-a", "gpt-b"]));
     let bare = listed("bare").await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(bare["models"], Value::Null);
+}
+
+/// An MCP server that requires OAuth, with its authorization server: it
+/// registers any client, authorizes at once, and offers one tool to the
+/// token it issues.
+async fn fake_oauth_mcp() -> String {
+    use axum::{
+        extract::{Form, Query},
+        http::HeaderMap,
+        response::{IntoResponse, Redirect},
+        routing::get,
+    };
+    use std::collections::HashMap;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get({
+                let base = base.clone();
+                move || async move {
+                    Json(json!({"resource": format!("{base}/mcp"), "authorization_servers": [base]}))
+                }
+            }),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get({
+                let base = base.clone();
+                move || async move {
+                    Json(json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                        "registration_endpoint": format!("{base}/register"),
+                        "response_types_supported": ["code"],
+                        "grant_types_supported": ["authorization_code", "refresh_token"],
+                        "code_challenge_methods_supported": ["S256"],
+                        "token_endpoint_auth_methods_supported": ["none"],
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/register",
+            post(|Json(mut client): Json<Value>| async move {
+                client["client_id"] = json!("fake-client");
+                (StatusCode::CREATED, Json(client))
+            }),
+        )
+        .route(
+            "/authorize",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                Redirect::to(&format!(
+                    "{}?code=fake-code&state={}",
+                    query["redirect_uri"], query["state"]
+                ))
+            }),
+        )
+        .route(
+            "/token",
+            post(|Form(form): Form<HashMap<String, String>>| async move {
+                assert_eq!(form["code"], "fake-code");
+                Json(json!({"access_token": "fake-token", "token_type": "Bearer", "expires_in": 3600}))
+            }),
+        )
+        .route(
+            "/mcp",
+            post(|headers: HeaderMap, Json(message): Json<Value>| async move {
+                if headers.get("authorization").and_then(|value| value.to_str().ok())
+                    != Some("Bearer fake-token")
+                {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                let result = match message["method"].as_str() {
+                    Some("initialize") => json!({
+                        "protocolVersion": message["params"]["protocolVersion"],
+                        "capabilities": {"tools": {}},
+                        "serverInfo": {"name": "fake", "version": "1"},
+                    }),
+                    Some("tools/list") => json!({
+                        "tools": [{"name": "look", "inputSchema": {"type": "object"}}],
+                    }),
+                    _ => return StatusCode::ACCEPTED.into_response(),
+                };
+                Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}))
+                    .into_response()
+            })
+            .get(|| async { StatusCode::METHOD_NOT_ALLOWED })
+            .delete(|| async { StatusCode::OK }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+fn oauth_server_config(api_url: &str, mcp: &str) -> String {
+    format!(
+        "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[[mcp_servers]]\nlabel = 'docs'\ntransport = 'streamable_http'\nurl = '{mcp}/mcp'\noauth = true\n[[mcp_servers]]\nlabel = 'plain'\ntransport = 'streamable_http'\nurl = '{mcp}/mcp'"
+    )
+}
+
+#[tokio::test]
+async fn the_settings_page_logs_in_to_an_oauth_mcp_server() {
+    let api = fake_api(Arc::default()).await;
+    let mcp = fake_oauth_mcp().await;
+    let server = Server::start_configured(&oauth_server_config(&api, &mcp), None, |_| {}).await;
+
+    let started = server
+        .post("/api/mcp/login", json!({"label": "docs"}))
+        .await;
+    assert_eq!(started.status(), 200);
+    let url = started.json::<Value>().await.unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(url.starts_with(&format!("{mcp}/authorize?")), "{url}");
+
+    let waiting = tokio::spawn({
+        let request = server.request(reqwest::Method::POST, "/api/mcp/login/wait");
+        async move { request.send().await.unwrap() }
+    });
+    // The browser: the authorization server sends it back to ano.
+    let page = reqwest::get(&url).await.unwrap().text().await.unwrap();
+    assert!(page.contains("Authorization finished"), "{page}");
+
+    let finished = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.status(), 200);
+    assert_eq!(
+        finished.json::<Value>().await.unwrap(),
+        json!({"label": "docs", "tools": 1, "restart": false})
+    );
+    assert!(server.state.mcp_login.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn an_mcp_login_can_be_cancelled_and_needs_an_oauth_server() {
+    let api = fake_api(Arc::default()).await;
+    let mcp = fake_oauth_mcp().await;
+    let server = Server::start_configured(&oauth_server_config(&api, &mcp), None, |_| {}).await;
+    let status = |response: reqwest::Response| response.status().as_u16();
+
+    assert_eq!(
+        status(
+            server
+                .post("/api/mcp/login", json!({"label": "none"}))
+                .await
+        ),
+        404
+    );
+    assert_eq!(
+        status(
+            server
+                .post("/api/mcp/login", json!({"label": "plain"}))
+                .await
+        ),
+        400
+    );
+    assert_eq!(
+        status(server.post("/api/mcp/login/wait", json!({})).await),
+        409
+    );
+
+    let started = server
+        .post("/api/mcp/login", json!({"label": "docs"}))
+        .await;
+    assert_eq!(started.status(), 200);
+    let waiting = tokio::spawn({
+        let request = server.request(reqwest::Method::POST, "/api/mcp/login/wait");
+        async move { request.send().await.unwrap() }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !server
+            .state
+            .mcp_login
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|login| login.awaited())
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let cancelled = server
+        .request(reqwest::Method::DELETE, "/api/mcp/login")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), 200);
+    let finished = waiting.await.unwrap();
+    assert_eq!(finished.status(), 409);
+    let error = finished.json::<Value>().await.unwrap();
+    assert!(
+        error["error"].as_str().unwrap().contains("cancelled"),
+        "{error}"
+    );
 }
