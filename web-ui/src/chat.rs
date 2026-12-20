@@ -59,6 +59,9 @@ pub struct Chat {
     /// The reply to the message sent from here is read aloud (in the iOS
     /// app, when it reads replies).
     speaking: Cell<bool>,
+    /// Keeps the latest reply's read-aloud button showing whether it reads.
+    #[cfg(target_os = "ios")]
+    speak_watch: RefCell<Option<crate::host::Subscription>>,
     stream: RefCell<Option<EventStream>>,
     /// The copy and read-aloud buttons, which only the latest reply shows.
     reply_actions: RefCell<Option<Stack>>,
@@ -182,6 +185,8 @@ impl Chat {
             sending: Cell::new(false),
             cancelling: Cell::new(false),
             speaking: Cell::new(false),
+            #[cfg(target_os = "ios")]
+            speak_watch: RefCell::new(None),
             stream: RefCell::new(None),
             reply_actions: RefCell::new(None),
         });
@@ -697,8 +702,10 @@ impl Chat {
                 }
             }
             #[cfg(target_os = "ios")]
-            if let Ok(speak) = crate::device::speak_button(app, text) {
+            if let Ok((speak, watch)) = crate::device::speak_button(app, text) {
                 buttons.append(&speak);
+                // The earlier reply's buttons are hidden, and stop following.
+                *self.speak_watch.borrow_mut() = Some(watch);
             }
             if !buttons.is_empty() {
                 bubble.append(&buttons);
@@ -932,6 +939,12 @@ impl Chat {
     }
 
     fn finish_turn(self: &Rc<Self>, event: &Value) {
+        // What was read aloud plays to its end; nothing more of this reply
+        // comes.
+        #[cfg(target_os = "ios")]
+        if self.speaking.get() {
+            crate::device::end_reply();
+        }
         self.end_work();
         self.live.borrow_mut().take();
         self.set_running(false);

@@ -735,10 +735,39 @@ fn select(combo: &ComboBox, index: Option<usize>) {
     }
 }
 
-/// The toolbar's speaker: reading replies aloud as they come is on
-/// (a speaker with waves) or off (crossed out).
-pub fn speaker_item(automatic: bool) -> naui::ToolbarItem {
-    if automatic {
+/// What the toolbar's speaker shows.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct SpeakerState {
+    /// Replies are read aloud as they come.
+    pub automatic: bool,
+    /// A reply is being read aloud, the pauses between its sentences
+    /// included.
+    pub reading: bool,
+}
+
+impl SpeakerState {
+    fn from(state: &Value) -> Self {
+        Self {
+            automatic: state["automatic"] == true,
+            reading: state["reading"] == true,
+        }
+    }
+}
+
+pub fn speaker_state() -> SpeakerState {
+    SpeakerState::from(&host::native(json!({"op": "speech.state"})))
+}
+
+/// The toolbar's speaker: while a reply is read aloud, a stop button;
+/// otherwise reading replies aloud as they come is on (a speaker with
+/// waves) or off (crossed out).
+pub fn speaker_item(state: SpeakerState) -> naui::ToolbarItem {
+    if state.reading {
+        naui::ToolbarItem::new(
+            naui::ToolbarIcon::Stop,
+            "読み上げを止める（返答の読み上げはオンのままです）",
+        )
+    } else if state.automatic {
         naui::ToolbarItem::new(
             naui::ToolbarIcon::Speaker,
             "返答の読み上げ：オン（押すと止めます）",
@@ -756,9 +785,14 @@ pub fn reads_replies() -> bool {
     host::native(json!({"op": "speech.state"}))["automatic"] == true
 }
 
-/// Turn reading replies aloud on or off; off also stops what is being read.
+/// While a reply is read aloud, stop it, and leave the rest of the reply
+/// unread. Otherwise turn reading replies aloud on or off.
 pub fn toggle_reading(ui: &naui::Ui) {
     let state = host::native(json!({"op": "speech.state"}));
+    if state["reading"] == true {
+        host::native(json!({"op": "speech.interrupt"}));
+        return;
+    }
     let automatic = state["automatic"] != true;
     host::native(json!({"op": "speech.set", "automatic": automatic}));
     if automatic && state["phase"] == "notInstalled" {
@@ -772,15 +806,15 @@ pub fn toggle_reading(ui: &naui::Ui) {
 }
 
 /// Call `on_change` when reading replies aloud is turned on or off, here or
-/// in the settings.
-pub fn on_reading_change(mut on_change: impl FnMut(bool) + 'static) -> Subscription {
-    let mut shown = reads_replies();
+/// in the settings, and when a reply starts or stops being read aloud.
+pub fn on_speaker_change(mut on_change: impl FnMut(SpeakerState) + 'static) -> Subscription {
+    let mut shown = speaker_state();
     host::listen(move |event| {
         if event["event"] == "speech" {
-            let automatic = event["automatic"] == true;
-            if automatic != shown {
-                shown = automatic;
-                on_change(automatic);
+            let state = SpeakerState::from(event);
+            if state != shown {
+                shown = state;
+                on_change(state);
             }
         }
     })
@@ -792,6 +826,11 @@ pub fn begin_reply() {
     host::native(json!({"op": "speech.begin_reply"}));
 }
 
+/// The turn ended, with the whole reply or without it.
+pub fn end_reply() {
+    host::native(json!({"op": "speech.end_reply"}));
+}
+
 pub fn reply(text: &str, complete: bool) {
     host::native(json!({"op": "speech.reply", "text": text, "complete": complete}));
 }
@@ -800,17 +839,41 @@ pub fn stop_speaking() {
     host::native(json!({"op": "speech.stop"}));
 }
 
-/// A button that reads `text` aloud.
-pub fn speak_button(app: &App, text: &str) -> naui::Result<Button> {
+/// A button that reads `text` aloud, and stops it while it is read; with
+/// what keeps its look in step, which lives as long as the button is shown.
+pub fn speak_button(app: &App, text: &str) -> naui::Result<(Button, Subscription)> {
     let button = app.ui.button("")?;
-    button.set_icon(Some(naui::ToolbarIcon::Speaker));
-    button.set_accessible_label(Some("読み上げ"));
-    button.set_tooltip(Some("この回答を読み上げます"));
+    show_speak_button(&button, false);
     let text = text.to_string();
     button.on_click(move || {
-        host::native(json!({"op": "speech.speak", "text": text}));
+        let state = host::native(json!({"op": "speech.state"}));
+        host::native(if state["speaking_message"] == true {
+            json!({"op": "speech.stop"})
+        } else {
+            json!({"op": "speech.speak", "text": text, "message": true})
+        });
     });
-    Ok(button)
+    let shown = button.clone();
+    let mut speaking = false;
+    let watch = host::listen(move |event| {
+        if event["event"] == "speech" && (event["speaking_message"] == true) != speaking {
+            speaking = !speaking;
+            show_speak_button(&shown, speaking);
+        }
+    });
+    Ok((button, watch))
+}
+
+fn show_speak_button(button: &Button, speaking: bool) {
+    if speaking {
+        button.set_icon(Some(naui::ToolbarIcon::Stop));
+        button.set_accessible_label(Some("読み上げを止める"));
+        button.set_tooltip(Some("この回答の読み上げを止めます"));
+    } else {
+        button.set_icon(Some(naui::ToolbarIcon::Speaker));
+        button.set_accessible_label(Some("読み上げ"));
+        button.set_tooltip(Some("この回答を読み上げます"));
+    }
 }
 
 /// Problems the Swift side reports, such as a microphone it may not use.
