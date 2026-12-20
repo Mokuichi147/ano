@@ -11,6 +11,8 @@
 //! of the file. Saved settings take effect when the server restarts, which
 //! the page offers to do.
 //!
+//! The characters are changed at the top of the page, apart from the file.
+//!
 //! In the iOS app the page also holds what is the device's own: the API key
 //! of each provider, kept in the keychain on save, and reading aloud, which
 //! takes effect at once.
@@ -172,6 +174,23 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let body = ui.stack(Orientation::Vertical)?;
     body.set_spacing(8.0);
     body.set_align(Align::Fill);
+    // The characters first, which are changed more often than the file,
+    // and saved on their own.
+    let characters = if app.home_value()["character_enabled"] == true {
+        let holder = ui.stack(Orientation::Vertical)?;
+        holder.set_align(Align::Fill);
+        holder.set_padding(Padding::all(8.0));
+        let heading = ui.label("キャラクター")?;
+        heading.set_style(TextStyle::Subtitle);
+        page.append(&heading);
+        let frame = ui.group("")?;
+        frame.set_padding(Padding::all(4.0));
+        frame.set_child(&holder);
+        page.append(&frame);
+        Some(holder)
+    } else {
+        None
+    };
     page.append(&body);
 
     // The bar stays in view above the page, which scrolls.
@@ -209,6 +228,9 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         models: RefCell::new(None),
     });
     this.load(settings);
+    if let Some(holder) = characters {
+        crate::character::edit(app, &holder, app.take_editing_character());
+    }
     // Not in the body, which is built again on each change: the device's own
     // settings are not the file's.
     #[cfg(target_os = "ios")]

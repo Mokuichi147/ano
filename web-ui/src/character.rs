@@ -1,20 +1,18 @@
-//! The characters' page, from the sidebar: for each character, the name and
-//! soul the agent takes on, the model its new sessions use, and in the iOS
-//! app the voice its replies are read aloud in; and making and removing
-//! characters. A change is saved with `PUT /api/characters/{id}`, which
-//! keeps what it leaves out, so the browser, which has no voices, keeps the
-//! app's. The choice of the character of a new session is here as well.
+//! The characters: the sidebar lists them, and choosing one starts a
+//! session with it; the settings page changes them. For each character the
+//! page has the name and soul the agent takes on, the model its new
+//! sessions use, and in the iOS app the voice its replies are read aloud
+//! in; and it makes and removes characters. A change is saved with
+//! `PUT /api/characters/{id}`, which keeps what it leaves out, so the
+//! browser, which has no voices, keeps the app's.
 
 use crate::{api, app::App};
 use naui::{
-    Align, Button, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing,
-    Stack, TextArea, TextColor, TextInput, TextStyle,
+    Align, Button, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Sizing, Stack,
+    TextArea, TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::rc::Rc;
-
-/// The key of the sidebar's item.
-pub const KEY: &str = "page:character";
 
 /// The id of the user's first character.
 pub const FIRST: &str = "main";
@@ -22,11 +20,48 @@ pub const FIRST: &str = "main";
 /// What the picker's last item stands for.
 const NEW: &str = "new";
 
-/// The sidebar's item, when the character is on.
-pub fn entry(home: &Value) -> Option<crate::app::Entry> {
-    (home["character_enabled"] == true).then(|| {
-        crate::app::Entry::new(KEY.to_string(), "キャラクター", |app| show(app, None))
-    })
+/// The key of the sidebar's item of the character `id`.
+pub fn key(id: &str) -> String {
+    format!("character:{id}")
+}
+
+/// The sidebar's items: one for each character, which starts a session
+/// with it, and whose menu changes it in the settings; while there is none,
+/// one that makes the first in the settings.
+pub fn entries(home: &Value) -> Vec<crate::app::Entry> {
+    let characters = characters(home);
+    if characters.is_empty() && home["character_enabled"] == true {
+        return vec![
+            crate::app::Entry::new(key(NEW), "キャラクターを作る", |app| {
+                // A tap has chosen it already: choosing it again would
+                // come back here.
+                app.open_character_settings(NEW)
+            })
+            .icon(naui::ToolbarIcon::Add),
+        ];
+    }
+    characters
+        .into_iter()
+        .map(|character| {
+            let id = character["id"].as_str().unwrap_or_default().to_string();
+            let name = character["name"].as_str().unwrap_or_default();
+            let (start, edit) = (id.clone(), id.clone());
+            crate::app::Entry::new(key(&id), name, move |app| app.show_setup_as(&start))
+                .action("設定で変更", move |app| app.edit_character(&edit))
+        })
+        .collect()
+}
+
+/// The name of the character `id` in `home`, or of the first one when
+/// there is no such character; `None` when there are no characters.
+pub fn name_of(home: &Value, id: &str) -> Option<String> {
+    let characters = characters(home);
+    characters
+        .iter()
+        .find(|character| character["id"] == id)
+        .or_else(|| characters.first())
+        .and_then(|character| character["name"].as_str())
+        .map(str::to_string)
 }
 
 /// The characters of `home` (from `/api/home`); none when they are off or
@@ -72,20 +107,26 @@ pub fn character_box(app: &App, current: &str) -> naui::Result<Option<(ComboBox,
     Ok(Some((combo, ids)))
 }
 
-/// Read the characters and show the page of `chosen` (an id), of the first
-/// one when it is `None` or gone, or of a new one when there is none yet.
-pub fn show(app: &Rc<App>, chosen: Option<String>) {
-    let app = Rc::clone(app);
+/// Read the characters into `holder` (the settings page's part), showing
+/// `chosen` (an id), the first one when it is `None` or gone, or a new one
+/// when there is none yet.
+pub fn edit(app: &Rc<App>, holder: &Stack, chosen: Option<String>) {
+    let (app, holder) = (Rc::clone(app), holder.clone());
     app.clone().spawn(async move {
         let read = api::get("/api/characters").await;
         let options = app.options().await.map(|options| (*options).clone());
-        let page = page(&app, read, &options.unwrap_or_default(), chosen);
-        app.show_page(KEY.to_string(), page);
+        holder.clear();
+        match editor(&app, &holder, read, &options.unwrap_or_default(), chosen) {
+            Ok(editor) => holder.append(&editor),
+            Err(error) => crate::platform::log_error(&error.to_string()),
+        }
     });
 }
 
 struct Form {
     app: Rc<App>,
+    /// Where the editor is, to show it again.
+    holder: Stack,
     /// The character changed here; `None` for one to make.
     id: Option<String>,
     name: TextInput,
@@ -101,8 +142,9 @@ struct Form {
 
 /// `options` is what `/api/options` says: the models to choose from.
 /// `chosen` is the id of the character to show, or `new` for a new one.
-fn page(
+fn editor(
     app: &Rc<App>,
+    holder: &Stack,
     read: Result<Value, String>,
     options: &Value,
     chosen: Option<String>,
@@ -110,11 +152,7 @@ fn page(
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
     page.set_spacing(10.0);
-    page.set_padding(Padding::all(16.0));
     page.set_align(Align::Fill);
-    let heading = ui.label("キャラクター")?;
-    heading.set_style(TextStyle::Title);
-    page.append(&heading);
     let read = match read {
         Ok(read) => read,
         Err(error) => {
@@ -130,7 +168,7 @@ fn page(
     if read["enabled"] != true {
         page.append(&note(
             app,
-            "キャラクターは無効です。設定の「機能」で character をオンにすると使えます。",
+            "キャラクターは無効です。「機能」で character をオンにして再起動すると使えます。",
             TextColor::Secondary,
         )?);
         return Ok(page);
@@ -138,7 +176,7 @@ fn page(
     let characters = read["characters"].as_array().cloned().unwrap_or_default();
     page.append(&note(
         app,
-        "エージェントが名乗る名前と話し方です。新しいセッションを始めるときに、話すキャラクターを選べます。記憶はキャラクターごとに分かれます。変えた内容は新しい会話から反映されます。",
+        "エージェントが名乗る名前と話し方です。サイドバーのキャラクターを選ぶと、そのキャラクターと話すセッションを始められます。記憶はキャラクターごとに分かれます。変えた内容は新しい会話から反映されます（上の「保存」や再起動は要りません）。",
         TextColor::Secondary,
     )?);
 
@@ -175,10 +213,10 @@ fn page(
             picker.set_selected(index);
         }
         picker.set_sizing(Sizing::fill_width());
-        let app_for_pick = Rc::clone(app);
+        let (app_for_pick, holder) = (Rc::clone(app), holder.clone());
         picker.on_select(move |index| {
             if let Some(id) = ids.get(index) {
-                show(&app_for_pick, Some(id.clone()));
+                edit(&app_for_pick, &holder, Some(id.clone()));
             }
         });
         page.append(&picker);
@@ -231,7 +269,12 @@ fn page(
         .map(str::to_string);
     let buttons = ui.flow()?;
     buttons.set_spacing(8.0, 8.0);
-    let save = ui.button(if id.is_some() { "保存" } else { "作成" })?;
+    // Apart from the page's own button, which saves the file.
+    let save = ui.button(if id.is_some() {
+        "このキャラクターを保存"
+    } else {
+        "キャラクターを作成"
+    })?;
     buttons.append(&save);
     // The first character stays: runs that choose none talk as it.
     let remove = match id.as_deref() {
@@ -248,6 +291,7 @@ fn page(
     page.append(&status);
     let form = Rc::new(Form {
         app: Rc::clone(app),
+        holder: holder.clone(),
         id,
         name,
         soul,
@@ -341,7 +385,11 @@ impl Form {
                         self.status.set_color(TextColor::Success);
                     }
                     // Show the new character as one to change.
-                    None => show(&self.app, saved["id"].as_str().map(str::to_string)),
+                    None => edit(
+                        &self.app,
+                        &self.holder,
+                        saved["id"].as_str().map(str::to_string),
+                    ),
                 }
             }
             Err((error, _)) => {
@@ -376,7 +424,7 @@ impl Form {
                 match api::delete(&format!("/api/characters/{id}")).await {
                     Ok(_) => {
                         form.app.clone().refresh_sidebar().await;
-                        show(&form.app, None);
+                        edit(&form.app, &form.holder, None);
                     }
                     Err(error) => {
                         form.status
