@@ -281,7 +281,24 @@ fn default_config_is_valid() {
 
 #[test]
 fn example_config_parses_and_validates() {
-    AppConfig::parse(include_str!("../../config.example.toml")).unwrap();
+    let example = include_str!("../../config.example.toml");
+    AppConfig::parse(example).unwrap();
+    // And with what it shows commented out: one table at a time, because
+    // the examples stand for themselves.
+    let shown: String = example
+        .lines()
+        .map(|line| line.strip_prefix("# ").unwrap_or(line))
+        .filter(|line| {
+            let key = line.split([' ', '=']).next().unwrap_or_default();
+            line.starts_with('[')
+                || line.is_empty()
+                || (!key.is_empty()
+                    && key.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                    && line.contains(" = "))
+        })
+        .map(|line| format!("{line}\n"))
+        .collect();
+    AppConfig::parse(&shown).unwrap_or_else(|error| panic!("{error:#}\n{shown}"));
 }
 
 #[test]
@@ -1067,8 +1084,11 @@ fn the_settings_schema_names_every_key() {
     fn check(fields: &[Field], header: &str, prefix: &str, checked: &mut Vec<String>) {
         if let Some(mut accepted) = accepted_keys(prefix) {
             // The earlier spelling of [providers.api], checked below.
+            // And [presets], which the page no longer edits: its entries
+            // are read as before, and are models to register in [models].
             if header.is_empty() {
                 accepted.remove("api");
+                accepted.remove("presets");
             }
             let named: std::collections::BTreeSet<String> =
                 fields.iter().map(|field| field.key.to_string()).collect();
@@ -1131,6 +1151,123 @@ fn the_settings_schema_names_every_key() {
     }
 }
 
+/// A model of `[models]` is chosen by its name wherever a preset is, and
+/// starts with its own reasoning effort.
+#[test]
+fn models_are_chosen_by_name_with_their_own_effort() {
+    let text = "[agent]\nmodel = 'gpt-main'\nreasoning_effort = 'medium'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen/qwen3-4b'\n[models.'qwen/qwen3-4b']\nprovider = 'lan'\nreasoning_effort = 'low'\ndescription = 'Quick'\n[models.'qwen3.8-27b']\nprovider = 'lan'\nreasoning_effort = 'high'\n[models.bare]\n[models.gpt-main]\nreasoning_effort = 'xhigh'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[presets.other]\nmodel = 'qwen3.8-27b'\n[agent.roles]\nreview = 'qwen3.8-27b'\n";
+    let config = AppConfig::parse(text).unwrap();
+    let chosen = |requests: &[ModelRequest]| choice(config.select_model(requests).unwrap());
+    let preset = ModelRequest::preset;
+    let named = |provider: &str, model: &str, effort: &str| {
+        (
+            provider.to_string(),
+            model.to_string(),
+            Some(effort.to_string()),
+        )
+    };
+    // The model of [agent] has its own effort, over [agent]'s.
+    assert_eq!(chosen(&[]), named("api", "gpt-main", "xhigh"));
+    // By name, as a preset: the provider, the model, and its effort.
+    assert_eq!(
+        chosen(&[preset("qwen/qwen3-4b")]),
+        named("lan", "qwen/qwen3-4b", "low")
+    );
+    assert_eq!(
+        config.presets["qwen/qwen3-4b"].description.as_deref(),
+        Some("Quick")
+    );
+    config.check_preset("qwen3.8-27b").unwrap();
+    // Reached another way, the model still starts with its effort.
+    assert_eq!(
+        chosen(&[request(Some("lan"), None)]),
+        named("lan", "qwen/qwen3-4b", "low")
+    );
+    assert_eq!(
+        chosen(&[request(Some("lan"), Some("qwen3.8-27b"))]),
+        named("lan", "qwen3.8-27b", "high")
+    );
+    assert_eq!(
+        chosen(&[preset("other")]),
+        named("api", "qwen3.8-27b", "xhigh")
+    );
+    // An effort a run asks for wins, in the same layer or a later one.
+    let asked = ModelRequest {
+        preset: Some("qwen3.8-27b".into()),
+        reasoning_effort: Some("max".into()),
+        ..ModelRequest::default()
+    };
+    assert_eq!(chosen(&[asked]), named("lan", "qwen3.8-27b", "max"));
+    assert_eq!(
+        chosen(&[preset("qwen3.8-27b"), preset("lighter")]),
+        named("lan", "qwen3.8-27b", "minimal")
+    );
+    // A preset's effort holds for a model named beside it.
+    let beside = ModelRequest {
+        preset: Some("lighter".into()),
+        provider: Some("lan".into()),
+        model: Some("qwen3.8-27b".into()),
+        ..ModelRequest::default()
+    };
+    assert_eq!(chosen(&[beside]), named("lan", "qwen3.8-27b", "minimal"));
+    // A model is not a preset to edit.
+    let change = [(
+        "reasoning_effort",
+        Some(super::SettingValue::Text("low".into())),
+    )];
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("models.toml");
+    std::fs::write(&file, text).unwrap();
+    assert!(super::update_preset(&file, "qwen3.8-27b", false, &change).is_err());
+    assert!(super::remove_preset(&file, "qwen3.8-27b").is_err());
+    super::update_preset(&file, "lighter", false, &change).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        text.replace("'minimal'", "\"low\"")
+    );
+    // A model that says nothing keeps what was chosen under it.
+    assert_eq!(
+        chosen(&[preset("qwen3.8-27b"), preset("bare")]),
+        named("lan", "bare", "high")
+    );
+
+    for text in [
+        "[models.default]\nreasoning_effort = 'low'",
+        "[models.x]\nprovider = 'missing'",
+        "[models.x]\nreasoning_effort = 'hight'",
+        "[models.'x*']",
+        "[models.x]\nmodel = 'y'",
+        "[models.x]\n[presets.x]\nreasoning_effort = 'low'",
+        "[agent.roles]\nreview = 'x'",
+    ] {
+        assert!(AppConfig::parse(text).is_err(), "{text}");
+    }
+    // A file without [models] chooses as before.
+    let plain = AppConfig::parse(PRESETS).unwrap();
+    assert!(plain.models.is_empty());
+
+    // The page saves a model under its name, whatever is in it.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    let read = super::read_settings(&path).unwrap();
+    let values = serde_json::json!({"models": {"qwen/qwen3.8-27b": {"reasoning_effort": "high"}}});
+    super::save_settings(&path, &read.revision, &values).unwrap();
+    let written = std::fs::read_to_string(&path).unwrap();
+    let saved = AppConfig::parse(&written).unwrap();
+    assert_eq!(
+        saved.models["qwen/qwen3.8-27b"].reasoning_effort.as_deref(),
+        Some("high"),
+        "{written}"
+    );
+    // Renaming a provider follows into [models].
+    let renamed = with_provider_renamed(text, "lan", "desk").unwrap();
+    let renamed = AppConfig::parse(&renamed).unwrap();
+    assert_eq!(
+        renamed.models["qwen3.8-27b"].provider.as_deref(),
+        Some("desk")
+    );
+}
+
 /// The `api` provider takes the keys of the others, but for those `[agent]`
 /// holds for it.
 #[test]
@@ -1181,6 +1318,115 @@ fn the_api_provider_is_read_from_either_spelling() {
     ] {
         assert!(AppConfig::parse(text).is_err(), "{text}");
     }
+}
+
+/// `MODEL@PROVIDER` registers the model on that provider, so the same model
+/// can be there once per provider, each with its effort.
+#[test]
+fn a_model_is_registered_once_per_provider() {
+    let text = "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[providers.far]\nbase_url = 'http://127.0.0.1:8/v1'\n[models.'qwen/q3@lan']\nreasoning_effort = 'high'\n[models.'qwen/q3@far']\nreasoning_effort = 'low'\nprovider = 'far'\n[models.'qwen/q3']\nreasoning_effort = 'minimal'\n[agent.roles]\nreview = 'qwen/q3@lan'\n[webhook]\nsecret_env = 'S'\n[webhook.run]\npreset = 'qwen/q3@lan'\n";
+    let config = AppConfig::parse(text).unwrap();
+    let chosen = |requests: &[ModelRequest]| choice(config.select_model(requests).unwrap());
+    let named = |provider: &str, effort: &str| {
+        (
+            provider.to_string(),
+            "qwen/q3".to_string(),
+            Some(effort.to_string()),
+        )
+    };
+    assert_eq!(
+        chosen(&[ModelRequest::preset("qwen/q3@lan")]),
+        named("lan", "high")
+    );
+    assert_eq!(
+        chosen(&[ModelRequest::preset("qwen/q3@far")]),
+        named("far", "low")
+    );
+    // Reached by provider and model, each has its own effort; elsewhere
+    // the model's own entry is the one.
+    assert_eq!(
+        chosen(&[request(Some("far"), Some("qwen/q3"))]),
+        named("far", "low")
+    );
+    assert_eq!(
+        chosen(&[request(None, Some("qwen/q3"))]),
+        named("api", "minimal")
+    );
+
+    // What follows `@` is the provider only when it names one: models have
+    // `@` in their own names too. And `provider` agrees with the name.
+    let version = "[agent]\nmodel = 'm'\n[models.'m@20240620']\nprovider = 'api'\n";
+    let version = AppConfig::parse(version).unwrap();
+    assert_eq!(
+        choice(
+            version
+                .select_model(&[ModelRequest::preset("m@20240620")])
+                .unwrap()
+        ),
+        ("api".to_string(), "m@20240620".to_string(), None)
+    );
+    let disagree = text.replace("provider = 'far'", "provider = 'lan'");
+    assert!(AppConfig::parse(&disagree).is_err());
+
+    // Renaming the provider renames the model, and what chooses it.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    super::rename_provider(&path, "lan", "home").unwrap();
+    let renamed = AppConfig::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(renamed.models.contains_key("qwen/q3@home"));
+    assert!(!renamed.models.contains_key("qwen/q3@lan"));
+    assert_eq!(renamed.agent.roles.review.as_deref(), Some("qwen/q3@home"));
+    assert_eq!(
+        renamed.models["qwen/q3@home"].reasoning_effort.as_deref(),
+        Some("high")
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("preset = \"qwen/q3@home\""), "{text}");
+}
+
+/// The settings page no longer edits `[presets]`; a file that has them is
+/// read as before, and a save leaves them as they are.
+#[test]
+fn presets_of_earlier_files_are_read_and_left_alone() {
+    let text = "# mine\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n\n# quick ones\n[presets.quick]\nprovider = 'lan' # the LAN\nmodel = 'qwen/qwen3-4b'\nreasoning_effort = 'low'\n\n[agent.roles]\nreview = 'quick'\n";
+    let config = AppConfig::parse(text).unwrap();
+    let chosen = config
+        .select_model(&[ModelRequest::preset("quick")])
+        .unwrap();
+    assert_eq!(chosen.choice.model, "qwen/qwen3-4b");
+    assert!(super::schema::SCHEMA
+        .iter()
+        .all(|field| field.key != "presets"));
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, text).unwrap();
+    let read = super::read_settings(&path).unwrap();
+    let mut values = read.values.clone();
+    values["agent"]["model"] = serde_json::json!("gpt-main");
+    // A page from before this sends the presets, changed or taken away.
+    values["presets"] = serde_json::json!({ "other": { "model": "x" } });
+    super::save_settings(&path, &read.revision, &values).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        saved.contains("# quick ones\n[presets.quick]\nprovider = 'lan' # the LAN\n"),
+        "{saved}"
+    );
+    assert!(!saved.contains("other"), "{saved}");
+    assert_eq!(
+        AppConfig::parse(&saved).unwrap().agent.settings.model,
+        "gpt-main"
+    );
+
+    // Renaming a provider still reaches them.
+    super::rename_provider(&path, "lan", "home").unwrap();
+    let renamed = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        renamed.contains("provider = 'home' # the LAN")
+            || renamed.contains("provider = \"home\" # the LAN"),
+        "{renamed}"
+    );
 }
 
 /// The page reads the provider under `providers.api` whichever way the

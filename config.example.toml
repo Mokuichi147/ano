@@ -1,459 +1,52 @@
-# ano の設定ファイルの例。--config を省略すると、カレントディレクトリの
-# ./.ano/config.toml、OS 標準の設定ディレクトリの config.toml の順に探します。
-# OS 標準の設定ディレクトリは macOS は ~/Library/Application Support/ano、
-# Linux は $XDG_CONFIG_HOME/ano（既定 ~/.config/ano）、Windows は %APPDATA%\ano\config。
-# どちらも無ければ組み込みの既定値を使います。./config.toml は自動では読みませんが、
-# --config config.toml で明示すれば使えます。API キーなどの環境変数は、
-# OS 標準の設定ディレクトリの .env にも書けます
-# （カレントディレクトリの .env とシェルの環境変数が優先）。
-
-# 接続先。api は、ほかの接続先を選ばないときに使う接続先です（書かなくても常にあります）。
-# 以前は [api] と書いていました。[api] と書いたファイルもそのまま読めます（両方は書けません）。
-[providers.api]
-# 認証方式: "api_key"（既定）または "chatgpt"。
-# ChatGPT を使う場合は先に `ano auth login` を実行してください。
-# auth = "chatgpt"
-# 認証情報の保存先。省略時は OS 標準のデータディレクトリの auth/chatgpt.json
-# （macOS は ~/Library/Application Support/ano、Linux は ~/.local/share/ano、
-# Windows は %APPDATA%\ano\data）。以前の ~/.ano/auth/chatgpt.json は初回に移します。
-# chatgpt_auth_file = "~/secrets/ano-chatgpt.json"
-# ChatGPT 接続では base_url の変更は不可。API キーは使用しません。
-# OpenAI Responses API endpoint.
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-# The API the endpoint speaks: "responses" (POST /responses, the default) or
-# "chat_completions" (POST /chat/completions) for a server without the
-# Responses API. Chat completions carry function tools only: MCP servers must
-# be connected by ano (transport = "stdio" or "streamable_http").
-# "anthropic" speaks Anthropic's Messages API (POST /messages) to use Claude
-# with an Anthropic API key; base_url and api_key_env then default to
-# https://api.anthropic.com/v1 and ANTHROPIC_API_KEY. It also carries
-# function tools only.
-# wire_api = "responses"
-# Per-request timeout, and retries for connection failures and 429 / 5xx.
-timeout_secs = 600
-max_retries = 2
-# Stream answers so they appear on the terminal while they are generated.
-# Endpoints that ignore the request and return JSON still work.
-stream = true
-# Tokens the models take in one request; the history is compacted before it
-# grows near this. LM Studio reports it by itself; providers take it too.
-# context_window = 400000
-
-# For a local or self-hosted server (LM Studio, Ollama, vLLM, llama.cpp),
-# point base_url at it, e.g. "http://127.0.0.1:1234/v1" (LM Studio) or
-# "http://127.0.0.1:11434/v1" (Ollama), and set agent.model to the loaded model.
-# Only api.openai.com requires the key; for other endpoints, requests are sent
-# without an Authorization header when the api_key_env variable is not set.
-
-# Other providers besides api; `ano provider add/set/remove`
-# edits them without opening this file. [agent].provider picks the default;
-# choose another with --provider NAME,
-# `provider = "NAME"` in a `run` table, or /provider NAME in `ano chat`.
-# timeout_secs, max_retries, and stream default to the [providers.api] values;
-# base_url, api_key_env, and wire_api do not (they default to OpenAI's, or
-# Anthropic's with wire_api = "anthropic").
-# OPENAI_BASE_URL only overrides [providers.api], never another provider.
-# model, approval_model, and enabled are theirs only: api uses those of [agent]
-# and cannot be disabled.
-# [providers.lan]
-# base_url = "http://192.168.1.10:1234/v1"
-# Model to switch to with this provider; without it the current model is kept.
-# model = "qwen/qwen3-coder-30b"
-# Reviewer for approval_mode = "auto" on this provider; defaults to the model.
-# approval_model = "qwen/qwen3-4b"
-# Model names to offer for a provider that does not list its models (such as
-# a ChatGPT subscription); `ano model add MODEL --provider NAME` adds them.
-# models = ["gpt-5.6-luna"]
-# Models of this provider that may be used: an allowlist and a denylist of
-# exact names or prefixes ending in *. Edit them with `ano model enable`,
-# `ano model disable`, or `ano model edit` (with --provider NAME).
-# allowed_models = ["qwen/*"]
-# disabled_models = ["qwen/qwen3-4b"]
-# Providers to try in order while this one cannot be reached, times out, or
-# is overloaded (408, 429, 5xx). The conversation is sent to them.
-# fallback = ["codex"]
-# enabled = false keeps the settings but refuses to use the provider.
-# enabled = true
+# ano の設定ファイルの例。ふだん変える項目だけを載せています。
+# 書かなかった項目は既定値で動くので、要る所だけ書き換えてください。
+# すべての項目は docs/configuration.md にあり、ano web の「設定」でも変えられます。
 #
-# [providers.codex]
-# auth = "chatgpt"
-# model = "gpt-5-codex"
-#
-# A server that offers only /v1/chat/completions.
-# [providers.chat]
-# base_url = "http://192.168.1.10:8080/v1"
-# wire_api = "chat_completions"
-#
-# Claude through Anthropic's API, with the key in ANTHROPIC_API_KEY.
-# [providers.claude]
-# wire_api = "anthropic"
-# model = "claude-opus-5-5"
-
-# Presets: a provider, a model, and a reasoning effort switched together
-# (`ano preset add/set/remove` edits them). Choose one with --preset NAME,
-# `preset = "NAME"` in a `run` table, /preset NAME in `ano chat`, or as the
-# default with the default role of [agent.roles]. `ano preset edit NAME` chooses
-# them from lists. A preset applies over what lower layers chose:
-# one with only reasoning_effort keeps the model. "default" is reserved for
-# the settings of [agent].
-# [presets.quick]
-# provider = "lan"
-# model = "qwen/qwen3-4b"
-# reasoning_effort = "low"
-# description = "Narrow investigation and file surveys"
-#
-# [presets.deep]
-# provider = "codex"
-# model = "gpt-5-codex"
-# reasoning_effort = "high"
+# 置き場所は ./.ano/config.toml か、OS 標準の設定ディレクトリの config.toml です
+# （macOS: ~/Library/Application Support/ano、Linux: ~/.config/ano、
+#   Windows: %APPDATA%\ano\config）。別の場所のファイルは --config で指定します。
 
 [agent]
-# This default is suitable for text/image + tool use. For native audio input,
-# choose an audio-capable Responses model (for example gpt-audio-1.5).
-# Override with `ano run --model ...` when needed.
-model = "gpt-6-astra"
-# The provider runs use unless one is chosen (`ano provider use NAME`).
-# Without it, runs connect through [providers.api]; [agent].model is the model of [providers.api]
-# and of a default provider without its own model.
+model = "gpt-6-astra"            # 使うモデル
+# provider = "lan"               # 使う接続先（省略時は api）
+# reasoning_effort = "medium"    # 推論の強さ（使える値はモデルによります）
+# approval_mode = "auto"         # 承認の答え方: ask / auto / allow / deny
+
+# 接続先。api は、ほかの接続先を選ばないときに使います。
+[providers.api]
+base_url = "https://api.openai.com/v1"
+api_key_env = "OPENAI_API_KEY"   # API キーを入れた環境変数の名前（キーそのものは書きません）
+# auth = "chatgpt"               # ChatGPT の利用枠を使う（先に `ano auth login`）
+# wire_api = "anthropic"         # Claude を Anthropic の API キーで使う（docs/configuration.md）
+
+# ローカルや LAN のサーバー（LM Studio・Ollama など）は、接続先として足します。
+# `ano provider add` でも足せます（docs/providers.md）。
+# [providers.lan]
+# base_url = "http://192.168.1.10:1234/v1"
+
+# 使うモデルと、その接続先・推論の強さ。ano web の選択欄や --preset で、この名前で選びます。
+# 同じモデルを接続先ごとに登録するときは、名前を "モデル名@接続先" にします。
+# [models."qwen/qwen3-4b"]
 # provider = "lan"
-# Total Responses requests; the final request is reserved for a tool-free report.
-# A guard against runaway runs, not a budget: use max_total_tokens for cost.
-max_tool_rounds = 100
-tool_discovery_limit = 12
-parallel_tool_calls = true
-# Tool calls from one response that may run at the same time.
-max_parallel_tool_calls = 8
-# Timeout for one local tool or direct MCP tool call.
-# Named workspace_check commands use their own timeout_secs instead.
-tool_timeout_secs = 120
-# Tool outputs longer than this (JSON bytes) are cut to their head and tail.
-max_tool_output_bytes = 131072
-# The history is compacted when a request nears the model's context window
-# (context_window of [providers.api] or the provider; LM Studio reports it), or when a
-# request is refused as too long. Optionally, also at this many bytes of
-# serialized history. Sessions archive the old history.
-# compact_threshold_bytes = 262144
-# "remote" uses /responses/compact (OpenAI); "summary" asks the model for a
-# summary and works with any endpoint; "auto" picks by base_url.
-# compaction = "auto"
-# Before a summary, the results of old tool calls are cleared when that alone
-# at least halves the history (no request needed; the model calls the tool
-# again if it needs one). Not used with "remote".
-# clear_old_tool_results = true
-# Soft per-run limit for reported input + output tokens, including compaction.
-# Checked after API responses; a response can overshoot. Missing usage stops the run.
-# max_total_tokens = 100000
-# Reasoning models: effort (none, minimal, low, medium, high, xhigh, max,
-# ultra; which ones work depends on the model) and a
-# readable summary (auto, concise, detailed) shown as progress. Omit to use
-# the model's defaults. Override the effort with `--reasoning-effort`.
-# reasoning_effort = "medium"
-# reasoning_summary = "auto"
-# Files in the workspace root appended to the instructions of every run.
-# Missing files are skipped; set [] to disable.
-# project_instructions = ["AGENTS.md"]
-# How approval requests (MCP calls and workspace_exec commands) are answered
-# for `ano run` and `ano chat`, and the default of `ano web` sessions:
-# "ask" (prompt on the terminal), "auto" (a reviewer model allows low-risk calls
-# within the user's request and denies the rest without asking; the
-# default), "allow", or "deny". Override with `--approval-mode`.
-# approval_mode = "auto"
-# Reviewer model for auto mode; defaults to model.
-# approval_model = "a-fast-reviewer-model"
-# Omit instructions to use the built-in plan -> inspect -> edit -> verify workflow.
-# Setting this replaces the built-in instructions.
-# instructions = "Your task-agent instructions..."
+# reasoning_effort = "low"
 
-# Presets of the roles (`ano preset role ROLE NAME`). The default role is the
-# main agent's for runs that choose none, applied over provider, model, and
-# reasoning_effort above. Another role without one uses the main agent's
-# current provider, model, and effort; with one, the preset applies over them,
-# and "default" is the configured choice even after `ano chat` switched away.
+# 役割ごとのモデル（[models] の名前）。書かない役割はメインと同じモデルで動きます。
 # [agent.roles]
-# default = "quick"     # the main agent
-# delegate = "quick"    # sub-agents of delegate_task
-# review = "deep"       # the reviewer of review_changes
-# approval = "quick"    # the reviewer of approval_mode = "auto" (over approval_model)
-# triage = "quick"      # the triage of automation events (approval's model when unset)
+# review = "qwen/qwen3-4b"       # 変更のレビュー担当
 
-[webhook]
-bind = "127.0.0.1:8080"
-path = "/webhook/tasks"
-secret_env = "ANO_WEBHOOK_SECRET"
-max_body_bytes = 1048576
-# Honoured only when bound to a loopback address.
-allow_unauthenticated = false
-# Requests must carry X-Ano-Timestamp within this many seconds; a signature is
-# accepted only once inside that window.
-signature_tolerance_secs = 300
-max_concurrent_jobs = 2
-max_pending_jobs = 64
-max_retained_jobs = 1000
-# Wall-clock limit per running job, excluding time spent in the queue.
-job_timeout_secs = 1800
+# MCP サーバー。認証や tool の絞り込みは docs/mcp.md、`ano mcp` でも設定できます。
+# [[mcp_servers]]
+# label = "docs"
+# transport = "streamable_http"
+# url = "https://mcp.example.com/mcp"
 
-# 自動化（docs/automation.md）。ano serve が、POST /events/<name> に送られたイベント
-# （レポート・監視の結果など）や、決まった時刻に自分で作るイベント（schedule）を受け、ルールに従って無視・通知・
-# 作業（ジョブ）のどれにするかを決めます。sources が無ければ無効です。
-# [automation]
-# state_file = "~/ano-automation.json"   # 省略時は OS 標準のデータディレクトリの automation/state.json
+# 機能は、会話の履歴を除いてどれも既定で有効です。切り替えるものだけ書きます
+# （memory・objectives・routines・feed・spaces・skills・character・history）。
+# [memory]
+# enabled = false
 #
-# [automation.approvals]                # 作業の承認を、ルールの通知先へ承認ページのリンクで尋ねる
-# public_url = "https://ano.example.com" # スマホからこのサーバーに届く URL
-# timeout_secs = 600                     # これを過ぎると拒否
-#
-# [automation.notifiers.phone]
-# kind = "ntfy"                          # ntfy・discord・slack・webhook
-# url = "https://ntfy.sh/my-private-topic"
-# # token_env = "NTFY_TOKEN"
-#
-# [automation.notifiers.team]
-# kind = "discord"                       # Discord・Slack の Incoming Webhook の URL は url_env で渡す
-# url_env = "DISCORD_WEBHOOK_URL"
-#
-# [automation.sources.analytics]
-# kind = "webhook"                       # 署名付きの POST /events/analytics で受け取る
-# secret_env = "ANALYTICS_SECRET"        # このソース専用の秘密（省略するとサーバーの秘密）
-# trust = "trusted"                      # 自分のサービスのレポート（既定は untrusted）
-#
-# [automation.sources.daily]
-# kind = "schedule"                      # 決まった時刻に ano serve が自分でイベントを作る
-# cron = "0 9 * * MON-FRI"               # 分 時 日 月 曜日（サーバーのローカル時刻）
-# title = "毎朝の Issue 確認"
-#
-# [[automation.rules]]                   # 上から順に照合し、最初に一致したルールを使う
-# name = "active-users"
-# sources = ["analytics"]
-# notify = ["phone"]
-# guidance = "アクティブユーザー数が前週から 10% 以上減ったときだけ知らせて"
-#
-# [[automation.rules]]
-# name = "daily-issues"
-# sources = ["daily"]
-# action = "run"
-# task = "GitHub MCP で owner/name の過去1日の新しい Issue を読み、対応が要るものだけ notify_user で知らせる"
-# run = { approval_mode = "auto", allowed_tools = ["mcp:github:*", "notify_user"] }  # 書かないものは許さない。第三者の文面を読む作業は "auto" か "deny" で
-# notify = ["phone"]
-# notify_on = ["failed", "timed_out"]
-
-[history]
-# chronotope への原文履歴保存。履歴が保存先に溜まり続けるため、ほかの機能と違って既定は無効です。
-# 有効にすると [events] も動きます。
-enabled = false
-# chronotope の場所。"embedded" は ano の中で chronotope を開き、store_dir に保存します（サーバー不要）。
-# "server" は base_url の chronotope サーバーに送ります。省略時は "server"（iOS アプリでは、base_url が
-# 既定のままなら "embedded"）。docs/chronotope-history.md 参照。
+# [history]                      # 会話の履歴を chronotope に保存する（docs/chronotope-history.md）
+# enabled = true
 # mode = "embedded"
-# 内蔵の chronotope の保存先。省略時は OS 標準のデータディレクトリの chronotope
-# （macOS は ~/Library/Application Support/ano/chronotope など）。ano のほかのコマンドやアプリ、
-# chronotope serve --data と同じディレクトリを同時に使えます。
-# store_dir = "~/ano-chronotope"
-base_url = "http://127.0.0.1:7878"
-# 未送信イベントを再送するまで保持します。省略時は OS 標準のデータディレクトリの history
-# （macOS は ~/Library/Application Support/ano/history、Linux は $XDG_DATA_HOME/ano/history
-# （既定 ~/.local/share/ano/history）、Windows は %APPDATA%\ano\data\history）。
-# 相対パスは設定ファイルのあるディレクトリが基準です。
-# 以前の既定の保存先（設定ファイルの隣の .ano/history）が残っていれば、そちらを使い続けます。
-# プロジェクト設定を .ano/config.toml へ移した場合も、既存のプロジェクトの .ano/history を検出します。
-# .ano/.ano/history も存在する場合はそちらが優先されます（docs/configuration.md 参照）。
-# data_dir を明示した場合、設定ファイル移動時にはその相対パスも調整してください。
-# data_dir = "~/ano-history"
-principal = "ano"
-# token_env = "CHRONOTOPE_TOKEN"
-timeout_secs = 5
 
-[skills]
-# 上手くいった手順をスキル（SKILL.md）として保存し、以後の実行で参照します。既定は有効です。
-enabled = true
-# 省略時は OS 標準のデータディレクトリ（macOS は ~/Library/Application Support/ano/skills、
-# Linux は ~/.local/share/ano/skills、Windows は %APPDATA%\ano\data\skills）。
-# ユーザーごとに <dir>/<user>/<name>/SKILL.md へ保存します。
-# dir = "~/notes/ano-skills"
-
-[character]
-# エージェントが名乗る名前・タグライン・性格と口調（SOUL.md）を instructions に加えます。既定は有効です。
-# `ano character set --name ...` か、会話で「〜と名乗って」と頼むと作れます（変更は承認が必要）。
-enabled = true
-# 省略時は OS 標準のデータディレクトリ（macOS は ~/Library/Application Support/ano/character、
-# Linux は $XDG_DATA_HOME/ano/character（既定 ~/.local/share/ano/character）、Windows は %APPDATA%\ano\data\character）。
-# ユーザーごとに <dir>/<user>/SOUL.md へ保存します。
-# dir = "~/notes/ano-character"
-
-[memory]
-# 会話でユーザーが話した自分についての事実（好み・予定など）を MEMORY.md に記憶し、以後の実行に載せます。
-# 既定は有効です。保存は承認が必要で、`ano memory` で一覧・追加・削除できます。
-enabled = true
-# 省略時は OS 標準のデータディレクトリ（macOS は ~/Library/Application Support/ano/memory、
-# Linux は $XDG_DATA_HOME/ano/memory（既定 ~/.local/share/ano/memory）、Windows は %APPDATA%\ano\data\memory）。
-# dir = "~/notes/ano-memory"
-
-[objectives]
-# ユーザーが時間をかけて取り組む目標（習慣・貯金・学習など）と進捗を記録し、進行中のものを以後の実行に載せます。
-# 既定は有効です。作成と変更は承認が必要で、`ano objectives` で一覧・追加・記録できます。
-# 1回の実行の完了条件である --goal とは別のものです。
-enabled = true
-# 省略時は OS 標準のデータディレクトリ（macOS は ~/Library/Application Support/ano/objectives、
-# Linux は $XDG_DATA_HOME/ano/objectives（既定 ~/.local/share/ano/objectives）、Windows は %APPDATA%\ano\data\objectives）。
-# dir = "~/notes/ano-objectives"
-
-[routines]
-# 会話で頼んだリマインダーや定期作業（「毎週金曜17時に振り返りをして」）を routines.json に保存します。
-# 実行するのは [automation.sources.<name>] kind = "routines" を置いた ano serve です（docs/automation.md）。
-# 既定は有効です。作成と削除は承認が必要で、`ano routines` で一覧・作成・削除できます。
-enabled = true
-# 省略時は OS 標準のデータディレクトリ（macOS は ~/Library/Application Support/ano/routines、
-# Linux は $XDG_DATA_HOME/ano/routines（既定 ~/.local/share/ano/routines）、Windows は %APPDATA%\ano\data\routines）。
-# dir = "~/notes/ano-routines"
-
-[feed]
-# エージェントが残す提案（idea）・記事（article）・報告（report）の置き場。ano web のホームと `ano feed` で読みます。
-# 定期実行（docs/automation.md）から「記憶と目標から提案を feed_post で残す」作業を動かすと、先回りの提案になります。
-# 既定は有効です。
-enabled = true
-# dir = "~/notes/ano-feed"
-
-[spaces]
-# 頼まれてエージェントが作る小さなページ（トラッカー・プランナーなど）。ano web の /spaces/<name> で、
-# ほかから切り離して（通信できない状態で）表示します。データは定期実行の作業で更新できます。
-# 既定は有効です。
-enabled = true
-# dir = "~/notes/ano-spaces"
-
-[events]
-# 共有した記事や「後で読む」記事が告げる日付の決まった出来事（イベント・セールなど）を、記事を出典として
-# chronotope に保存し、「来週末」のような言い方の期間で探せるようにします。既定は有効ですが、
-# [history] が無効の間は一緒に無効になります（そのまま enabled = true と書くと設定の誤り）。
-# enabled = false
-# dir = "~/notes/ano-events"
-
-[agenda]
-# 会話でふと話した予定（「来週の金曜15時に歯医者」）を、リマインダーの候補としてフィードに残します。
-# 時刻は chronotope の時間表現の解析で、話した時刻を基準に読みます。既定は有効ですが、
-# [feed] か [routines] が無効の間は一緒に無効になります（そのまま enabled = true と書くと設定の誤り）。
-# enabled = false
-
-# What signed webhook tasks (POST to [webhook].path) may do. A caller cannot
-# change it. Each automation rule has the same settings in its own `run`.
-# Anything not written is off: no workspace, no writes, no commands, and
-# approval_mode "deny", because unattended jobs have nobody to ask.
-# Relative workspace paths resolve from this config directory; a leading ~
-# expands to the home directory.
-# [webhook.run]
-# workspace = "/path/to/my-repository"
-# Provider, model, and effort; provider, model, and reasoning_effort apply
-# over preset.
-# preset = "quick"
-# allowed_tools = ["workspace_*"]       # workspace_* also allows workspace_move and workspace_delete
-# allow_writes = true
-# Let workspace_exec run shell commands. Commands are not sandboxed; each one
-# is judged by approval_mode.
-# allow_exec = true
-# approval_mode = "auto"                # "auto" allows what the reviewer approves and denies the rest
-# Explicit opt-in: configured checks execute with ano's OS permissions and
-# may run project code. Register only commands for workspaces you trust.
-# [webhook.run.checks.test]
-# program = "cargo"
-# args = ["test", "--locked"]
-# description = "Run the project's tests"
-# timeout_secs = 90
-
-# By default, remote MCP servers are executed by the Responses API. You may
-# set transport = "responses" explicitly; this also supports tunnel_id.
-# Use `require_approval = "never"` only for a server you trust and want to run
-# in auto mode. An explicit allowed_tools list makes per-function blocking
-# enforceable for this server.
-# [[mcp_servers]]
-# label = "deepwiki"
-# url = "https://mcp.deepwiki.com/mcp"
-# description = "Trusted documentation MCP server"
-# allowed_tools = ["ask_question", "read_wiki_structure"]
-# require_approval = "always"
-# Optional metadata lets lazy discovery find MCP functions without loading the
-# whole server tool list into every model request.
-# [[mcp_servers.tool_catalog]]
-# name = "ask_question"
-# description = "Ask a question against the documentation corpus"
-
-# You can embed an environment variable into a URL: `${VAR}` or `$VAR` is
-# replaced with that variable's value when the config is loaded, so a single
-# file can point at different hosts per machine or profile. A literal `$$`
-# becomes one `$`, and a reference whose variable is missing (or empty) fails
-# loudly instead of silently pointing at an empty endpoint.
-#   export ANNICT_MCP_BASE="https://annict-mcp-server.example.com"
-# [[mcp_servers]]
-# label = "annict"
-# transport = "streamable_http"
-# url = "${ANNICT_MCP_BASE}/mcp"
-
-# For a private MCP server connected through Secure MCP Tunnel, use tunnel_id
-# instead of url.
-# [[mcp_servers]]
-# label = "private_tools"
-# tunnel_id = "mcp_tunnel_id"
-# authorization_env = "PRIVATE_MCP_TOKEN"
-# require_approval = "never"
-
-# Connect directly to an MCP server over Streamable HTTP from ano.
-# [[mcp_servers]]
-# label = "docs_http"
-# transport = "streamable_http"
-# url = "https://mcp.example.com/mcp"
-# authorization_env = "DOCS_MCP_TOKEN"
-# allowed_tools = ["search_docs", "read_page"]
-# require_approval = "always"
-# Tools the server offers can be listed with `ano mcp tools docs_http` and
-# turned on or off with `ano mcp edit docs_http` (or `ano mcp enable/disable`),
-# which rewrite allowed_tools, or disabled_tools when there is no allowlist.
-# disabled_tools = ["delete_page"]
-
-# GitHub's MCP server: read issues and pull requests, open pull requests, and
-# comment. Local changes are committed and pushed with the git_commit_push
-# tool (needs allow_writes), whose result create_pull_request takes.
-# export GITHUB_MCP_TOKEN="$(gh auth token)"   # or a personal access token
-# [[mcp_servers]]
-# label = "github"
-# transport = "streamable_http"
-# url = "https://api.githubcopilot.com/mcp/"
-# authorization_env = "GITHUB_MCP_TOKEN"
-# Leave out merging, deleting, and creating repositories.
-# allowed_tools = ["issue_read", "list_issues", "search_issues", "pull_request_read", "list_pull_requests", "search_pull_requests", "get_file_contents", "create_pull_request", "update_pull_request", "add_issue_comment", "pull_request_review_write", "add_comment_to_pending_review"]
-
-# A Streamable HTTP server that requires OAuth. Run `ano mcp login docs_oauth`
-# once; the tokens are refreshed automatically and saved in the OS data directory:
-#   macOS:   ~/Library/Application Support/ano/oauth
-#   Linux:   $XDG_DATA_HOME/ano/oauth (~/.local/share/ano/oauth)
-#   Windows: %APPDATA%\ano\data\oauth
-# Tokens saved by earlier versions under ~/.ano/oauth are moved there on first use.
-# [[mcp_servers]]
-# label = "docs_oauth"
-# transport = "streamable_http"
-# url = "https://mcp.example.com/mcp"
-# oauth = true
-# oauth_scopes = ["read"]    # optional; defaults to the scopes the server advertises
-
-# Launch a local MCP server over stdio. env_vars maps the child-process
-# variable name to the name of an environment variable available to ano.
-# [[mcp_servers]]
-# label = "local_files"
-# transport = "stdio"
-# command = "node"
-# args = ["./server.js"]
-# cwd = "./mcp-servers/files"
-# env_vars = { FILES_API_TOKEN = "FILES_API_TOKEN" }
-# allowed_tools = ["read_file", "list_files"]
-# require_approval = "always"
-# The connection (and process) is shared by every run. Set to false for a
-# stateful server that must not share state between tasks.
-# reuse_connection = true
-
-[users.default]
-# Local names are matched directly. MCP functions can be addressed as
-# `mcp:server_label:tool_name`, `server_label:tool_name`, or `server_label:*`.
-# A bare deny rule such as `delete_*` also blocks MCP tools on every server;
-# allow rules must be server-qualified to match an MCP tool.
-disabled_tools = ["shell_exec", "mcp:deepwiki:delete_issue"]
-# allowed_tools = ["workspace_*", "mcp:deepwiki:read_*"]
-
-[users.restricted]
-disabled_tools = ["echo", "unix_time", "mcp:deepwiki:*"]
+# ano serve の Webhook と自動化は docs/webhook.md と docs/automation.md を見てください。

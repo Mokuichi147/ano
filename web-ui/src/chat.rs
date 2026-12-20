@@ -307,7 +307,7 @@ impl Chat {
                 return;
             };
             let names = preset_names(&options);
-            chat.preset.set_items(&names);
+            chat.preset.set_items(&preset_labels(&names));
             if let Some(index) = names.iter().position(|name| *name == current) {
                 chat.preset.set_selected(index);
             }
@@ -359,7 +359,7 @@ impl Chat {
                         }
                     }
                     chat.notice(
-                        &format!("プリセットを変えられませんでした: {error}"),
+                        &format!("モデルを変えられませんでした: {error}"),
                         TextColor::Danger,
                     );
                 }
@@ -1275,6 +1275,44 @@ pub fn preset_names(options: &Value) -> Vec<String> {
     names
 }
 
+/// What the choice shows for `names`: a model without the part before its
+/// last `/` (`qwen/qwen3-4b` as `qwen3-4b`), which says who made it, and
+/// without the provider of `MODEL@PROVIDER`. Those that would read the same
+/// get their provider beside them, and their whole names if that is not
+/// enough.
+pub fn preset_labels(names: &[String]) -> Vec<String> {
+    let parts = |name: &str| {
+        let (model, provider) = match name.rsplit_once('@') {
+            Some((model, provider)) => (model, Some(provider.to_string())),
+            None => (name, None),
+        };
+        let short = model.rsplit('/').next().unwrap_or(model).to_string();
+        (short, provider)
+    };
+    let with_provider = |name: &str| match parts(name) {
+        (short, Some(provider)) => format!("{short}（{provider}）"),
+        (short, None) => short,
+    };
+    let alone = |label: &str, by: &dyn Fn(&str) -> String| {
+        !label.is_empty() && names.iter().filter(|other| by(other) == label).count() == 1
+    };
+    names
+        .iter()
+        .map(|name| {
+            let short = parts(name).0;
+            if alone(&short, &|other| parts(other).0) {
+                return short;
+            }
+            let label = with_provider(name);
+            if alone(&label, &with_provider) {
+                label
+            } else {
+                name.clone()
+            }
+        })
+        .collect()
+}
+
 /// The name of the preset at `index` of the choice, `default` when none.
 pub fn preset_name(options: &Value, index: Option<usize>) -> String {
     index
@@ -1285,13 +1323,13 @@ pub fn preset_name(options: &Value, index: Option<usize>) -> String {
 /// The preset choice of a conversation not started yet, selecting `current`.
 pub fn preset_box(app: &App, options: &Value, current: &str) -> naui::Result<naui::ComboBox> {
     let preset = app.ui.combo_box()?;
-    preset.set_items(&preset_names(options));
+    preset.set_items(&preset_labels(&preset_names(options)));
     let index = preset_names(options)
         .iter()
         .position(|name| name == current)
         .unwrap_or(0);
     preset.set_selected(index);
-    preset.set_tooltip(Some("プリセット（接続先・モデル・推論の強さの組）"));
+    preset.set_tooltip(Some("使うモデル（設定の「モデル」に登録した名前）"));
     Ok(preset)
 }
 
@@ -1304,26 +1342,31 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .map(|(_, name)| *name)
         .collect::<Vec<_>>()
         .join("・");
+    // A model chosen by its name says nothing the model does not.
+    let chosen = Some(text("preset")).filter(|chosen| *chosen != text("model"));
     let rows = [
-        ("作業フォルダ", text("workspace")),
-        ("ブランチ", text("branch")),
-        ("プリセット", text("preset")),
-        ("モデル", text("model")),
-        ("接続先", text("endpoint")),
+        ("作業フォルダ", Some(text("workspace"))),
+        ("ブランチ", Some(text("branch"))),
+        ("選択", chosen),
+        ("モデル", Some(text("model"))),
+        ("接続先", Some(text("endpoint"))),
         (
             "権限",
-            if permissions.is_empty() {
+            Some(if permissions.is_empty() {
                 "読み取りのみ".to_string()
             } else {
                 permissions
-            },
+            }),
         ),
         (
             "承認",
-            timeline::approval_mode(&text("approval_mode")).to_string(),
+            Some(timeline::approval_mode(&text("approval_mode")).to_string()),
         ),
-        ("ユーザー", text("user")),
+        ("ユーザー", Some(text("user"))),
     ];
+    let rows = rows
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)));
     let grid = app.ui.grid()?;
     grid.set_spacing(10.0, 4.0);
     // In the browser an `Auto` column of labels that do not wrap gets no
@@ -1331,7 +1374,7 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
     grid.set_column_track(0, Track::Fixed(96.0));
     grid.set_column_track(1, Track::FILL);
     grid.set_sizing(Sizing::fill_width());
-    for (row, (name, value)) in rows.into_iter().enumerate() {
+    for (row, (name, value)) in rows.enumerate() {
         let name = app.ui.label(name)?;
         name.set_color(TextColor::Secondary);
         let value = app.ui.label(&value)?;

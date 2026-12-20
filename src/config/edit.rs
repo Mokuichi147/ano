@@ -72,9 +72,22 @@ pub fn update_preset(
             bail!("'{DEFAULT_PRESET}' is the settings of [agent]; change them with `ano provider set` or in the config file");
         }
         let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
+        refuse_model(&document, name)?;
         set_entry_values(&mut document, "presets", name, adding, changes)?;
         Ok(document.to_string())
     })
+}
+
+/// A model of `[models]` is chosen as a preset is, but is not one to edit.
+fn refuse_model(document: &DocumentMut, name: &str) -> Result<()> {
+    let model = document
+        .get("models")
+        .and_then(Item::as_table_like)
+        .is_some_and(|models| models.contains_key(name));
+    if model {
+        bail!("'{name}' is a model of [models], not a preset; change [models.\"{name}\"] in the config file or in the settings of `ano web`");
+    }
+    Ok(())
 }
 
 /// Remove the preset `name` from the config file at `path`. Refused while
@@ -82,6 +95,7 @@ pub fn update_preset(
 pub fn remove_preset(path: &Path, name: &str) -> Result<()> {
     edit_config_file(path, false, |text| {
         let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
+        refuse_model(&document, name)?;
         let removed = document
             .get_mut("presets")
             .and_then(Item::as_table_like_mut)
@@ -279,7 +293,67 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
             }
         }
     }
-    for section in ["providers", "presets"] {
+    // A model registered as MODEL@OLD moves to MODEL@NEW, with what chooses
+    // it by that name: the roles and the `preset` of runs.
+    let mut moved: Vec<(String, String)> = Vec::new();
+    if let Some(models) = document.get_mut("models").and_then(Item::as_table_like_mut) {
+        let names: Vec<String> = models.iter().map(|(name, _)| name.to_string()).collect();
+        for name in names {
+            let (model, provider) = super::selection::model_key(&name);
+            if provider != Some(old) {
+                continue;
+            }
+            let to = format!("{model}@{new}");
+            if models.contains_key(&to) {
+                bail!("[models] already has '{to}'");
+            }
+            if let Some(entry) = models.remove(&name) {
+                models.insert(&to, entry);
+            }
+            moved.push((name, to));
+        }
+    }
+    if !moved.is_empty() {
+        let chosen = |table: &mut dyn TableLike, key: &str| {
+            let to = table
+                .get(key)
+                .and_then(Item::as_str)
+                .and_then(|name| moved.iter().find(|(from, _)| from == name))
+                .map(|(_, to)| to.clone());
+            if let Some(to) = to {
+                set_value(table, key, Some(&SettingValue::Text(to)));
+            }
+        };
+        if let Some(roles) = document
+            .get_mut("agent")
+            .and_then(|agent| agent.get_mut("roles"))
+            .and_then(Item::as_table_like_mut)
+        {
+            let roles_set: Vec<String> = roles.iter().map(|(role, _)| role.to_string()).collect();
+            for role in roles_set {
+                chosen(roles, &role);
+            }
+        }
+        if let Some(run) = document
+            .get_mut("webhook")
+            .and_then(|webhook| webhook.get_mut("run"))
+            .and_then(Item::as_table_like_mut)
+        {
+            chosen(run, "preset");
+        }
+        if let Some(rules) = document
+            .get_mut("automation")
+            .and_then(|automation| automation.get_mut("rules"))
+            .and_then(Item::as_array_of_tables_mut)
+        {
+            for rule in rules.iter_mut() {
+                if let Some(run) = rule.get_mut("run").and_then(Item::as_table_like_mut) {
+                    chosen(run, "preset");
+                }
+            }
+        }
+    }
+    for section in ["providers", "presets", "models"] {
         if let Some(tables) = document.get_mut(section).and_then(Item::as_table_like_mut) {
             for (_, table) in tables.iter_mut() {
                 if let Some(table) = table.as_table_like_mut() {

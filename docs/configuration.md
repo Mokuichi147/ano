@@ -1,6 +1,6 @@
 # 設定ファイル
 
-`--config` を省略すると、次の順に最初に見つかった `config.toml` を読みます。どちらも無ければ組み込みの既定値で動きます。全項目の例は [config.example.toml](../config.example.toml) を参照してください。
+`--config` を省略すると、次の順に最初に見つかった `config.toml` を読みます。どちらも無ければ組み込みの既定値で動きます。ふだん変える項目だけの例は [config.example.toml](../config.example.toml) にあります。項目の一覧は下の表と、各ページを参照してください。
 
 1. カレントディレクトリの `./.ano/config.toml`（プロジェクトごとの設定）
 2. OS 標準の設定ディレクトリの `config.toml`
@@ -22,7 +22,8 @@
 | セクション | 内容 | 詳細 |
 | --- | --- | --- |
 | `[providers.<name>]` | 接続先（endpoint・API キーの環境変数名・タイムアウト・リトライ・ストリーミング）と、その既定モデル・使えるモデル・フォールバック先。`api` はほかを選ばないときに使う接続先（旧表記 `[api]` も読めます） | [ローカル AI](#ローカル-ailm-studioollama-など)・[接続先の切り替え](providers.md#複数の接続先を切り替える) |
-| `[presets.<name>]` / `[agent.roles]` | 接続先・モデル・推論の強さの組と、メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うプリセット | [プリセット](providers.md#プリセットとロール) |
+| `[models."<name>"]` | モデルごとの既定値（接続先・推論の強さ）。モデルはその名前で選べる | [モデルとロール](providers.md#モデルとロール) |
+| `[agent.roles]` | メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うモデル（`[models]` の名前） | [モデルとロール](providers.md#モデルとロール) |
 | `[agent]` | モデル・instructions・推論設定・プロジェクト指示・承認モード・実行ラウンド数・並行数・tool 出力の上限・圧縮・トークン上限 | [docs/agent-runtime.md](agent-runtime.md) |
 | `[users.<id>]` | ユーザーごとの `allowed_tools` / `disabled_tools` | [ポリシーの名前空間](mcp.md#ポリシーの名前空間) |
 | `[checks.<name>]` | `ano run`・`ano chat` の `workspace_check` で実行する検証コマンド | [権限と検証コマンド](cli.md#権限と検証コマンド) |

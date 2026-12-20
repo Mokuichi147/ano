@@ -1,4 +1,4 @@
-# 接続先とプリセット
+# 接続先とモデル
 
 ## 複数の接続先を切り替える
 
@@ -36,7 +36,7 @@ ano chat --provider codex                        # 接続先の model（gpt-5-co
 
 - `[providers.api]` を使っていない場合（既定の接続先でもなく、`run` やフォールバック先からも参照されていない場合）、一覧には `api` を表示しません。`[providers.api]` の接続設定を名前付きの接続先に移すには `ano provider rename api NAME` を使います（下記）。
 - 指定できる項目は（`auth`・`chatgpt_auth_file`・`base_url`・`api_key_env`・`wire_api`・`timeout_secs`・`max_retries`・`stream`・`context_window`）と、`model`・`approval_model`（`approval_mode = "auto"` の判定用モデル）・`enabled` です。`api` だけは `model`・`approval_model`・`enabled` を持たず、モデルは `[agent]` のものを使い、無効にはできません。`timeout_secs`・`max_retries`・`stream` を省略すると `[providers.api]` の値を引き継ぎます。`base_url`・`api_key_env`・`wire_api`・`context_window` は引き継がず、`base_url` と `api_key_env` の省略時は OpenAI の既定値（`wire_api = "anthropic"` なら Anthropic の既定値。[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）になります。`context_window` はモデルが1回の要求で受け取れるトークン数で、履歴をその手前で圧縮します（LM Studio は自動で取得。[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
-- モデルは「`[agent]` の既定 → `--preset`/`--provider`/`--model`（無人の実行では `run` の指定） → 対話中の `/preset`/`/provider`/`/model`」の順に上書きします（[プリセット](#プリセットとロール)）。接続先だけを選んだ場合は、その接続先の `model` に切り替わります。接続先に `model` がなければ、それまでのモデルをそのまま使います。
+- モデルは「`[agent]` の既定 → `--preset`/`--provider`/`--model`（無人の実行では `run` の指定） → 対話中の `/preset`/`/provider`/`/model`」の順に上書きします（[モデルとロール](#モデルとロール)）。接続先だけを選んだ場合は、その接続先の `model` に切り替わります。接続先に `model` がなければ、それまでのモデルをそのまま使います。
 - `[agent].model` は `api` のモデルで、`model` のない既定の接続先でも使います。`[agent].approval_model` は `api` 用です。ほかの接続先では、その接続先の `approval_model`（省略時は使用中のモデル）で審査します。
 - `ano chat` では `/provider lan` や `/model qwen3:30b` で、会話を保ったまま切り替えられます。接続先を変えると、それまでの会話が新しい接続先へ送られます。元の接続先でしか読めない暗号化された推論は履歴から除きます。OpenAI の `/responses/compact` で圧縮済みの会話は、ほかの接続先では読めないため移せません（`/clear` か新しいセッションで始めてください）。
 - `--session` の会話は、切り替えた接続先・モデル・推論の強さを記録し、次に `--preset`・`--provider`・`--model` を付けずに再開したときもそれを使います（`--reasoning-effort` だけを付けた場合は、記録した接続先とモデルのまま推論の強さだけを変えます）。保存時と異なる接続先で再開するには `--provider` を明示してください。明示しない限り、別の接続先へ会話を送ることはありません。
@@ -93,51 +93,60 @@ fallback = ["lan2", "codex"]      # lan が使えなければ lan2、次に code
 - フォールバック先は、設定した順に1段だけたどります（フォールバック先の `fallback` はたどりません）。無効な接続先や、使うモデルが無効な接続先は飛ばします。起動時にログインや API キーの不足で使えない接続先は、警告を出して飛ばします。
 - 会話の内容が別の接続先へ送られるため、送り先として問題のない接続先だけを `fallback` に並べてください。
 
-## プリセットとロール
+## モデルとロール
 
-接続先・モデル・推論の強さ（`reasoning_effort`）は、組にして `[presets.<name>]` に登録できます。調査は LAN のローカルモデルで低く、設計の判断は Codex で高く、のように用途ごとの組を名前で切り替えられます。
+使うモデルは `[models."<モデル名>"]` に登録し、そのモデルを動かす接続先と推論の強さ（`reasoning_effort`）を書きます。登録したモデルは、その名前で選べます。調査は LAN のローカルモデルで、設計の判断は別の接続先のモデルで、のように用途ごとに切り替えられます。
 
 ```toml
-[presets.quick]
-provider = "lan"
-model = "qwen/qwen3-4b"
-reasoning_effort = "low"
+[models."qwen/qwen3-4b"]                 # 名前はモデルの名前。`.` や `/` を含むので引用符で囲む
+provider = "lan"                         # このモデルを動かす接続先（省略時はそのとき使っている接続先）
+reasoning_effort = "low"                 # このモデルの既定の強さ
 description = "範囲の狭い調査"          # 一覧に表示（省略可）
 
-[presets.deep]
+[models."gpt-5-codex"]
 provider = "codex"
-model = "gpt-5-codex"
 reasoning_effort = "high"
 
-[presets.lighter]
-reasoning_effort = "minimal"             # 推論の強さだけ（接続先とモデルはそのまま）
-
-[agent.roles]                            # ロールごとのプリセット（`ano preset role ROLE NAME` でも設定できる）
-default = "quick"                        # メインのエージェントの既定（--preset などで選ばない実行）
-delegate = "quick"                       # delegate_task のサブエージェント
-review = "deep"                          # review_changes のレビュー担当
-approval = "lighter"                     # approval_mode = "auto" の判定用モデル
-triage = "lighter"                       # 自動化のイベントを振り分ける判定用モデル（未設定なら approval と同じ）
+[agent.roles]                            # ロールごとのモデル（`ano preset role ROLE NAME` でも設定できる）
+default = "qwen/qwen3-4b"                # メインのエージェントの既定（--preset などで選ばない実行）
+delegate = "qwen/qwen3-4b"               # delegate_task のサブエージェント
+review = "gpt-5-codex"                   # review_changes のレビュー担当
+approval = "qwen/qwen3-4b"               # approval_mode = "auto" の判定用モデル
+triage = "qwen/qwen3-4b"                 # 自動化のイベントを振り分ける判定用モデル（未設定なら approval と同じ）
 
 [webhook.run]
-preset = "deep"                          # Webhook のジョブの既定（provider・model・reasoning_effort で上書き可）
+preset = "gpt-5-codex"                   # Webhook のジョブの既定（provider・model・reasoning_effort で上書き可）
 ```
 
 ```sh
-ano run --preset deep "この設計の問題点を洗い出して"
-ano run --preset quick --reasoning-effort medium "..."   # プリセットの上に個別の指定を重ねる
-ano preset add deep --provider codex --model gpt-5-codex --reasoning-effort high
-ano preset edit deep                                     # 接続先・モデル・推論の強さを一覧から選び直す
-ano preset set deep --reasoning-effort xhigh             # 項目を指定して変更（--unset FIELD で削除）
-ano preset role review deep                              # レビュー担当のプリセット（--unset で解除）
-ano preset role default quick                            # 既定のプリセット（`default` で [agent] の設定に戻す）
-ano preset list
+ano run --preset gpt-5-codex "この設計の問題点を洗い出して"
+ano run --preset gpt-5-codex --reasoning-effort medium "..."   # 登録した値の上に個別の指定を重ねる
+ano preset role review gpt-5-codex                             # レビュー担当のモデル（--unset で解除）
+ano preset role default qwen/qwen3-4b                          # 既定のモデル（`default` で [agent] の設定に戻す）
+ano preset list                                                # 登録したモデルと、ロールごとの割り当て
 ```
 
-- プリセットは、下の層で選んだ接続先・モデル・推論の強さの上に、書いた項目だけを重ねます。接続先だけを書いたプリセットはその接続先の `model` に切り替わり、`reasoning_effort` だけを書いたプリセットはモデルを変えずに推論の強さだけを変えます。どれも書かないプリセットはエラーです。
-- `default` は予約された名前で、`[agent]`（`provider`・`model`・`reasoning_effort` と、ロール `default` のプリセット）と、無人の実行では `run` の指定から決まる既定の組を表します。`--preset default` や `/preset default` で、セッションに記録した組や対話中の切り替えから既定に戻せます。`[presets.default]` は定義できません。
-- ロール `default` は、`--preset` などで選ばない実行でメインのエージェントが使うプリセットで、`[agent]` の設定の上に重なります。
-- それ以外のロールを指定しないと、サブエージェントとレビュー担当はメインのエージェントと同じ接続先・モデル・推論の強さで動き、承認の判定は従来どおり `approval_model` で行います。指定すると、そのプリセットをメインのエージェントの**現在の**組の上に重ねたもので動きます。`/preset` などで切り替えると、ロールもそれに合わせて決め直します。これらのロールにプリセット `default` を指定すると、対話中の切り替えに関わらず既定の組を使います。
-- 自分の差分を同じモデルに確認させると見落としも同じになりがちなので、`review` だけ別のモデルにする使い方が効果的です。レビュー担当やサブエージェントを別の接続先にすると、その接続先へ作業の内容（依頼・差分・ファイルの内容）が送られる点に注意してください。
-- `ano preset edit` は、接続先を有効な接続先から、モデルをその接続先が提供する有効なモデル（と登録したモデル）から選びます。接続先を「not set」にした場合は `[agent]` の接続先のモデルを並べます。どの一覧にも、そのプリセットの今の値を含めます（Enter だけで今の値のまま進めるように、無効にした接続先やモデルでも表示し、保存後に使えない旨を警告します）。一覧にないモデル名は入力でき、「not set」を選んだ項目は設定から外します。端末でない場合は `ano preset set` を使ってください。
-- `ano preset remove` は、ロール・`run` が参照しているプリセットを削除しません。`ano provider rename` はプリセットの `provider` も書き換えます。既定のプリセットが接続先を指定している間は、`ano provider use` は使えません（`ano preset role default NAME` で既定のプリセットを変えてください）。
+- 登録したモデルは、`--preset`・`/preset`・`ano web` の選択欄・`run` の `preset`・`[agent.roles]` に名前を書いて選びます（オプションや項目の名前は `preset` のままです）。`ano web` の選択欄では、`/` より前（`qwen/` など）を省いて表示します。
+- 推論の強さは、そのモデルに切り替わったときの既定値です。`--model` や接続先の `model` でそのモデルになったときにも効き、`[agent].reasoning_effort` より優先します。`--reasoning-effort`・`/effort`・`run` の `reasoning_effort` は、その上に重なります。同じモデルを別の強さで動かすときは、これらで指定します。
+- `provider` を書いたモデルの強さは、その接続先で使うときだけ効きます。
+- 同じモデルを複数の接続先で使うときは、名前を `モデル名@接続先` にして接続先ごとに登録します（`provider` は書きません）。選ぶときもこの名前を書きます。`--provider` と `--model` でそのモデルになったときは、その接続先の登録の強さが効きます。`ano web` の選択欄では、同じモデルが並ぶときだけ `qwen3.8-27b（mainpc）` のように接続先を添えます。`ano provider rename` は、この名前と、それを書いたロール・`run` の `preset` も書き換えます。
+
+  ```toml
+  [models."qwen3.8-27b@mainpc"]
+  reasoning_effort = "high"
+
+  [models."qwen3.8-27b@strata"]
+  reasoning_effort = "medium"
+  ```
+
+- 名前の最後の `@` より後ろは、設定にある接続先の名前のときだけ接続先として読みます。それ以外（`claude-sonnet@20240620` など）は、名前全体がモデルの名前です。
+- `default` は予約された名前で、`[agent]`（`provider`・`model`・`reasoning_effort` と、ロール `default` のモデル）と、無人の実行では `run` の指定から決まる既定の組を表します。`--preset default` や `/preset default` で、セッションに記録した組や対話中の切り替えから既定に戻せます。
+- ロール `default` は、`--preset` などで選ばない実行でメインのエージェントが使うモデルで、`[agent]` の設定の上に重なります。
+- それ以外のロールを指定しないと、サブエージェントとレビュー担当はメインのエージェントと同じ接続先・モデル・推論の強さで動き、承認の判定は従来どおり `approval_model` で行います。
+- 自分の差分を同じモデルに確認させると見落としも同じになりがちなので、`review` だけ別のモデルにする使い方が効果的です。レビュー担当やサブエージェントを別の接続先にすると、その接続先へ作業の内容（依頼・差分・ファイルの内容）が送られます。
+- `ano provider rename` は `[models]` の `provider` も書き換えます。ロール `default` のモデルが接続先を指定している間は、`ano provider use` は使えません（`ano preset role default NAME` で変えてください）。
+- `[models]` を書いたファイルは、この表に対応する前の `ano` では読めません。
+
+### 以前のプリセット（`[presets]`）
+
+接続先・モデル・推論の強さに別の名前を付ける `[presets.<name>]` は、`[models]` に置き換わりました。書いてあるファイルはそのまま読め、名前もこれまでどおり選べますが、`ano web` の設定画面には出ません。`ano preset add/set/edit/remove` は、この表の手入れ用に残っています。移すときは、プリセットの `model` を名前にして `[models."<モデル名>"]` を作り、`provider` と `reasoning_effort` を写して、`[agent.roles]` などに書いた名前をモデルの名前に変えます。`[models]` と同じ名前のプリセットは置けません。

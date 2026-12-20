@@ -219,7 +219,7 @@ impl AcpSession {
             options.push(
                 SessionConfigOption::select(
                     PRESET_OPTION,
-                    "Preset",
+                    "Model",
                     lock(&self.preset).clone(),
                     presets,
                 )

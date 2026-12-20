@@ -90,8 +90,9 @@ enum Command {
     Mcp(mcp::McpArgs),
     /// Add, change, and remove providers, and enable or disable them.
     Provider(provider::ProviderArgs),
-    /// Manage presets: named sets of a provider, a model, and a reasoning
-    /// effort, and the presets of sub-agents and the approval reviewer.
+    /// Choose the models of the roles (`role`): the main agent, sub-agents,
+    /// the reviewers. The rest keeps the [presets] of earlier config files;
+    /// register models under [models] instead.
     Preset(preset::PresetArgs),
     /// List the models of providers, and enable or disable them.
     Model(model::ModelArgs),
@@ -157,7 +158,7 @@ struct AgentOptions {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Use a preset from [presets] (provider, model, and effort); 'default' is [agent]. --provider, --model, and --reasoning-effort apply over it"
+        help = "Use a model registered in [models], by its name, with its provider and effort; 'default' is [agent]. --provider, --model, and --reasoning-effort apply over it"
     )]
     preset: Option<String>,
 
@@ -361,7 +362,7 @@ struct AcpArgs {
     #[arg(
         long,
         value_name = "NAME",
-        help = "Start sessions with a preset from [presets]; the editor can switch presets per session"
+        help = "Start sessions with a model registered in [models], by its name; the editor can switch models per session"
     )]
     preset: Option<String>,
 

@@ -41,7 +41,7 @@ ano run "README とソースを読み、実装の概要を説明して"
 | `ano acp` | ACP に対応したエディタから使います（[docs/acp.md](docs/acp.md)） |
 | `ano serve` | Webhook を受けて作業や通知をするサーバーを起動します（[docs/webhook.md](docs/webhook.md)、[docs/automation.md](docs/automation.md)） |
 | `ano tools` | 使える tool と MCP server を表示します |
-| `ano provider` / `ano model` / `ano preset` | 接続先・モデル・プリセットを管理します（[docs/providers.md](docs/providers.md)） |
+| `ano provider` / `ano model` / `ano preset` | 接続先・モデル・ロールごとのモデルを管理します（[docs/providers.md](docs/providers.md)） |
 | `ano mcp` | MCP server の tool の確認・有効化と OAuth 認可（[docs/mcp.md](docs/mcp.md)） |
 | `ano auth` / `ano session` / `ano history` / `ano skills` / `ano character` / `ano memory` / `ano objectives` / `ano routines` / `ano feed` / `ano spaces` | ChatGPT へのログイン、保存した会話・履歴・スキル・キャラクター・記憶・目標・ルーティン・フィード・スペースの確認 |
 
@@ -73,7 +73,7 @@ model = "ロードしたモデル名"
 | --- | --- |
 | [docs/cli.md](docs/cli.md) | コマンドとオプション、対話モード、権限と検証コマンド、出力とログ |
 | [docs/configuration.md](docs/configuration.md) | 設定ファイルの場所とセクション、AGENTS.md、パスと API キー、ローカル AI |
-| [docs/providers.md](docs/providers.md) | 複数の接続先、接続先とモデルの管理、フォールバック、プリセットとロール |
+| [docs/providers.md](docs/providers.md) | 複数の接続先、接続先とモデルの管理、フォールバック、モデルとロール |
 | [docs/tools.md](docs/tools.md) | 組み込み tool、コマンド実行、Web ページの取得、GitHub の Issue と Pull Request |
 | [docs/agent-runtime.md](docs/agent-runtime.md) | 実行ループの上限・並行実行、セッション、圧縮、トークン上限、作業計画、tool の遅延公開、サブエージェント、スキル、キャラクター、記憶、目標、フィード、スペース |
 | [docs/mcp.md](docs/mcp.md) | MCP の接続方式、OAuth 認証、接続の再利用、tool の確認と有効化、承認、ポリシーの名前空間、検索カタログ |
