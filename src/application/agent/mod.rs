@@ -364,7 +364,7 @@ impl Agent {
         text: &str,
     ) -> Result<()> {
         if let Some(history) = &self.history {
-            let user = store.data().binding.user_id.clone();
+            let user = store.data().binding.history_owner();
             history.wrap(store)?.record_control_input(text)?;
             self.sync_history(&user).await;
         }
@@ -423,7 +423,7 @@ impl Agent {
         store: &mut dyn ConversationStore,
     ) -> Result<CompactionRecord> {
         if let Some(history) = &self.history {
-            let user = store.data().binding.user_id.clone();
+            let user = store.data().binding.history_owner();
             let mut recorded = history.wrap(store)?;
             let result = self.compact_store(recorded.as_mut()).await;
             drop(recorded);
@@ -589,7 +589,10 @@ impl Agent {
         let Some(history) = &self.history else {
             return self.run_loop(request, session, origin).await;
         };
-        let user = request.context.user_id.clone();
+        let user = crate::domain::session::history_owner(
+            &request.context.user_id,
+            &request.context.character,
+        );
         let mut memory;
         let store = match session {
             Some(store) => store,

@@ -1267,6 +1267,14 @@ async fn a_saved_session_keeps_its_character() {
             .json()
             .await
             .unwrap();
+        let id = chosen["id"].as_str().unwrap();
+        server
+            .post(
+                &format!("/api/sessions/{id}/messages"),
+                json!({"text": "hi"}),
+            )
+            .await;
+        server.wait_for(id, "turn_finished", 1).await;
         close_sessions(&server.state).await;
         (
             plain["id"].as_str().unwrap().to_string(),
@@ -1284,9 +1292,10 @@ async fn a_saved_session_keeps_its_character() {
     assert!(files
         .iter()
         .all(|text| !text.contains("\"character\": null")));
+    // The request and the conversation say which character it is with.
     assert_eq!(
         files.iter().filter(|text| text.contains(&second)).count(),
-        1,
+        2,
         "{files:?}"
     );
 
@@ -1314,6 +1323,26 @@ async fn a_saved_session_keeps_its_character() {
     store.delete("default", &second).unwrap();
     let server = start().await;
     assert_eq!(status(&server, &chosen).await["character"], "main");
+    server
+        .post(
+            &format!("/api/sessions/{chosen}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    server.wait_for(&chosen, "turn_finished", 1).await;
+    close_sessions(&server.state).await;
+    let files: Vec<String> = walk(saved.path())
+        .into_iter()
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(
+        files.iter().all(|text| !text.contains(&second)),
+        "{files:?}"
+    );
 }
 
 /// Each character talks with its own soul and remembers its own facts: a

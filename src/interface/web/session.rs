@@ -230,10 +230,12 @@ impl WebSession {
                 let moved = restoring
                     && Session::inspect(&path)
                         .is_ok_and(|data| data.binding.endpoint != opening.binding().endpoint);
+                // A session whose character was removed goes on with the
+                // first one, and so does what it records of what is said.
                 let session = if moved {
                     Session::open_moving(path, opening.binding(), true, &choice)?
                 } else {
-                    Session::open(path, opening.binding().clone(), true)?
+                    Session::open_as_character(path, opening.binding(), true)?
                 };
                 let data = session.data();
                 let log = EventLog::restored(saved.said(&meta.id)?, &data.plan, &data.usage);

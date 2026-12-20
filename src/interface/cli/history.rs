@@ -9,6 +9,9 @@ use serde_json::json;
 
 #[derive(Debug, Args)]
 pub(super) struct HistoryArgs {
+    /// 履歴を扱うキャラクターの id（`ano character list` で確認）。省略時は最初のキャラクター（`main`）。
+    #[arg(long, global = true, default_value = "main")]
+    character: String,
     #[command(subcommand)]
     command: HistoryCommand,
 }
@@ -53,6 +56,9 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: HistoryArgs) -> Re
         bail!("[history] enabled = true を設定してください");
     }
     let history = Chronotope::new(config.history.clone())?;
+    let character = crate::infrastructure::character::canonical_id(&args.character)?;
+    let owner = crate::domain::session::history_owner(user, character);
+    let user = owner.as_str();
     let value = match args.command {
         HistoryCommand::Status => history.status(user)?,
         HistoryCommand::Sync => history.sync(user).await?,

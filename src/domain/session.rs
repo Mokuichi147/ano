@@ -21,11 +21,35 @@ pub struct SessionBinding {
     pub environment: String,
     pub workspace: Option<PathBuf>,
     pub endpoint: String,
+    /// The id of the user's character the conversation is with; empty for
+    /// the first one, which conversations saved before there were several
+    /// characters are with.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub character: String,
+}
+
+/// Whose past conversations a conversation of `user` with `character` (an
+/// id; empty for the first one) belongs to: the user's own for the first
+/// character, where their history was kept before there were several, and
+/// `<user>#<id>` for the others, so each character recalls only what was
+/// said to it.
+pub fn history_owner(user: &str, character: &str) -> String {
+    if character.is_empty() || character == "main" {
+        user.to_string()
+    } else {
+        format!("{user}#{character}")
+    }
 }
 
 impl SessionBinding {
+    /// Whose past conversations this conversation belongs to.
+    pub fn history_owner(&self) -> String {
+        history_owner(&self.user_id, &self.character)
+    }
+
     pub fn new(context: &ToolContext, endpoint: &str) -> Result<Self> {
         Ok(Self {
+            character: context.character.clone(),
             user_id: context.user_id.clone(),
             environment: context.environment.clone(),
             workspace: context

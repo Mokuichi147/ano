@@ -437,7 +437,7 @@ impl HistoryBackend for Chronotope {
         &self,
         store: &'a mut dyn ConversationStore,
     ) -> Result<Box<dyn ConversationStore + 'a>> {
-        let root = self.owner_dir(&store.data().binding.user_id)?;
+        let root = self.owner_dir(&store.data().binding.history_owner())?;
         Ok(Box::new(journal::RecordedConversation::open(root, store)?))
     }
 
