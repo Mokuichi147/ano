@@ -95,15 +95,58 @@ impl Session {
         if let Ok(saved) = Self::inspect(path).map(|data| data.binding) {
             let moved = SessionBinding {
                 endpoint: binding.endpoint.clone(),
+                character: binding.character.clone(),
                 ..saved.clone()
             };
             if moved == *binding {
                 opened.endpoint = saved.endpoint;
+                opened.character = saved.character;
             }
         }
         let mut session = Self::open(path, opened, recover)?;
         session.switch_model(choice, &binding.endpoint)?;
+        session.switch_character(&binding.character)?;
         Ok(session)
+    }
+
+    /// `open`, continuing with `binding`'s character: a conversation saved
+    /// with another of the user's characters, and otherwise the same
+    /// binding, moves to it, as when the one it was with was removed.
+    pub fn open_as_character(
+        path: impl AsRef<Path>,
+        binding: &SessionBinding,
+        recover: bool,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let mut opened = binding.clone();
+        if let Ok(saved) = Self::inspect(path).map(|data| data.binding) {
+            let moved = SessionBinding {
+                character: binding.character.clone(),
+                ..saved.clone()
+            };
+            if moved == *binding {
+                opened.character = saved.character;
+            }
+        }
+        let mut session = Self::open(path, opened, recover)?;
+        session.switch_character(&binding.character)?;
+        Ok(session)
+    }
+
+    /// Continue the conversation with the user's `character` (an id; empty
+    /// for the first one). What is said from now on is that character's
+    /// past conversations.
+    fn switch_character(&mut self, character: &str) -> Result<()> {
+        if self.data.binding.character == character {
+            return Ok(());
+        }
+        let original = self.data.binding.character.clone();
+        self.data.binding.character = character.to_string();
+        if let Err(error) = self.save() {
+            self.data.binding.character = original;
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn inspect(path: impl AsRef<Path>) -> Result<SessionData> {

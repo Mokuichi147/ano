@@ -113,7 +113,13 @@ pub(super) fn register(history: &Arc<Chronotope>, registry: &ToolRegistry) -> Re
         let history = Arc::clone(history);
         registry.register_contextual(definition, move |args, context| {
             let history = Arc::clone(&history);
-            async move { history.query(&context.user_id, name, args).await }
+            async move {
+                let owner = crate::domain::session::history_owner(
+                    &context.user_id,
+                    &context.character,
+                );
+                history.query(&owner, name, args).await
+            }
         })?;
     }
     Ok(())

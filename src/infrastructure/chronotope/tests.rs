@@ -15,6 +15,7 @@ fn binding(user: &str) -> SessionBinding {
         environment: "test".into(),
         workspace: None,
         endpoint: "http://model.invalid/v1".into(),
+        character: String::new(),
     }
 }
 
@@ -552,4 +553,53 @@ async fn the_embedded_chronotope_keeps_and_finds_the_history() {
         "{other}"
     );
     assert!(root.path().join("chronotope/revisions.jsonl").exists());
+}
+
+/// Each of a user's characters recalls only what was said to it: the
+/// first one keeps the user's own history, and another keeps its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_character_recalls_only_its_own_conversations() {
+    let root = tempfile::tempdir().unwrap();
+    let history = Chronotope::new(HistorySettings {
+        enabled: true,
+        mode: Some(HistoryMode::Embedded),
+        base_url: "http://127.0.0.1:9".into(),
+        store_dir: Some(root.path().join("chronotope")),
+        data_dir: Some(root.path().join("queue")),
+        ..Default::default()
+    })
+    .unwrap();
+    let said = [("", "お茶を淹れる手順"), ("c1", "お茶の産地の話")];
+    for (character, text) in said {
+        let binding = SessionBinding {
+            character: character.into(),
+            ..binding("alice")
+        };
+        let mut session = Session::open(
+            root.path().join(format!("session{character}.json")),
+            binding,
+            false,
+        )
+        .unwrap();
+        let mut store = history.wrap(&mut session).unwrap();
+        let source = json!([{"role":"user","content":[{"type":"input_text","text":text}]}]);
+        store
+            .begin_turn_with_source(&source, &source, &json!([]), "human")
+            .unwrap();
+        store.complete().unwrap();
+    }
+    for (character, text) in said {
+        let owner = crate::domain::session::history_owner("alice", character);
+        let found = history
+            .query(&owner, "history_search", json!({"text": "お茶"}))
+            .await
+            .unwrap();
+        let events = found["results"]["events"].as_array().unwrap();
+        assert_eq!(events.len(), 1, "{owner}: {found}");
+        assert!(events[0].to_string().contains(text), "{owner}: {found}");
+    }
+    assert_eq!(
+        crate::domain::session::history_owner("alice", "main"),
+        "alice"
+    );
 }
