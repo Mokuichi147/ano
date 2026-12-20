@@ -834,6 +834,14 @@ impl Settings {
             };
             // It cannot be turned off or removed.
             let mut field = field.clone();
+            // On a phone the API key is typed in, and the name it is kept
+            // under is ano's to choose (`key_env`).
+            #[cfg(target_os = "ios")]
+            if providers {
+                if let Some(fields) = field["fields"].as_array_mut() {
+                    fields.retain(|field| field["key"] != "api_key_env");
+                }
+            }
             if always {
                 if let Some(fields) = field["fields"].as_array_mut() {
                     fields.retain(|field| {
@@ -1108,6 +1116,8 @@ impl Settings {
             self.set_status(&error, TextColor::Danger);
             return false;
         }
+        #[cfg(target_os = "ios")]
+        self.name_keys();
         let body = json!({
             "revision": *self.revision.borrow(),
             "values": *self.values.borrow(),
@@ -1474,13 +1484,25 @@ impl Settings {
     fn key_row(self: &Rc<Self>, provider: &Path) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let env = self.key_env(provider);
+        // Where a key typed now goes (`name_keys`).
+        let kept = match provider.as_slice() {
+            [_, Step::Key(name)]
+                if name != API
+                    && self
+                        .value(&with(provider, Step::Key("api_key_env".into())))
+                        .is_none() =>
+            {
+                own_key_env(name)
+            }
+            _ => env.clone(),
+        };
         let row = ui.stack(Orientation::Vertical)?;
         row.set_spacing(4.0);
         row.set_align(Align::Fill);
         row.set_sizing(Sizing::fill_width());
         row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
         row.set_tooltip(Some(&format!(
-            "この端末のキーチェーンに {env} として保存し、設定ファイルには書きません。空欄はキーを使いません"
+            "この端末のキーチェーンに保存し（{kept}）、設定ファイルには書きません。空欄はキーを使いません"
         )));
         let name = ui.label("API キー")?;
         name.set_color(TextColor::Secondary);
@@ -1489,7 +1511,7 @@ impl Settings {
         let input = ui.password_input()?;
         input.set_sizing(Sizing::fill_width().max_width(560.0));
         input.set_accessible_label(Some("API キー"));
-        input.set_placeholder(&format!("{env}（必要な場合）"));
+        input.set_placeholder("必要な場合");
         let provider = key(provider);
         let typed = self.keys.borrow().get(&provider).cloned();
         let stored = crate::device::load_keys()
@@ -1506,6 +1528,34 @@ impl Settings {
         });
         row.append(&input);
         Ok(row)
+    }
+
+    /// Write the name of the variable of each provider a key was typed for
+    /// and that has none of its own, so that ano reads the key from it.
+    fn name_keys(&self) {
+        let providers: Vec<String> = self
+            .keys
+            .borrow()
+            .iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(provider, _)| provider.clone())
+            .collect();
+        for provider in providers {
+            let path: Path = provider
+                .split('/')
+                .map(|step| Step::Key(step.into()))
+                .collect();
+            let env = with(&path, Step::Key("api_key_env".into()));
+            let named = self
+                .value(&env)
+                .is_some_and(|value| value.as_str().is_some_and(|env| !env.trim().is_empty()));
+            // Its own, so that one's key is never sent to another.
+            if let [_, Step::Key(name)] = path.as_slice() {
+                if !named && name != API {
+                    self.set(&env, Some(json!(own_key_env(name))));
+                }
+            }
+        }
     }
 
     /// The keys typed, by the environment variable of their provider in the
@@ -1563,6 +1613,26 @@ impl Settings {
         Ok(())
     }
 
+}
+
+/// The variable the API key of the provider `name` is kept under:
+/// `LAN_API_KEY` for `lan`.
+#[cfg(target_os = "ios")]
+fn own_key_env(name: &str) -> String {
+    let mut env: String = name
+        .chars()
+        .map(|char| {
+            if char.is_ascii_alphanumeric() {
+                char.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if env.starts_with(|char: char| char.is_ascii_digit()) {
+        env.insert_str(0, "ANO_");
+    }
+    env + "_API_KEY"
 }
 
 /// `text` as a value in a query string.
