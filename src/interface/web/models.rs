@@ -21,7 +21,8 @@ pub(super) struct ModelsQuery {
     provider: Option<String>,
 }
 
-/// `models` is `null` when the endpoint does not list them; `provider` is
+/// `models` is `null` when the endpoint does not list them and the provider
+/// names none under `models`; `provider` is
 /// the provider that lists them. The provider is read as the config file
 /// has it now, so one saved a moment ago lists without a restart.
 pub(super) async fn list_models(
@@ -50,6 +51,21 @@ pub(super) async fn list_models(
         Ok(client) => client.list_models().await,
         Err(error) => Err(error),
     };
+    // With the provider's own `models`, which one that does not list its
+    // models (a ChatGPT subscription) offers instead.
+    let candidates = config
+        .provider_settings(&provider)
+        .map(|settings| settings.models)
+        .unwrap_or_default();
+    let listed = listed.map(|listed| {
+        if listed.is_none() && candidates.is_empty() {
+            return None;
+        }
+        let mut names: Vec<String> = listed.into_iter().flatten().chain(candidates).collect();
+        names.sort();
+        names.dedup();
+        Some(names)
+    });
     match listed {
         Ok(models) => Json(json!({"models": models, "provider": provider})).into_response(),
         Err(error) => error_response(StatusCode::BAD_GATEWAY, &redact_urls(&format!("{error:#}"))),

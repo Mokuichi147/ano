@@ -1231,7 +1231,7 @@ impl Settings {
         let row = ui.stack(Orientation::Vertical)?;
         row.set_spacing(6.0);
         row.set_align(Align::Fill);
-        let providers = self.enabled_providers();
+        let (providers, labels) = self.listing_providers();
         let (chosen, listed) = self.models.borrow().clone();
         let chosen = if providers.contains(&chosen) {
             chosen
@@ -1242,7 +1242,7 @@ impl Settings {
         line.set_spacing(8.0);
         line.set_align(Align::Center);
         let provider = ui.combo_box()?;
-        let shown: Vec<&str> = providers.iter().map(String::as_str).collect();
+        let shown: Vec<&str> = labels.iter().map(String::as_str).collect();
         provider.set_items(&shown);
         provider.set_accessible_label(Some("モデルを選ぶ接続先"));
         provider.set_sizing(Sizing::fill_width().max_width(280.0));
@@ -1323,20 +1323,42 @@ impl Settings {
         Ok(row)
     }
 
-    /// The providers of the page that are not turned off, `api` first.
-    fn enabled_providers(&self) -> Vec<String> {
+    /// The providers of the page, `api` first, and how the list shows
+    /// them: what `api` points at, and which are turned off.
+    fn listing_providers(&self) -> (Vec<String>, Vec<String>) {
+        let providers = match self.value(&vec![Step::Key("providers".into())]) {
+            Some(Value::Object(providers)) => providers,
+            _ => Default::default(),
+        };
+        let api = providers.get(API).cloned().unwrap_or(Value::Null);
+        let points_at = if api["wire_api"] == "anthropic" {
+            "Claude"
+        } else if api["base_url"]
+            .as_str()
+            .is_none_or(|url| url.trim().is_empty() || url.contains("api.openai.com"))
+        {
+            "OpenAI"
+        } else {
+            ""
+        };
         let mut names = vec![API.to_string()];
-        if let Some(Value::Object(providers)) = self.value(&vec![Step::Key("providers".into())]) {
-            names.extend(
-                providers
-                    .iter()
-                    .filter(|(name, provider)| {
-                        name.as_str() != API && provider["enabled"].as_bool() != Some(false)
-                    })
-                    .map(|(name, _)| name.clone()),
-            );
+        let mut labels = vec![if points_at.is_empty() {
+            API.to_string()
+        } else {
+            format!("{API}（{points_at}）")
+        }];
+        for (name, provider) in &providers {
+            if name == API {
+                continue;
+            }
+            names.push(name.clone());
+            labels.push(if provider["enabled"] == false {
+                format!("{name}（オフ）")
+            } else {
+                name.clone()
+            });
         }
-        names
+        (names, labels)
     }
 
     /// Register `model` of `provider` under `[models]` (as `MODEL@PROVIDER`
