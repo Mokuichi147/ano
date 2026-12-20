@@ -1726,4 +1726,17 @@ async fn the_models_of_the_provider_are_listed() {
         response.json::<Value>().await.unwrap(),
         json!({"models": ["a", "b"], "provider": "fake"})
     );
+    // Another provider by name, and one that is not there.
+    let named = server
+        .request(reqwest::Method::GET, "/api/models?provider=fake")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(named.json::<Value>().await.unwrap()["provider"], "fake");
+    let missing = server
+        .request(reqwest::Method::GET, "/api/models?provider=nowhere")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::BAD_GATEWAY);
 }
