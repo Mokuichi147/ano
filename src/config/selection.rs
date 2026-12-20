@@ -44,6 +44,19 @@ impl PresetSettings {
     }
 }
 
+/// What a model is used with unless a run says otherwise (`[models.NAME]`,
+/// `NAME` being the model's name): the provider that serves it and its
+/// reasoning effort. The model is chosen by its name wherever a preset is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelSettings {
+    /// The provider that serves the model; without it, the one in use.
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    /// What the model is for, shown in listings.
+    pub description: Option<String>,
+}
+
 /// One layer of a provider, model, and reasoning effort choice, such as the
 /// `run` settings of an automation rule or the command line. Unset fields
 /// leave the lower layers in effect; `preset` applies before the other
@@ -132,7 +145,92 @@ impl ModelSelection {
     }
 }
 
+/// The model and the provider a name of `[models]` says: `MODEL@PROVIDER`
+/// is the model on that provider, so the same model can be there once per
+/// provider. Without `@` the whole name is the model.
+pub(super) fn model_key(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once('@') {
+        Some((model, provider)) => (model, Some(provider)),
+        None => (name, None),
+    }
+}
+
 impl AppConfig {
+    /// The models of `[models]` are chosen as presets are, by their names.
+    pub(super) fn settle_models(&mut self) -> Result<()> {
+        for (name, model) in &self.models {
+            if self.presets.contains_key(name) {
+                bail!("[models] and [presets] both have '{name}'; a model is chosen by its name, so keep one of them");
+            }
+        }
+        let settled: Vec<(String, PresetSettings)> = self
+            .models
+            .iter()
+            .map(|(name, model)| {
+                let (id, provider) = self.model_parts(name);
+                let preset = PresetSettings {
+                    provider: provider.map(str::to_string).or(model.provider.clone()),
+                    model: Some(id.to_string()),
+                    reasoning_effort: model.reasoning_effort.clone(),
+                    description: model.description.clone(),
+                };
+                (name.clone(), preset)
+            })
+            .collect();
+        self.presets.extend(settled);
+        Ok(())
+    }
+
+    /// The model and the provider of a name of `[models]`. What follows the
+    /// last `@` is the provider only when it names one: models have `@` in
+    /// their own names too (`claude-sonnet@20240620`).
+    fn model_parts<'a>(&self, name: &'a str) -> (&'a str, Option<&'a str>) {
+        match model_key(name) {
+            (model, Some(provider)) if self.provider_names().any(|known| known == provider) => {
+                (model, Some(provider))
+            }
+            _ => (name, None),
+        }
+    }
+
+    pub(super) fn validate_model(&self, name: &str, model: &ModelSettings) -> Result<()> {
+        if name == DEFAULT_PRESET {
+            bail!("'{DEFAULT_PRESET}' is reserved for the settings of [agent]");
+        }
+        let (id, provider) = self.model_parts(name);
+        if id.trim().is_empty() || name.contains('*') {
+            bail!("the name must be the model's name, or MODEL@PROVIDER for the model on one provider");
+        }
+        if let Some(provider) = provider {
+            if model.provider.as_deref().is_some_and(|own| own != provider) {
+                bail!("the name says provider '{provider}', so provider must say the same or be left out");
+            }
+        }
+        if let Some(provider) = &model.provider {
+            self.provider_settings(provider)?;
+        }
+        if let Some(effort) = &model.reasoning_effort {
+            validate_reasoning_effort("reasoning_effort", effort)?;
+        }
+        Ok(())
+    }
+
+    /// The reasoning effort `[models]` gives `model` on `provider`: that of
+    /// `MODEL@PROVIDER` where there is one, else that of the model's own
+    /// entry when it is for this provider or for any.
+    fn model_effort(&self, provider: &str, model: &str) -> Option<&str> {
+        let on_provider = self.models.get(&format!("{model}@{provider}"));
+        let settings = on_provider.or_else(|| {
+            self.models.get(model).filter(|settings| {
+                settings
+                    .provider
+                    .as_deref()
+                    .is_none_or(|own| own == provider)
+            })
+        })?;
+        settings.reasoning_effort.as_deref()
+    }
+
     pub(super) fn validate_preset(&self, name: &str, preset: &PresetSettings) -> Result<()> {
         if name == DEFAULT_PRESET {
             bail!("'{DEFAULT_PRESET}' is reserved for the settings of [agent]");
@@ -199,7 +297,9 @@ impl AppConfig {
     /// own fields over it. A request that names a model uses it. A request
     /// that names only a provider switches to that provider's model
     /// (`[agent].model` for `api`) when it has one, and otherwise keeps the
-    /// model from lower layers. The effort is kept until a layer sets one.
+    /// model from lower layers. The effort is kept until a layer sets one,
+    /// or changes to a model that `[models]` gives an effort, which that
+    /// model then starts with (over `[agent].reasoning_effort` too).
     pub fn select_model(&self, requests: &[ModelRequest]) -> Result<ModelSelection> {
         let base = ModelRequest {
             provider: Some(
@@ -222,7 +322,7 @@ impl AppConfig {
         let mut model = self.agent.settings.model.clone();
         let mut reasoning_effort = None;
         let mut approval_model = self.agent.approval_model.clone();
-        for request in [&base, &default].into_iter().chain(requests) {
+        for (index, request) in [&base, &default].into_iter().chain(requests).enumerate() {
             let preset = match request.preset.as_deref() {
                 None | Some(DEFAULT_PRESET) => None,
                 Some(name) => Some(self.preset(name)?),
@@ -231,7 +331,12 @@ impl AppConfig {
                 .map(|preset| (&preset.provider, &preset.model, &preset.reasoning_effort))
                 .into_iter()
                 .chain([(&request.provider, &request.model, &request.reasoning_effort)]);
+            // Once the request says an effort (its preset's too), a model
+            // it also names does not bring its own.
+            let mut asked = false;
             for (layer_provider, layer_model, layer_effort) in layers {
+                let before = model.clone();
+                asked |= layer_effort.is_some();
                 if let Some(name) = layer_provider {
                     self.provider_settings(name)?;
                     provider.clone_from(name);
@@ -252,6 +357,12 @@ impl AppConfig {
                 if let Some(effort) = layer_effort {
                     validate_reasoning_effort("reasoning effort", effort)?;
                     reasoning_effort = Some(effort.clone());
+                }
+                // The effort of [agent] is for models without their own.
+                if (!asked && model != before) || index == 0 {
+                    if let Some(effort) = self.model_effort(&provider, &model) {
+                        reasoning_effort = Some(effort.to_string());
+                    }
                 }
             }
         }

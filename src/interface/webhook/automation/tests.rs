@@ -648,17 +648,48 @@ async fn kinds_registered_by_the_embedder_work_like_the_built_in_ones() {
 }
 
 #[test]
-fn the_example_in_config_example_toml_is_valid() {
-    let example = include_str!("../../../../config.example.toml");
-    let start = example.find("# [automation]\n").unwrap();
-    let end = start + example[start..].find("\n\n").unwrap();
-    let uncommented: String = example[start..end]
-        .lines()
-        .filter_map(|line| line.strip_prefix("# ").or(line.strip_prefix("#")))
-        .filter(|line| !line.starts_with('#'))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    let config = AppConfig::parse(&uncommented).unwrap();
+fn an_example_with_every_kind_is_valid() {
+    let example = r#"[automation]
+state_file = "~/ano-automation.json"   # 省略時は OS 標準のデータディレクトリの automation/state.json
+
+[automation.approvals]                # 作業の承認を、ルールの通知先へ承認ページのリンクで尋ねる
+public_url = "https://ano.example.com" # スマホからこのサーバーに届く URL
+timeout_secs = 600                     # これを過ぎると拒否
+
+[automation.notifiers.phone]
+kind = "ntfy"                          # ntfy・discord・slack・webhook
+url = "https://ntfy.sh/my-private-topic"
+
+[automation.notifiers.team]
+kind = "discord"                       # Discord・Slack の Incoming Webhook の URL は url_env で渡す
+url_env = "DISCORD_WEBHOOK_URL"
+
+[automation.sources.analytics]
+kind = "webhook"                       # 署名付きの POST /events/analytics で受け取る
+secret_env = "ANALYTICS_SECRET"        # このソース専用の秘密（省略するとサーバーの秘密）
+trust = "trusted"                      # 自分のサービスのレポート（既定は untrusted）
+
+[automation.sources.daily]
+kind = "schedule"                      # 決まった時刻に ano serve が自分でイベントを作る
+cron = "0 9 * * MON-FRI"               # 分 時 日 月 曜日（サーバーのローカル時刻）
+title = "毎朝の Issue 確認"
+
+[[automation.rules]]                   # 上から順に照合し、最初に一致したルールを使う
+name = "active-users"
+sources = ["analytics"]
+notify = ["phone"]
+guidance = "アクティブユーザー数が前週から 10% 以上減ったときだけ知らせて"
+
+[[automation.rules]]
+name = "daily-issues"
+sources = ["daily"]
+action = "run"
+task = "GitHub MCP で owner/name の過去1日の新しい Issue を読み、対応が要るものだけ notify_user で知らせる"
+run = { approval_mode = "auto", allowed_tools = ["mcp:github:*", "notify_user"] }  # 書かないものは許さない。第三者の文面を読む作業は "auto" か "deny" で
+notify = ["phone"]
+notify_on = ["failed", "timed_out"]
+"#;
+    let config = AppConfig::parse(example).unwrap();
     // Building reads the variables the notifiers and sources name.
     std::env::set_var(
         "DISCORD_WEBHOOK_URL",

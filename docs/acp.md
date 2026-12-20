@@ -32,7 +32,7 @@ ano acp --allow-writes --allow-exec --approval-mode ask
 | `--allow-writes` | `workspace_write`・`workspace_edit`・`workspace_move`・`workspace_delete` によるファイルの変更を許可します |
 | `--allow-exec` | `workspace_exec` によるコマンドの実行を許可します（1回ごとに承認モードで判定します） |
 | `--approval-mode MODE` | 承認が必要な呼び出しの、最初の承認モード（`ask`・`auto`・`allow`・`deny`）。既定は `[agent].approval_mode`（未設定なら `auto`）。エディタからセッションごとに変えられます |
-| `--preset NAME` | セッションを `[presets]` のプリセットで始めます。エディタからセッションごとに切り替えられます |
+| `--preset NAME` | セッションを `[models]` に登録したモデル（名前で指定）で始めます。エディタからセッションごとに切り替えられます |
 | `--disable-tool NAME` | tool を無効にします（複数指定可） |
 | `--no-shell-env` | 起動時にログインシェルの環境変数を読みません（[エディタの設定](#エディタの設定)） |
 | `--config` / `--user` | ほかのコマンドと同じ。セッションはこのユーザーのポリシーとスキルで動きます |
@@ -46,7 +46,7 @@ ano acp --allow-writes --allow-exec --approval-mode ask
 - **作業フォルダ。** エディタが渡したフォルダ（`cwd`）を作業フォルダにします。存在するフォルダの絶対パスでなければセッションを開けません。AGENTS.md やスキルの一覧は、このフォルダから読み込みます。
 - **権限。** コマンドラインの `--allow-writes`・`--allow-exec` に従います。使える tool は `[users.<id>]` の `allowed_tools`・`disabled_tools` と `--disable-tool` で絞ります。検証コマンド（`[checks]`）は使えません。
 - **承認モード。** エディタのモードの切り替え（ACP の session mode と、`approval_mode` の設定項目の両方で提供します）で `ask`・`auto`・`allow`・`deny` を選べます。変更は、実行中のターンでも次の承認から反映します。`ask` では、呼び出しごとにエディタの確認画面で「Allow」「Reject」を選びます。エディタが答えずにターンを中断した場合は拒否として扱います。
-- **プリセット。** 設定に `[presets]` があると、`preset` の設定項目（モデルの切り替え）を提供します。`default` は `[agent]` の選択です。切り替えはターンとターンの間だけで、会話はそのまま新しいモデルで続きます。サブエージェントなどのロールも新しいモデルに従います。
+- **モデルの切り替え。** 設定の `[models]` にモデルを登録してあると、`preset` の設定項目（モデルの切り替え）を提供します。`default` は `[agent]` の選択です。切り替えはターンとターンの間だけで、会話はそのまま新しいモデルで続きます。サブエージェントなどのロールも新しいモデルに従います。
 - **中断と終了。** エディタの停止ボタン（`session/cancel`）で実行中のターンを中断します。完了した操作は元に戻りません。会話は続けられます。待っていた承認は拒否として扱い、実行中のまま残った tool の呼び出しは失敗として表示します。エディタがセッションを閉じる（`session/close`）と、実行中のターンを止めてから会話を破棄し、そのセッションだけの MCP 接続を閉じます。
 
 ## エディタに表示されるもの
@@ -74,7 +74,7 @@ ano acp --allow-writes --allow-exec --approval-mode ask
 
 ## 対応範囲
 
-- 対応しているもの: 初期化、セッションの作成、プロンプト（テキスト・画像・音声（WAV / MP3）・埋め込まれたリソース・リソースへのリンク）、逐次表示、tool の呼び出しと差分、作業計画、承認（`session/request_permission`）、中断、セッションの終了（`session/close`）、承認モードとプリセットの切り替え、エディタから渡される stdio / HTTP の MCP server。
+- 対応しているもの: 初期化、セッションの作成、プロンプト（テキスト・画像・音声（WAV / MP3）・埋め込まれたリソース・リソースへのリンク）、逐次表示、tool の呼び出しと差分、作業計画、承認（`session/request_permission`）、中断、セッションの終了（`session/close`）、承認モードとモデルの切り替え、エディタから渡される stdio / HTTP の MCP server。
 - 対応していないもの: 会話の保存と再開（`session/load`）、ACP の認証（`authenticate`。ChatGPT サブスクリプションは `ano auth login` で先にログインしておきます）、エディタのファイルシステムや端末を使った読み書き・実行（ano は自分の tool で作業フォルダを直接読み書きし、コマンドを実行します）、スラッシュコマンドの一覧。
 - `ano chat` の `/goal`・`/compact` などのコマンドは使えません。依頼の文章としてそのままモデルに渡ります。
 

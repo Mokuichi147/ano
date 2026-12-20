@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[serde(default, deny_unknown_fields)]
 pub struct RunSettings {
     pub workspace: Option<PathBuf>,
-    /// `[presets]` のプリセット名。`provider`・`model`・`reasoning_effort`
+    /// `[models]` に登録したモデルの名前（以前の `[presets]` の名前も可）。`provider`・`model`・`reasoning_effort`
     /// はその上に重なる。
     pub preset: Option<String>,
     /// `[providers]` の接続先名。`api` は `[providers.api]`。省略時は既定の接続先。

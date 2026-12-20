@@ -7,7 +7,7 @@
 | `ano auth login/status/logout` | ChatGPT サブスクリプションにログインし、保存した認証情報の状態を確認・削除します（[ChatGPT サブスクリプション](chatgpt-subscription.md)） |
 | `ano tools` | 利用可能な tool と MCP server を、ポリシーを適用して表示します |
 | `ano session PATH` | 保存済みセッションの状態・計画・使用量を表示します（`--json` で全内容） |
-| `ano web` | ブラウザで対話する Web UI を起動します。セッションごとに作業フォルダ・プリセット・権限・承認モードを選べ、会話は保存して再起動後も続けられます（`--sessions-dir`・`--no-save`。[docs/web.md](web.md)） |
+| `ano web` | ブラウザで対話する Web UI を起動します。セッションごとに作業フォルダ・モデル・権限・承認モードを選べ、会話は保存して再起動後も続けられます（`--sessions-dir`・`--no-save`。[docs/web.md](web.md)） |
 | `ano acp` | ACP に対応したエディタから起動され、Agent Client Protocol で対話します。エディタで開いたフォルダで作業し、承認はエディタで答えます（[docs/acp.md](acp.md)） |
 | `ano serve` | Webhook サーバーを起動します。`[automation]` があれば、送られたイベントへの反応と通知も行います（[docs/webhook.md](webhook.md)、[docs/automation.md](automation.md)） |
 | `ano automation list` / `ano automation notify NAME [MESSAGE]` | 自動化のソース・ルール・通知先を表示し、通知先へテストを送ります（[`ano automation`](automation.md#ano-automation)） |
@@ -23,9 +23,8 @@
 | `ano mcp edit LABEL` | MCP server の tool をチェックリストで有効化・無効化し、設定ファイルに保存します（`ano mcp enable/disable LABEL TOOL...` でも可） |
 | `ano provider list` | 接続先の一覧（有効・無効、URL、既定モデル、モデルの絞り込み、フォールバック先）を表示します（[接続先の管理](providers.md#接続先の管理)） |
 | `ano provider add/set/remove/enable/disable NAME` | 設定ファイルを直接編集せずに、接続先を追加・変更・削除・有効化・無効化します |
-| `ano preset list/add/set/remove NAME` | 接続先・モデル・推論の強さの組（プリセット）を管理します（[プリセット](providers.md#プリセットとロール)） |
-| `ano preset edit [NAME]` | プリセットの接続先・モデル・推論の強さを一覧から選んで変更し、設定ファイルに保存します |
-| `ano preset role ROLE NAME` | メインのエージェントの既定（`default`）・サブエージェント（`delegate`）・レビュー担当（`review`）・承認の判定（`approval`）・自動化のトリアージ（`triage`）に使うプリセットを選びます |
+| `ano preset list` | 登録したモデル（`[models]`）と、ロールごとの割り当てを表示します（[モデルとロール](providers.md#モデルとロール)） |
+| `ano preset role ROLE NAME` | メインのエージェントの既定（`default`）・サブエージェント（`delegate`）・レビュー担当（`review`）・承認の判定（`approval`）・自動化のトリアージ（`triage`）に使うモデルを、登録した名前で選びます |
 | `ano model list [--provider NAME]` | 接続先に接続して提供されるモデル（と登録したモデル）をすべて表示し、設定で有効なものに印を付けます（[モデルの有効化](providers.md#接続先の管理)） |
 | `ano model add/remove MODEL... [--provider NAME]` | モデル一覧を返さない接続先（ChatGPT サブスクリプションなど）に、使うモデル名を登録・削除します |
 | `ano model edit [--provider NAME]` | 接続先のモデルをチェックリストで有効化・無効化し、設定ファイルに保存します（`ano model enable/disable MODEL... [--provider NAME]` でも可） |
@@ -39,7 +38,7 @@
 | --- | --- |
 | `--workspace PATH` / `--allow-writes` | workspace（既定はカレントディレクトリ）と書き込み許可（[権限と検証コマンド](#権限と検証コマンド)） |
 | `--allow-exec` | `workspace_exec` でのコマンド実行を許可（[コマンド実行](tools.md#コマンド実行workspace_exec)） |
-| `--preset NAME` | `[presets]` のプリセット（接続先・モデル・推論の強さ）を使う。`default` は `[agent]` の設定。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[プリセット](providers.md#プリセットとロール)） |
+| `--preset NAME` | `[models]` に登録したモデルを、名前で選ぶ（接続先と推論の強さも登録した値になる）。`default` は `[agent]` の設定。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[モデルとロール](providers.md#モデルとロール)） |
 | `--provider NAME` | `[providers]` の接続先を使う（省略時は既定の接続先、`api` は何も選ばないときの接続先）。接続先に `model` があれば、そのモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
 | `--model NAME` | モデルを変更（選んだ接続先でのモデル名） |
 | `--reasoning-effort LEVEL` | 推論の深さ（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる。`max`・`ultra` は ChatGPT サブスクリプションの Codex モデルなど） |
@@ -78,7 +77,7 @@ ano chat --allow-writes --session .ano/review.json   # 終了後も会話を保�
 | `/model [NAME]` | 現在のモデルを表示 / 今の接続先のまま NAME に切り替える |
 | `/models` | 今の接続先が提供するモデルの一覧（使用中と無効なものに印を付ける） |
 | `/provider [NAME [MODEL]]` | 接続先の一覧を表示 / 接続先 NAME（とモデル MODEL）に切り替えて会話を続ける（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
-| `/preset [NAME]` | プリセットの一覧を表示（今の設定と一致するものに印） / プリセット NAME の接続先・モデル・推論の強さに切り替える。`/preset default` で設定の既定に戻る（[プリセット](providers.md#プリセットとロール)） |
+| `/preset [NAME]` | 登録したモデルの一覧を表示（今の設定と一致するものに印） / 登録したモデル NAME と、その接続先・推論の強さに切り替える。`/preset default` で設定の既定に戻る（[モデルとロール](providers.md#モデルとロール)） |
 | `/effort [LEVEL]` | 推論の強さを表示 / LEVEL に変える（モデルはそのまま） |
 | `/goal TEXT` | ゴールを指定して作業を始める。`/goal` で表示、`/goal clear` で解除 |
 | `/skill [観点]` | この会話で上手くいった手順をスキルとして保存するよう依頼する（`[skills]` 有効時。保存は承認モードで確認） |

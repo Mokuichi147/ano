@@ -17,7 +17,7 @@ pub use edit::{
     save_settings, set_role_preset, update_preset, update_provider, use_provider, SettingValue,
     SettingsConflict, SettingsFile,
 };
-pub use selection::{ModelRequest, ModelSelection, PresetSettings, DEFAULT_PRESET};
+pub use selection::{ModelRequest, ModelSelection, ModelSettings, PresetSettings, DEFAULT_PRESET};
 
 use crate::{
     application::settings::validate_reasoning_effort,
@@ -134,6 +134,9 @@ pub struct AppConfig {
     /// 接続先・モデル・推論の強さの名前付きの組。`--preset`・自動化のルールの
     /// `run` の `preset`・`ano chat` の `/preset`・`[agent.roles]` で選ぶ。
     pub presets: BTreeMap<String, PresetSettings>,
+    /// モデルごとの既定値（接続先・推論の強さ）。モデルはその名前で、
+    /// モデルを名前で選ぶところで選べる（読み込み時に `presets` にも入る）。
+    pub models: BTreeMap<String, ModelSettings>,
     pub agent: AgentConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub users: HashMap<String, UserPolicy>,
@@ -178,6 +181,7 @@ impl Default for AppConfig {
             api: Default::default(),
             providers: Default::default(),
             presets: Default::default(),
+            models: Default::default(),
             agent: Default::default(),
             mcp_servers: Default::default(),
             users: Default::default(),
@@ -348,6 +352,7 @@ impl AppConfig {
                 == Some(true)
         })?;
         config.api.apply_wire_api_defaults();
+        config.settle_models()?;
         config.validate()?;
         Ok(config)
     }
@@ -414,9 +419,16 @@ impl AppConfig {
             self.provider_settings(provider)
                 .context("invalid agent.provider")?;
         }
+        for (name, model) in &self.models {
+            self.validate_model(name, model)
+                .with_context(|| format!("invalid models.{name}"))?;
+        }
         for (name, preset) in &self.presets {
-            self.validate_preset(name, preset)
-                .with_context(|| format!("invalid presets.{name}"))?;
+            // A model of [models] is there under its own name.
+            if !self.models.contains_key(name) {
+                self.validate_preset(name, preset)
+                    .with_context(|| format!("invalid presets.{name}"))?;
+            }
         }
         for (role, preset) in self.agent.roles.iter() {
             if let Some(preset) = preset {

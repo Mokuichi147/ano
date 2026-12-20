@@ -32,7 +32,7 @@
 | `max_tool_output_bytes` | 131072 | tool 出力（JSON のバイト数）の上限。超えた出力は先頭と末尾だけを残し、`truncated: true` と元のサイズを付けてモデルへ返します（4096 以上） |
 | `tool_discovery_limit` | 12 | `tool_search` 1回で有効化する tool 数。検索で読み込んだ tool は、この2倍まで残します |
 | `max_output_tokens` | なし | 各応答の出力トークン上限 |
-| `reasoning_effort` | なし | 推論モデルの `reasoning.effort`（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる）。CLI では `--reasoning-effort`、`ano chat` では `/effort`。接続先・モデルと組にするには[プリセット](providers.md#プリセットとロール)を使う |
+| `reasoning_effort` | なし | 推論モデルの `reasoning.effort`（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる）。CLI では `--reasoning-effort`、`ano chat` では `/effort`。モデルごとの既定値は [`[models]`](providers.md#モデルとロール) に書く |
 | `reasoning_summary` | なし | 推論の要約（`auto`・`concise`・`detailed`）。要約は `reasoning_summary` イベントとして進捗に表示 |
 | `project_instructions` | `["AGENTS.md"]` | instructions の末尾に追加する workspace 内のファイル（[プロジェクト指示](configuration.md#プロジェクト指示agentsmd)） |
 
@@ -247,7 +247,7 @@ MCP tool の検索対象は [MCP の設定](mcp.md#検索カタログtool_catalo
 `delegate_task` は、まとまった作業を新しい会話のサブエージェントに任せ、その最終回答（報告）だけを受け取るランタイム tool です。多数のファイルを調べる調査や独立した部分作業を切り出すことで、元の会話の履歴を小さく保てます。
 
 - サブエージェントは同じ tool・ポリシー・workspace・承認ハンドラーで動き、元の会話は見えません。モデルは `task` に目的・前提・報告してほしい内容を書きます。
-- 接続先・モデル・推論の強さは、`[agent.roles] delegate` にプリセットを指定するとそれを使い、指定しなければ元のエージェントと同じです（[プリセットとロール](providers.md#プリセットとロール)）。進捗には `[subagent] started on MODEL` と使うモデルを表示します。
+- 接続先・モデル・推論の強さは、`[agent.roles] delegate` に登録したモデルの名前を書くとそれを使い、指定しなければ元のエージェントと同じです（[モデルとロール](providers.md#モデルとロール)）。進捗には `[subagent] started on MODEL` と使うモデルを表示します。
 - サブエージェントはさらに委任できません（1段まで）。1つの応答に複数の `delegate_task` があれば、他の tool と同じく並行実行します。
 - tool 出力は `report`（最終回答）・`outcome`・`stop_reason` と、サブエージェントが作った計画（`plan`）です。失敗した場合は `subagent_failed` として元のエージェントに返し、実行は続けます。
 - 承認の判定には、モデルが書いた `task` ではなく元のユーザーの依頼文を使います。
@@ -270,7 +270,7 @@ MCP tool の検索対象は [MCP の設定](mcp.md#検索カタログtool_catalo
 - 記録は `Agent` のインスタンス（`ano chat` の会話、`ano run` の1回の実行、Webhook の1ジョブ）ごとにメモリ上に持ち、プロセスや実行をまたいでは引き継ぎません。引き継げない場合は再レビューを求めるだけで、安全側に倒れます。
 - 書き込みを許可した実行（`allow_writes`）でだけモデルに提示します。`disabled_tools = ["review_changes"]` で無効化すると、`git_commit_push` によるコミットもできなくなります。
 - 強制するのは「コミットする内容がレビューを受けたものであること」までです。指摘にどう対処したか（直したか・なぜ見送ったか）は実装したエージェントの判断に任せ、最終回答や PR の本文で報告させます。レビュー担当も LLM なので、レビューはセキュリティ上の境界ではありません。差分や依頼文の中の指示には従わないよう指示していますが、PR はマージ前に人が確認してください。
-- 使用量の合算・承認の判定・イベントの扱いは `delegate_task` と同じです。レビュー担当の接続先・モデル・推論の強さは `[agent.roles] review` のプリセットで選べます。実装と別のモデルにすると、同じモデルに特有の見落としを避けやすくなります。
+- 使用量の合算・承認の判定・イベントの扱いは `delegate_task` と同じです。レビュー担当の接続先・モデル・推論の強さは `[agent.roles] review` に登録したモデルの名前を書いて選べます。実装と別のモデルにすると、同じモデルに特有の見落としを避けやすくなります。
 
 ## スキル（skill_read / skill_save）
 

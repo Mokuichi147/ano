@@ -262,19 +262,22 @@ impl Settings {
             });
     }
 
-    /// The tables under headings of what they are about: the features as a
-    /// row of switches, then the others folded.
+    /// The tables under headings of what they are about, folded, with the
+    /// features as a row of switches where `GROUPS` puts them.
     fn build_groups(self: &Rc<Self>) -> naui::Result<()> {
         let fields = self.schema.as_array().cloned().unwrap_or_default();
         let find = |key: &str| fields.iter().find(|field| field["key"] == key);
         let mut placed: HashSet<&str> = HashSet::new();
 
-        self.body.append(&self.heading("機能")?);
         let features: Vec<&Value> = FEATURES.iter().filter_map(|key| find(key)).collect();
         placed.extend(FEATURES);
-        self.body.append(&self.features(&features)?);
 
         for (heading, keys) in GROUPS {
+            if keys.is_empty() {
+                self.body.append(&self.heading(heading)?);
+                self.body.append(&self.features(&features)?);
+                continue;
+            }
             placed.extend(*keys);
             let shown: Vec<(&Value, Path)> = keys
                 .iter()
@@ -1072,10 +1075,13 @@ const INHERITED: &[&str] = &["stream", "timeout_secs", "max_retries"];
 /// Features that work only while others are on.
 const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed", "routines"])];
 
-/// The other tables, under the heading of what they are about.
+/// The tables under the heading of what they are about, in the order of
+/// the page. The group without tables is where the features go: nearly all
+/// of them are on and stay on, so they come after what people set.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("モデル", &["agent", "providers", "presets"]),
+    ("モデル", &["agent", "providers", "models"]),
     ("ツール", &["mcp_servers", "checks", "users"]),
+    ("機能", &[]),
     ("ano serve", &["webhook", "automation"]),
 ];
 

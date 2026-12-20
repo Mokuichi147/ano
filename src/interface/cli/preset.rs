@@ -26,9 +26,11 @@ pub(super) struct PresetArgs {
 
 #[derive(Debug, Subcommand)]
 enum PresetCommand {
-    /// List the presets, the default one, and the presets of the roles.
+    /// List the registered models (and the earlier presets), the default
+    /// one, and those of the roles.
     List,
-    /// Add a preset to the config file.
+    /// Add a preset to the config file (the earlier way: register a model
+    /// under [models] instead).
     Add {
         name: String,
         #[command(flatten)]
@@ -271,7 +273,14 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
     let name = match name {
         Some(name) => name,
         None => {
-            let names: Vec<String> = config.presets.keys().cloned().collect();
+            // The models of [models] are chosen like presets, but are not
+            // presets to edit.
+            let names: Vec<String> = config
+                .presets
+                .keys()
+                .filter(|name| !config.models.contains_key(*name))
+                .cloned()
+                .collect();
             if names.is_empty() {
                 println!("There are no presets yet; add one with `ano preset add NAME`.");
                 return Ok(());
@@ -284,6 +293,9 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
     };
     if name == DEFAULT_PRESET {
         bail!("'{DEFAULT_PRESET}' is the settings of [agent]; choose a preset for runs with `ano preset role default NAME`");
+    }
+    if config.models.contains_key(&name) {
+        bail!("'{name}' is a model of [models], not a preset; change [models.\"{name}\"] in the config file or in the settings of `ano web`");
     }
     let Some(current) = config.presets.get(&name) else {
         bail!("preset '{name}' is not in the config file; add it with `ano preset add {name}`");

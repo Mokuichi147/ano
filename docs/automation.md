@@ -58,8 +58,6 @@ ano serve
 automation: analytics/weekly_report 2026-w42 → rule 'active-users': notify (DAU fell 30% from last week)
 ```
 
-全項目の例は [config.example.toml](../config.example.toml) の `[automation]` にあります。
-
 ## ソース
 
 `[automation.sources.<name>]` の `kind` で種類を選びます。名前には英数字・`-`・`_` を使えます。`kind` と `trust` 以外の項目は種類ごとの設定で、種類自身が検証します（知らない項目はエラーです）。`trust` の既定値は種類ごとに決まっています。
@@ -224,7 +222,7 @@ notify = ["phone"]
 `action = "auto"` では、判定用モデルがイベントを読み、ルールでできることの中から選びます。通知先があれば `notify`、`task` があれば `run` が選択肢に入り、`ignore` は常に選べます。モデルは `guidance` に従って選び、優先度（`low`・`normal`・`high`）と、通知に使う1〜3文の要約も返します。
 
 - 判断と作業の開始は、同時に4件までです。
-- 判定用モデルは `[agent.roles] triage` のプリセットで選べます。未設定なら、自動承認の判定用モデル（`approval`）と同じです（[プリセットとロール](providers.md)）。軽いモデルで十分です。
+- 判定用モデルは `[agent.roles] triage` に登録したモデルの名前を書いて選べます。未設定なら、自動承認の判定用モデル（`approval`）と同じです（[モデルとロール](providers.md#モデルとロール)）。軽いモデルで十分です。
 - 判定の応答が読めなければ、もう一度だけ尋ねます。それでも読めない場合や接続に失敗した場合は、通知先があれば `notify`（タイトルと本文の冒頭を通知）、無ければ `ignore` にします。判断に失敗して作業を始めることはありません。
 - `action` が `notify`・`run`・`ignore` のどれかなら、モデルには尋ねずにその通りにします。
 

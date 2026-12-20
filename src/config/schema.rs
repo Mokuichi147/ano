@@ -88,31 +88,31 @@ const ROLES: &[Field] = &[
     field(
         "default",
         "メイン",
-        "メインのエージェントのプリセット",
+        "メインのエージェントのモデル（「モデル」に登録した名前）",
         Kind::Text,
     ),
     field(
         "delegate",
         "サブエージェント",
-        "delegate_task のサブエージェントのプリセット",
+        "delegate_task のサブエージェントのモデル",
         Kind::Text,
     ),
     field(
         "review",
         "レビュー",
-        "review_changes のレビュー担当のプリセット",
+        "review_changes のレビュー担当のモデル",
         Kind::Text,
     ),
     detail(
         "approval",
         "承認",
-        "approval_mode = auto の判定役のプリセット（approval_model より優先）",
+        "approval_mode = auto の判定役のモデル（approval_model より優先）",
         Kind::Text,
     ),
     detail(
         "triage",
         "振り分け",
-        "自動化のイベントを振り分けるプリセット（省略時は承認と同じモデル）",
+        "自動化のイベントを振り分けるモデル（省略時は承認と同じモデル）",
         Kind::Text,
     ),
 ];
@@ -237,7 +237,7 @@ const AGENT: &[Field] = &[
     ),
     field(
         "roles",
-        "役割ごとのプリセット",
+        "役割ごとのモデル",
         "",
         Kind::Table { fields: ROLES },
     ),
@@ -286,18 +286,22 @@ const PROVIDER: &[Field] = connection_fields!(
     ),
 );
 
-const PRESET: &[Field] = &[
-    field("description", "説明", "", Kind::Text),
-    field("provider", "接続先", "", Kind::Text),
-    field("model", "モデル", "", Kind::Text),
+const MODEL: &[Field] = &[
+    field(
+        "provider",
+        "接続先",
+        "このモデルを動かす接続先の名前。空欄はそのとき使っている接続先（名前を「モデル名@接続先」にしたときは空欄のまま）",
+        Kind::Text,
+    ),
     field(
         "reasoning_effort",
         "推論の強さ",
-        "",
+        "このモデルの既定の強さ。[agent] の推論の強さより優先します",
         Kind::Choice {
             options: REASONING_EFFORTS,
         },
     ),
+    field("description", "説明", "", Kind::Text),
 ];
 
 const CHECK: &[Field] = &[
@@ -310,7 +314,7 @@ const CHECK: &[Field] = &[
 /// What an unattended run may do: the `run` of a rule and of `[webhook]`.
 const RUN: &[Field] = &[
     field("workspace", "作業フォルダ", "相対パスは設定ファイルのフォルダから。空欄は作業フォルダなし", Kind::Text),
-    field("preset", "プリセット", "", Kind::Text),
+    field("preset", "登録したモデル", "「モデル」に登録した名前。接続先・モデル・推論の強さはその上に重なります", Kind::Text),
     field("provider", "接続先", "", Kind::Text),
     field("model", "モデル", "", Kind::Text),
     field("reasoning_effort", "推論の強さ", "", Kind::Choice { options: REASONING_EFFORTS }),
@@ -638,8 +642,8 @@ pub(super) const LEGACY_API: &[Field] = &[field("api", "", "", Kind::Table { fie
 /// Every table of the config file, in the order the page shows them.
 pub const SCHEMA: &[Field] = &[
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
-    field("providers", "接続先", "モデルにつなぐ先。api は、ほかを選ばないときに使う接続先です。--provider・/provider・プリセットで選びます", Kind::Named { fields: PROVIDER }),
-    field("presets", "プリセット", "接続先・モデル・推論の強さの組", Kind::Named { fields: PRESET }),
+    field("providers", "接続先", "モデルにつなぐ先。api は、ほかを選ばないときに使う接続先です。--provider・/provider と「モデル」の接続先で選びます", Kind::Named { fields: PROVIDER }),
+    field("models", "モデル", "使うモデルと、その接続先・推論の強さ。名前はモデルの名前で、セッションや役割はこの名前で選びます。同じモデルを接続先ごとに登録するときは「モデル名@接続先」と書きます", Kind::Named { fields: MODEL }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
     field("history", "会話の履歴（chronotope）", "会話の原文を chronotope に保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
