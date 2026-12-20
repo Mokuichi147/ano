@@ -101,10 +101,19 @@ impl Server {
         saved: Option<&std::path::Path>,
         configure: impl FnOnce(&mut Harness),
     ) -> Self {
-        let config = AppConfig::parse(&format!(
+        let config = format!(
             "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[presets.quick]\nprovider = 'fake'\nmodel = 'quick-model'"
-        ))
-        .unwrap();
+        );
+        Self::start_configured(&config, saved, configure).await
+    }
+
+    /// A server with the settings `config`, keeping sessions in `saved`.
+    async fn start_configured(
+        config: &str,
+        saved: Option<&std::path::Path>,
+        configure: impl FnOnce(&mut Harness),
+    ) -> Self {
+        let config = AppConfig::parse(config).unwrap();
         let registry = ToolRegistry::new();
         registry
             .register(
@@ -775,6 +784,148 @@ async fn saved_sessions_survive_a_restart() {
         .await
         .unwrap();
     assert!(!saved.path().join("default").join(&id).exists());
+}
+
+/// Settings whose `default` preset uses `default_api` and whose `other`
+/// preset uses `other_api`, when there is one.
+fn two_endpoints(default_api: &str, other_api: Option<&str>) -> String {
+    let mut config = format!(
+        "[agent]\nprovider = 'first'\n[providers.first]\nbase_url = '{default_api}'\nmodel = 'first-model'\nstream = false\nmax_retries = 0\n"
+    );
+    if let Some(other_api) = other_api {
+        config.push_str(&format!(
+            "[providers.second]\nbase_url = '{other_api}'\nmodel = 'second-model'\nstream = false\nmax_retries = 0\n[presets.other]\nprovider = 'second'\n"
+        ));
+    }
+    config
+}
+
+/// A saved session with one turn, made on a server with `config` in
+/// `preset`, working in a folder under `saved`; the server is stopped
+/// before this returns.
+async fn saved_session(config: &str, saved: &std::path::Path, preset: Option<&str>) -> String {
+    let server = Server::start_configured(config, Some(saved), |_| {}).await;
+    let mut body = json!({"workspace": saved});
+    if let Some(preset) = preset {
+        body["preset"] = json!(preset);
+    }
+    let created = server.post("/api/sessions", body).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = created.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": "hello"}),
+        )
+        .await;
+    server.wait_for(&id, "turn_finished", 1).await;
+    close_sessions(&server.state).await;
+    id
+}
+
+/// The session `id` is open on `server` with `preset`, and goes on with
+/// its conversation.
+async fn continues(server: &Server, id: &str, preset: &str, endpoint: &str) {
+    let session = server
+        .state
+        .session(id)
+        .unwrap_or_else(|| panic!("session {id} was not restored"));
+    let status = serde_json::to_value(session.status()).unwrap();
+    assert_eq!(status["preset"], preset);
+    assert_eq!(status["endpoint"], endpoint);
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": "again"}),
+        )
+        .await;
+    let events = server.wait_for(id, "turn_finished", 1).await;
+    let finished = events.last().unwrap();
+    assert_eq!(finished["error"], Value::Null, "{finished}");
+    assert_eq!(finished["usage"]["responses"], 2);
+}
+
+/// A session switched to a preset on another endpoint is open again after
+/// a restart.
+#[tokio::test]
+async fn a_session_switched_to_another_endpoint_survives_a_restart() {
+    let (first, second) = (
+        fake_api(Arc::new(Notify::new())).await,
+        fake_api(Arc::new(Notify::new())).await,
+    );
+    let config = two_endpoints(&first, Some(&second));
+    let saved = tempfile::tempdir().unwrap();
+    let id = saved_session(&config, saved.path(), None).await;
+    {
+        let server = Server::start_configured(&config, Some(saved.path()), |_| {}).await;
+        let switched = server
+            .post(
+                &format!("/api/sessions/{id}/preset"),
+                json!({"preset": "other"}),
+            )
+            .await;
+        assert_eq!(switched.status(), StatusCode::OK);
+        close_sessions(&server.state).await;
+    }
+    let server = Server::start_configured(&config, Some(saved.path()), |_| {}).await;
+    continues(&server, &id, "other", &second).await;
+}
+
+/// When the settings move a session's preset to another endpoint, the
+/// session follows it there after the restart instead of disappearing.
+#[tokio::test]
+async fn a_session_follows_its_preset_to_another_endpoint() {
+    let (first, second, third) = (
+        fake_api(Arc::new(Notify::new())).await,
+        fake_api(Arc::new(Notify::new())).await,
+        fake_api(Arc::new(Notify::new())).await,
+    );
+    let saved = tempfile::tempdir().unwrap();
+    let other = saved_session(
+        &two_endpoints(&first, Some(&second)),
+        saved.path(),
+        Some("other"),
+    )
+    .await;
+    let default = saved_session(&two_endpoints(&first, Some(&second)), saved.path(), None).await;
+
+    // `other` moves to the third endpoint, `default` to the second.
+    let server = Server::start_configured(
+        &two_endpoints(&second, Some(&third)),
+        Some(saved.path()),
+        |_| {},
+    )
+    .await;
+    continues(&server, &other, "other", &third).await;
+    continues(&server, &default, "default", &second).await;
+}
+
+/// A session whose preset was removed from the settings continues with
+/// `default`, and keeps that.
+#[tokio::test]
+async fn a_session_whose_preset_was_removed_continues_with_the_default() {
+    let (first, second) = (
+        fake_api(Arc::new(Notify::new())).await,
+        fake_api(Arc::new(Notify::new())).await,
+    );
+    let saved = tempfile::tempdir().unwrap();
+    let id = saved_session(
+        &two_endpoints(&first, Some(&second)),
+        saved.path(),
+        Some("other"),
+    )
+    .await;
+    let config = two_endpoints(&first, None);
+    {
+        let server = Server::start_configured(&config, Some(saved.path()), |_| {}).await;
+        continues(&server, &id, "default", &first).await;
+        close_sessions(&server.state).await;
+    }
+    let server = Server::start_configured(&config, Some(saved.path()), |_| {}).await;
+    assert!(server.state.session(&id).is_some());
 }
 
 /// The page reads the feed and rates its items; without a feed, the list

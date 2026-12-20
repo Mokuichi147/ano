@@ -81,6 +81,31 @@ impl Session {
         Ok(session)
     }
 
+    /// `open`, continuing with `choice` on `binding`'s endpoint. A
+    /// conversation saved with another endpoint, and otherwise the same
+    /// binding, moves to this one, as `switch_model` moves it.
+    pub fn open_moving(
+        path: impl AsRef<Path>,
+        binding: &SessionBinding,
+        recover: bool,
+        choice: &ModelChoice,
+    ) -> Result<Self> {
+        let path = path.as_ref();
+        let mut opened = binding.clone();
+        if let Ok(saved) = Self::inspect(path).map(|data| data.binding) {
+            let moved = SessionBinding {
+                endpoint: binding.endpoint.clone(),
+                ..saved.clone()
+            };
+            if moved == *binding {
+                opened.endpoint = saved.endpoint;
+            }
+        }
+        let mut session = Self::open(path, opened, recover)?;
+        session.switch_model(choice, &binding.endpoint)?;
+        Ok(session)
+    }
+
     pub fn inspect(path: impl AsRef<Path>) -> Result<SessionData> {
         let file = File::open(path.as_ref())
             .with_context(|| format!("failed to open session {}", path.as_ref().display()))?;
