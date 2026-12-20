@@ -32,7 +32,7 @@ toml_edit = "0.22"
 # The app's screens. naui's iOS backend is not on crates.io yet, so it comes
 # from naui's repository at a fixed commit.
 ano-web-ui = { path = "../web-ui" }
-naui = { git = "https://github.com/Mokuichi147/naui", rev = "c9a3c00ff00379abf422d5dddca3c6cf4c8721b8" }
+naui = { git = "https://github.com/Mokuichi147/naui", rev = "aa6a258eab88120d8f0bced20247011525543700" }
 
 [dev-dependencies]
 tempfile = "3.13"

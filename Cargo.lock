@@ -2424,7 +2424,7 @@ dependencies = [
 [[package]]
 name = "naui"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "naui-core",
  "naui-gtk",
@@ -2437,12 +2437,12 @@ dependencies = [
 [[package]]
 name = "naui-core"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 
 [[package]]
 name = "naui-gtk"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -2453,7 +2453,7 @@ dependencies = [
 [[package]]
 name = "naui-ios"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2473,7 +2473,7 @@ dependencies = [
 [[package]]
 name = "naui-macos"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2491,7 +2491,7 @@ dependencies = [
 [[package]]
 name = "naui-markdown"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "naui",
  "pulldown-cmark",
@@ -2501,7 +2501,7 @@ dependencies = [
 [[package]]
 name = "naui-web"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "js-sys",
  "naui-core",
@@ -2512,7 +2512,7 @@ dependencies = [
 [[package]]
 name = "naui-windows"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "flate2",
  "naui-core",
@@ -2526,7 +2526,7 @@ dependencies = [
 [[package]]
 name = "naui-winui3"
 version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=c9a3c00ff00379abf422d5dddca3c6cf4c8721b8#c9a3c00ff00379abf422d5dddca3c6cf4c8721b8"
+source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
 dependencies = [
  "windows",
  "windows-collections",
