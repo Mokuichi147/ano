@@ -8,11 +8,15 @@
 
 use crate::{api, app::App};
 use naui::{
-    Align, ComboBox, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing, Stack,
-    TextArea, TextColor, TextInput, TextStyle,
+    Align, ComboBox, Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextInput,
+    TextStyle,
 };
 use serde_json::{json, Map, Value};
-use std::{cell::RefCell, collections::HashSet, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+};
 
 /// The id of the user's first character.
 pub const FIRST: &str = "main";
@@ -107,15 +111,16 @@ pub fn character_box(app: &App, current: &str) -> naui::Result<Option<(ComboBox,
     Ok(Some((combo, ids)))
 }
 
-/// The settings page's part for the characters: each folds open to change
-/// it, and the last makes a new one. Saved with the page's own button.
+/// The settings page's part for the characters, laid out as the file's
+/// named tables are: a folded section with a folded entry for each
+/// character, and a name to add one. Saved with the page's own button.
 pub struct Editor {
     app: Rc<App>,
     holder: Stack,
-    /// The characters shown, the new one last, once read.
+    /// The characters shown and added, once read.
     forms: RefCell<Vec<Rc<Form>>>,
-    /// The ids of the characters open, `new` for the new one; kept when
-    /// they are shown again.
+    /// What is open: [`SECTION`] and the ids of characters; kept when they
+    /// are shown again.
     open: RefCell<HashSet<String>>,
     /// Tell the page what happened, under its buttons.
     status: Say,
@@ -123,6 +128,9 @@ pub struct Editor {
 
 /// Say something on the settings page, in a color.
 type Say = Box<dyn Fn(&str, TextColor)>;
+
+/// The key of the section, among what is open.
+const SECTION: &str = "";
 
 impl Editor {
     /// Show the characters in `holder`, saying on the page through
@@ -141,11 +149,14 @@ impl Editor {
         })
     }
 
-    /// Read the characters and show them, `chosen` (an id, or `new`) open
-    /// as well as those open before.
+    /// Read the characters and show them, the section and `chosen` (an id,
+    /// or `new` for none) open when it is given, as well as what was open
+    /// before.
     pub fn show(self: &Rc<Self>, chosen: Option<String>) {
         if let Some(chosen) = chosen {
-            self.open.borrow_mut().insert(chosen);
+            let mut open = self.open.borrow_mut();
+            open.insert(SECTION.to_string());
+            open.insert(chosen);
         }
         let this = Rc::clone(self);
         self.app.spawn(async move {
@@ -160,53 +171,64 @@ impl Editor {
         });
     }
 
-    /// Save the characters that changed. Whether one was saved; why not,
-    /// when one could not be.
+    /// Save what changed: remove, change and make characters. Whether
+    /// something was saved; why not, when it could not be.
     pub async fn store(self: &Rc<Self>) -> Result<bool, String> {
         let forms = self.forms.borrow().clone();
-        let mut saved_any = false;
-        for form in forms {
-            let change = form.change();
-            if change == form.read {
-                continue;
-            }
-            if change["name"].as_str().is_none_or(str::is_empty) {
-                // A new one left empty is not one to make.
-                if form.id.is_none() && change["soul"].as_str().is_none_or(str::is_empty) {
-                    continue;
-                }
+        // Checked first, so that nothing is half saved for a missing name.
+        for form in &forms {
+            if !form.removed.get() && form.change()["name"].as_str().is_none_or(str::is_empty) {
                 return Err("キャラクターの名前を入力してください".to_string());
             }
-            let saved = match &form.id {
-                Some(id) => api::put_detailed(&format!("/api/characters/{id}"), &change).await,
-                None => api::post_detailed("/api/characters", &change).await,
-            }
-            .map_err(|(error, _)| error)?;
-            // A new one stays open, as one to change.
-            if form.id.is_none() {
-                let mut open = self.open.borrow_mut();
-                open.remove(NEW);
-                if let Some(id) = saved["id"].as_str() {
-                    open.insert(id.to_string());
-                }
-            }
-            saved_any = true;
         }
-        if saved_any {
+        let mut saved = false;
+        for form in forms {
+            let saving = match (&form.id, form.removed.get()) {
+                (Some(id), true) => api::delete(&format!("/api/characters/{id}"))
+                    .await
+                    .map(|_| Value::Null),
+                (None, true) => continue,
+                (Some(id), false) => {
+                    let change = form.change();
+                    if change == form.read {
+                        continue;
+                    }
+                    api::put_detailed(&format!("/api/characters/{id}"), &change)
+                        .await
+                        .map_err(|(error, _)| error)
+                }
+                (None, false) => api::post_detailed("/api/characters", &form.change())
+                    .await
+                    .map_err(|(error, _)| error),
+            };
+            let done = saving?;
+            // One made stays open, as one to change.
+            if let Some(id) = done["id"].as_str() {
+                self.open.borrow_mut().insert(id.to_string());
+            }
+            saved = true;
+        }
+        if saved {
             // The sidebar's refresh puts the voice into effect.
             self.app.clone().refresh_sidebar().await;
             self.show(None);
         }
-        Ok(saved_any)
+        Ok(saved)
+    }
+
+    /// Say that there is something to save.
+    fn changed(&self) {
+        (self.status)("未保存の変更があります", TextColor::Warning);
     }
 }
 
 struct Form {
-    editor: std::rc::Weak<Editor>,
     /// The character changed here; `None` for one to make.
     id: Option<String>,
     /// What the fields held when shown, to tell whether they changed.
     read: Value,
+    /// Removed on the page, to be removed on saving.
+    removed: Cell<bool>,
     name: TextInput,
     soul: TextArea,
     model: ComboBox,
@@ -221,7 +243,6 @@ fn editor(this: &Rc<Editor>, read: Result<Value, String>, options: &Value) -> na
     let app = &this.app;
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
-    page.set_spacing(8.0);
     page.set_align(Align::Fill);
     let read = match read {
         Ok(read) => read,
@@ -244,105 +265,153 @@ fn editor(this: &Rc<Editor>, read: Result<Value, String>, options: &Value) -> na
         return Ok(page);
     }
     let characters = read["characters"].as_array().cloned().unwrap_or_default();
-    // With none yet, the new one is what there is to do.
-    if characters.is_empty() {
-        this.open.borrow_mut().insert(NEW.to_string());
+    let inner = ui.stack(Orientation::Vertical)?;
+    inner.set_spacing(6.0);
+    inner.set_padding(Padding::all(8.0));
+    inner.set_align(Align::Fill);
+    for character in &characters {
+        inner.append(&entry(this, character, options)?);
     }
-    for character in characters.iter().map(Some).chain([None]) {
-        let key = character
-            .and_then(|character| character["id"].as_str())
-            .unwrap_or(NEW)
-            .to_string();
-        let title = match character {
-            Some(character) => character["name"].as_str().unwrap_or_default().to_string(),
-            None => "＋ 新しいキャラクター".to_string(),
-        };
-        let expander = ui.expander(&title)?;
-        expander.set_sizing(Sizing::fill_width());
-        let (inner, form) = fields(this, character, options)?;
-        expander.set_child(&inner);
-        expander.set_expanded(this.open.borrow().contains(&key));
-        let editor = Rc::downgrade(this);
-        expander.on_toggle(move |open| {
-            if let Some(editor) = editor.upgrade() {
-                let mut shown = editor.open.borrow_mut();
-                if open {
-                    shown.insert(key.clone());
-                } else {
-                    shown.remove(&key);
-                }
+    // Added here and made on saving.
+    let added = ui.stack(Orientation::Vertical)?;
+    added.set_spacing(6.0);
+    added.set_align(Align::Fill);
+    inner.append(&added);
+    let add = ui.stack(Orientation::Horizontal)?;
+    add.set_spacing(8.0);
+    add.set_align(Align::Center);
+    let name = ui.text_input("")?;
+    name.set_placeholder("新しい名前");
+    name.set_accessible_label(Some("追加するキャラクターの名前"));
+    name.set_sizing(Sizing::fill_width().max_width(280.0));
+    let button = ui.button("追加")?;
+    add.append(&name);
+    add.append(&button);
+    inner.append(&add);
+    button.on_click({
+        let (editor, options) = (Rc::downgrade(this), options.clone());
+        move || {
+            let Some(editor) = editor.upgrade() else {
+                return;
+            };
+            let new = name.text().trim().to_string();
+            if new.is_empty() {
+                (editor.status)("追加する名前を入力してください", TextColor::Danger);
+                return;
             }
-        });
-        // In a frame, as the settings' sections are.
-        let frame = ui.group("")?;
-        frame.set_padding(Padding::all(4.0));
-        frame.set_child(&expander);
-        page.append(&frame);
-        this.forms.borrow_mut().push(form);
-    }
+            match entry(&editor, &json!({ "name": new }), &options) {
+                Ok(shown) => {
+                    added.append(&shown);
+                    name.set_text("");
+                    editor.changed();
+                }
+                Err(error) => crate::platform::log_error(&error.to_string()),
+            }
+        }
+    });
+    page.append(&framed(
+        app,
+        &folded(this, "キャラクター", SECTION.to_string(), &inner)?,
+    )?);
     Ok(page)
 }
 
-/// The fields of `character`, or of a new one when it is `None`.
-fn fields(
-    this: &Rc<Editor>,
-    character: Option<&Value>,
-    options: &Value,
-) -> naui::Result<(Stack, Rc<Form>)> {
+/// `content` folded under `title`, open while `key` is among what is open.
+fn folded(this: &Rc<Editor>, title: &str, key: String, content: &Stack) -> naui::Result<Stack> {
+    let ui = &this.app.ui;
+    let wrapper = ui.stack(Orientation::Vertical)?;
+    wrapper.set_align(Align::Fill);
+    let expander = ui.expander(title)?;
+    expander.set_sizing(Sizing::fill_width());
+    expander.set_child(content);
+    expander.set_expanded(this.open.borrow().contains(&key));
+    let editor = Rc::downgrade(this);
+    expander.on_toggle(move |open| {
+        if let Some(editor) = editor.upgrade() {
+            let mut shown = editor.open.borrow_mut();
+            if open {
+                shown.insert(key.clone());
+            } else {
+                shown.remove(&key);
+            }
+        }
+    });
+    wrapper.append(&expander);
+    Ok(wrapper)
+}
+
+/// `content` in a frame of its own, as the settings' sections are.
+fn framed(app: &App, content: &Stack) -> naui::Result<Stack> {
+    let frame = app.ui.group("")?;
+    frame.set_padding(Padding::all(4.0));
+    frame.set_child(content);
+    let outer = app.ui.stack(Orientation::Vertical)?;
+    outer.set_align(Align::Fill);
+    outer.append(&frame);
+    Ok(outer)
+}
+
+/// The folded entry of `character`; one without an id is one to make,
+/// shown open.
+fn entry(this: &Rc<Editor>, character: &Value, options: &Value) -> naui::Result<Stack> {
     let app = &this.app;
     let ui = &app.ui;
-    let page = ui.stack(Orientation::Vertical)?;
-    page.set_spacing(10.0);
-    page.set_align(Align::Fill);
-    page.set_padding(Padding::all(8.0));
-    let character = character.cloned().unwrap_or(Value::Null);
+    let inner = ui.stack(Orientation::Vertical)?;
+    inner.set_spacing(10.0);
+    inner.set_padding(Padding::all(8.0));
+    inner.set_align(Align::Fill);
     let field = |label: &str| -> naui::Result<()> {
         let label = ui.label(label)?;
         label.set_style(TextStyle::Heading);
-        page.append(&label);
+        inner.append(&label);
         Ok(())
     };
+    let title = character["name"].as_str().unwrap_or_default().to_string();
     field("名前")?;
-    let name = ui.text_input(character["name"].as_str().unwrap_or_default())?;
+    let name = ui.text_input(&title)?;
     name.set_placeholder("例: ミラ");
-    page.append(&name);
+    inner.append(&name);
     field("人柄と話し方")?;
     let soul = ui.text_area(character["soul"].as_str().unwrap_or_default())?;
     soul.set_sizing(Sizing::fill_width().min_height(160.0));
     soul.set_placeholder("例: 明るく、短く話す。敬語は使わない。");
-    page.append(&soul);
+    inner.append(&soul);
     field("モデル")?;
     let (model, models) = model_choice(
         app,
         options,
         character["model"].as_str().unwrap_or_default(),
     )?;
-    page.append(&model);
+    inner.append(&model);
     #[cfg(target_os = "ios")]
     let voice = {
         field("声")?;
         let voice =
             crate::device::VoiceChoice::new(app, character["voice"].as_str().unwrap_or_default())?;
-        page.append(voice.widget());
+        inner.append(voice.widget());
         voice
     };
     let id = character["id"].as_str().map(str::to_string);
     // The first character stays: runs that choose none talk as it.
-    let remove = match id.as_deref() {
-        Some(id) if id != FIRST => {
-            let remove = ui.button("このキャラクターを削除")?;
-            // As wide as its text, as the page's buttons are.
-            let row = ui.flow()?;
-            row.append(&remove);
-            page.append(&row);
-            Some(remove)
-        }
-        _ => None,
+    let remove = if id.as_deref() == Some(FIRST) {
+        None
+    } else {
+        let actions = ui.stack(Orientation::Horizontal)?;
+        let remove = ui.button(&format!("「{title}」を削除"))?;
+        remove.set_tooltip(Some("保存すると削除されます"));
+        actions.append(&remove);
+        inner.append(&actions);
+        Some(remove)
     };
+    let key = id.clone().unwrap_or_else(|| NEW.to_string());
+    if id.is_none() {
+        this.open.borrow_mut().insert(key.clone());
+    }
+    let shown = framed(app, &folded(this, &title, key, &inner)?)?;
     let mut form = Form {
-        editor: Rc::downgrade(this),
         id,
         read: Value::Null,
+        removed: Cell::new(false),
         name,
         soul,
         model,
@@ -350,14 +419,17 @@ fn fields(
         #[cfg(target_os = "ios")]
         voice,
     };
-    form.read = form.change();
+    // One to make has nothing to compare with.
+    if form.id.is_some() {
+        form.read = form.change();
+    }
     let form = Rc::new(form);
     // A change is saved with the page's button, which says so.
     let changed = {
         let editor = Rc::downgrade(this);
         move || {
             if let Some(editor) = editor.upgrade() {
-                (editor.status)("未保存の変更があります", TextColor::Warning);
+                editor.changed();
             }
         }
     };
@@ -379,11 +451,15 @@ fn fields(
         move |_| changed()
     });
     if let Some(remove) = remove {
-        let name = character["name"].as_str().unwrap_or_default().to_string();
-        let form = Rc::clone(&form);
-        remove.on_click(move || form.confirm_remove(&name));
+        let (form, shown) = (Rc::clone(&form), shown.clone());
+        remove.on_click(move || {
+            form.removed.set(true);
+            shown.set_visible(false);
+            changed();
+        });
     }
-    Ok((page, form))
+    this.forms.borrow_mut().push(form);
+    Ok(shown)
 }
 
 /// A choice of the character's model: the default first, then the models
@@ -439,45 +515,5 @@ impl Form {
         #[cfg(target_os = "ios")]
         change.insert("voice".into(), json!(self.voice.chosen()));
         Value::Object(change)
-    }
-
-    /// Ask, then remove the character. Its sessions go on as the first one
-    /// when they open again.
-    fn confirm_remove(self: &Rc<Self>, name: &str) {
-        let (Some(id), Some(editor)) = (self.id.clone(), self.editor.upgrade()) else {
-            return;
-        };
-        let Ok(dialog) = editor.app.ui.dialog(&format!("「{name}」を削除しますか？"))
-        else {
-            return;
-        };
-        dialog.set_message(
-            "元に戻せません。このキャラクターで話していたセッションは、次に開くときから最初のキャラクターで続きます。",
-        );
-        dialog.set_buttons(DialogButtons::new().primary("削除").cancel("キャンセル"));
-        let editor = Rc::downgrade(&editor);
-        dialog.on_response(move |response| {
-            let Some(editor) = editor.upgrade() else {
-                return;
-            };
-            if response != DialogResponse::Primary {
-                return;
-            }
-            let id = id.clone();
-            editor.app.clone().spawn(async move {
-                match api::delete(&format!("/api/characters/{id}")).await {
-                    Ok(_) => {
-                        editor.app.clone().refresh_sidebar().await;
-                        (editor.status)("削除しました", TextColor::Success);
-                        editor.show(None);
-                    }
-                    Err(error) => (editor.status)(
-                        &format!("削除できませんでした: {error}"),
-                        TextColor::Danger,
-                    ),
-                }
-            });
-        });
-        dialog.open();
     }
 }
