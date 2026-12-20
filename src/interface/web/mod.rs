@@ -749,6 +749,8 @@ struct CharacterChange {
     soul: Option<String>,
     /// The name of a voice of the device; "" for the device's own setting.
     voice: Option<String>,
+    /// The name a model is chosen by; "" for the default.
+    model: Option<String>,
 }
 
 async fn update_character(
@@ -761,12 +763,26 @@ async fn update_character(
             "the character is disabled; turn on [character] in the settings",
         );
     };
+    // `default` is the default's own name.
+    let mut change = change;
+    if change.model.as_deref().map(str::trim) == Some(DEFAULT_PRESET) {
+        change.model = Some(String::new());
+    }
+    if let Some(name) = change.model.as_deref().map(str::trim) {
+        if !name.is_empty() && state.config.preset(name).is_err() {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                &format!("no model is named '{name}'; register it under [models] in the settings"),
+            );
+        }
+    }
     let user = state.user.clone();
     let update = crate::domain::character::CharacterUpdate {
         name: change.name,
         tagline: change.tagline,
         soul: change.soul,
         voice: change.voice,
+        model: change.model,
     };
     match tokio::task::spawn_blocking(move || store.update(&user, &update)).await {
         Ok(Ok((character, _))) => {

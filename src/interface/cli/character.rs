@@ -37,6 +37,10 @@ enum CharacterCommand {
         /// its voices; "" leaves it to the app's own setting.
         #[arg(long)]
         voice: Option<String>,
+        /// The model the conversations with the character use in ano web and
+        /// the app, by the name it is chosen by; "" for the default.
+        #[arg(long)]
+        model: Option<String>,
     },
 }
 
@@ -59,6 +63,9 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                     if !character.voice.is_empty() {
                         println!("voice: {}", character.voice);
                     }
+                    if !character.model.is_empty() {
+                        println!("model: {}", character.model);
+                    }
                     if !character.soul.is_empty() {
                         println!("\n{}", character.soul);
                     }
@@ -76,6 +83,7 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
             soul,
             soul_file,
             voice,
+            model,
         } => {
             let soul = match soul_file {
                 Some(file) => {
@@ -86,6 +94,21 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                 }
                 None => soul,
             };
+            // `default` is the default's own name.
+            let model = model.map(|name| {
+                if name.trim() == crate::config::DEFAULT_PRESET {
+                    String::new()
+                } else {
+                    name
+                }
+            });
+            if let Some(name) = model.as_deref().map(str::trim) {
+                if !name.is_empty() && config.preset(name).is_err() {
+                    anyhow::bail!(
+                        "no model or preset is named '{name}'; register it under [models]"
+                    );
+                }
+            }
             let (character, saved) = store.update(
                 user,
                 &CharacterUpdate {
@@ -93,6 +116,7 @@ pub(super) fn run(config: &AppConfig, user: &str, args: CharacterArgs) -> Result
                     tagline,
                     soul,
                     voice,
+                    model,
                 },
             )?;
             println!(

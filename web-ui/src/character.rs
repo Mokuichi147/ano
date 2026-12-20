@@ -1,12 +1,12 @@
-//! The character's page, from the sidebar: the name, tagline, and soul the
-//! agent takes on, and in the iOS app the voice its replies are read aloud
+//! The character's page, from the sidebar: the name and soul the agent
+//! takes on, the model its new sessions use, and in the iOS app the voice its replies are read aloud
 //! in. A change is saved with `PUT /api/character`, which keeps what it
 //! leaves out, so the browser, which has no voices, keeps the app's.
 
 use crate::{api, app::App};
 use naui::{
-    Align, Button, Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextInput,
-    TextStyle,
+    Align, Button, ComboBox, Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor,
+    TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::rc::Rc;
@@ -25,7 +25,8 @@ pub fn show(app: &Rc<App>) {
     let app = Rc::clone(app);
     app.clone().spawn(async move {
         let read = api::get("/api/character").await;
-        let page = page(&app, read);
+        let options = app.options().await.map(|options| (*options).clone());
+        let page = page(&app, read, &options.unwrap_or_default());
         app.show_page(KEY.to_string(), page);
     });
 }
@@ -33,15 +34,18 @@ pub fn show(app: &Rc<App>) {
 struct Form {
     app: Rc<App>,
     name: TextInput,
-    tagline: TextInput,
     soul: TextArea,
+    model: ComboBox,
+    /// The model of each item of `model`; "" for the default.
+    models: Vec<String>,
     #[cfg(target_os = "ios")]
     voice: crate::device::VoiceChoice,
     save: Button,
     status: Label,
 }
 
-fn page(app: &Rc<App>, read: Result<Value, String>) -> naui::Result<Stack> {
+/// `options` is what `/api/options` says: the models to choose from.
+fn page(app: &Rc<App>, read: Result<Value, String>, options: &Value) -> naui::Result<Stack> {
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
     page.set_spacing(10.0);
@@ -86,15 +90,23 @@ fn page(app: &Rc<App>, read: Result<Value, String>) -> naui::Result<Stack> {
     let name = ui.text_input(character["name"].as_str().unwrap_or_default())?;
     name.set_placeholder("例: ミラ");
     page.append(&name);
-    field("ひとこと")?;
-    let tagline = ui.text_input(character["tagline"].as_str().unwrap_or_default())?;
-    tagline.set_placeholder("例: 好奇心旺盛な相棒");
-    page.append(&tagline);
     field("人柄と話し方")?;
     let soul = ui.text_area(character["soul"].as_str().unwrap_or_default())?;
     soul.set_sizing(Sizing::fill_width().min_height(160.0));
     soul.set_placeholder("例: 明るく、短く話す。敬語は使わない。");
     page.append(&soul);
+    field("モデル")?;
+    page.append(&note(
+        app,
+        "このキャラクターと話す新しいセッションで使うモデルです。入力欄の下でモデルを選んだセッションは、そちらを使います。",
+        TextColor::Secondary,
+    )?);
+    let (model, models) = model_choice(
+        app,
+        options,
+        character["model"].as_str().unwrap_or_default(),
+    )?;
+    page.append(&model);
     #[cfg(target_os = "ios")]
     let voice = {
         field("声")?;
@@ -120,8 +132,9 @@ fn page(app: &Rc<App>, read: Result<Value, String>) -> naui::Result<Stack> {
     let form = Rc::new(Form {
         app: Rc::clone(app),
         name,
-        tagline,
         soul,
+        model,
+        models,
         #[cfg(target_os = "ios")]
         voice,
         save: save.clone(),
@@ -132,6 +145,37 @@ fn page(app: &Rc<App>, read: Result<Value, String>) -> naui::Result<Stack> {
         form.app.clone().spawn(async move { form.save().await });
     });
     Ok(page)
+}
+
+/// A choice of the character's model: the default first, then the models
+/// of the settings, with `current` at the end when the settings lost it.
+/// Returns the choice and the model of each item ("" for the default).
+fn model_choice(
+    app: &App,
+    options: &Value,
+    current: &str,
+) -> naui::Result<(ComboBox, Vec<String>)> {
+    let mut names = crate::chat::preset_names(options);
+    let mut labels = crate::chat::preset_labels(&names);
+    let default = options["default_preset"]["summary"]
+        .as_str()
+        .unwrap_or_default();
+    labels[0] = if default.is_empty() {
+        "既定".to_string()
+    } else {
+        format!("既定（{default}）")
+    };
+    names[0] = String::new();
+    if !current.is_empty() && !names.iter().any(|name| name == current) {
+        labels.push(format!("{current}（見つかりません）"));
+        names.push(current.to_string());
+    }
+    let combo = app.ui.combo_box()?;
+    let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+    combo.set_items(&label_refs);
+    combo.set_selected(names.iter().position(|name| name == current).unwrap_or(0));
+    combo.set_sizing(Sizing::fill_width());
+    Ok((combo, names))
 }
 
 fn note(app: &App, text: &str, color: TextColor) -> naui::Result<Label> {
@@ -145,7 +189,12 @@ impl Form {
     async fn save(&self) {
         let mut change = Map::new();
         change.insert("name".into(), json!(self.name.text()));
-        change.insert("tagline".into(), json!(self.tagline.text()));
+        let model = self
+            .model
+            .selected()
+            .and_then(|index| self.models.get(index).cloned())
+            .unwrap_or_default();
+        change.insert("model".into(), json!(model));
         change.insert("soul".into(), json!(self.soul.text()));
         #[cfg(target_os = "ios")]
         change.insert("voice".into(), json!(self.voice.chosen()));

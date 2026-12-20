@@ -1132,10 +1132,38 @@ async fn the_character_is_read_and_changed_with_its_voice() {
         .unwrap();
     assert_eq!(
         read().await["character"],
-        json!({"name": "Luna", "tagline": "A partner.", "soul": "Calm.", "voice": "mira"})
+        json!({"name": "Luna", "tagline": "A partner.", "soul": "Calm.", "voice": "mira", "model": ""})
     );
     put(json!({"voice": ""})).await.unwrap();
     assert_eq!(read().await["character"]["voice"], "");
+    assert_eq!(
+        put(json!({"model": "missing"})).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+
+    // A new session left to the default talks through the character's
+    // model; one that chose a model keeps it, and so do the sessions started
+    // before the character changed.
+    put(json!({"model": "quick"})).await.unwrap();
+    assert_eq!(read().await["character"]["model"], "quick");
+    let folder = tempfile::tempdir().unwrap();
+    let session: Value = server
+        .post("/api/sessions", json!({"workspace": folder.path()}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["preset"], "quick");
+    assert!(session["model"].as_str().unwrap().contains("quick-model"));
+    put(json!({"model": "default"})).await.unwrap();
+    assert_eq!(read().await["character"]["model"], "");
+    let session: Value = server
+        .post("/api/sessions", json!({"workspace": folder.path()}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(session["preset"], "default");
     for invalid in [json!({"name": " "}), json!({"color": "red"})] {
         let status = put(invalid.clone()).await.unwrap().status();
         assert!(status.is_client_error(), "{invalid}: {status}");

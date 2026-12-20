@@ -134,7 +134,8 @@ impl CharacterStore {
     fn save_locked(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
         // Fields are public, so check the limits again before they persist.
         let character = Character::new(&character.name, &character.tagline, &character.soul)?
-            .with_voice(&character.voice)?;
+            .with_voice(&character.voice)?
+            .with_model(&character.model)?;
         let path = self.path(user)?;
         let created = !path.exists();
         atomic_write(&path, render_soul_file(&character)?.as_bytes(), None)?;
@@ -201,6 +202,7 @@ impl CharacterStore {
             tagline: field("tagline")?,
             soul: field("soul")?,
             voice: None,
+            model: None,
         };
         let (character, saved) = self.update(user, &update)?;
         Ok(json!({
@@ -218,6 +220,8 @@ struct Frontmatter {
     tagline: String,
     #[serde(default)]
     voice: String,
+    #[serde(default)]
+    model: String,
 }
 
 #[derive(Serialize)]
@@ -227,16 +231,20 @@ struct FrontmatterOut<'a> {
     tagline: &'a str,
     #[serde(skip_serializing_if = "str::is_empty")]
     voice: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    model: &'a str,
 }
 
-/// Read a `SOUL.md`: YAML frontmatter with `name`, an optional `tagline`,
-/// and an optional `voice` between `---` lines, then the soul in Markdown.
+/// Read a `SOUL.md`: YAML frontmatter with `name`, and an optional
+/// `tagline`, `voice`, and `model` between `---` lines, then the soul in Markdown.
 /// Other frontmatter fields are accepted and ignored.
 fn parse_soul_file(text: &str) -> Result<Character> {
     let (frontmatter, soul) = split_frontmatter(text, SOUL_FILE)?;
     let frontmatter: Frontmatter = serde_yaml_ng::from_str(&frontmatter)
         .context("the frontmatter needs a string field name (and optionally tagline and voice)")?;
-    Character::new(&frontmatter.name, &frontmatter.tagline, &soul)?.with_voice(&frontmatter.voice)
+    Character::new(&frontmatter.name, &frontmatter.tagline, &soul)?
+        .with_voice(&frontmatter.voice)?
+        .with_model(&frontmatter.model)
 }
 
 fn render_soul_file(character: &Character) -> Result<String> {
@@ -244,6 +252,7 @@ fn render_soul_file(character: &Character) -> Result<String> {
         name: &character.name,
         tagline: &character.tagline,
         voice: &character.voice,
+        model: &character.model,
     })?;
     Ok(format!("---\n{frontmatter}---\n\n{}\n", character.soul))
 }
@@ -391,6 +400,7 @@ mod tests {
             tagline: String::new(),
             soul: "s".repeat(MAX_CHARACTER_SOUL_BYTES + 1),
             voice: String::new(),
+            model: String::new(),
         };
         assert!(store.save("default", &oversized).is_err());
         assert_eq!(store.read("default").unwrap(), None);

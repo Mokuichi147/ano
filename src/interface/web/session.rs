@@ -177,6 +177,12 @@ impl WebSession {
             }
         }
         let restoring = existing.is_some();
+        // A new session left to the default talks through the character's
+        // model. It is kept in the session, so a later change of the
+        // character does not move the sessions already started.
+        if !restoring && request.preset.is_none() {
+            request.preset = character_model(&bench);
+        }
         let (profile, selection) = resolve_profile(&bench, &request)?;
         let choice = selection.choice.clone();
         // Kept as resolved, so a server started elsewhere opens the same
@@ -479,6 +485,28 @@ fn turn_finished(
 
 /// The settings of a session's runs and its model, as `ano chat` resolves
 /// them from its options.
+/// The model the user's character talks through, when it has one that the
+/// settings still have.
+fn character_model(bench: &Workbench<'_>) -> Option<String> {
+    let store = bench.harness.character.as_ref()?;
+    let character = match store.read(bench.user) {
+        Ok(character) => character?,
+        Err(error) => {
+            eprintln!("warning: the character's model is not used: {error:#}");
+            return None;
+        }
+    };
+    let model = character.model;
+    if model.is_empty() {
+        return None;
+    }
+    if let Err(error) = bench.config.preset(&model) {
+        eprintln!("warning: the character's model is not used: {error:#}");
+        return None;
+    }
+    Some(model)
+}
+
 fn resolve_profile(
     bench: &Workbench<'_>,
     request: &NewSession,
