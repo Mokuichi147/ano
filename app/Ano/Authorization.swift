@@ -7,20 +7,27 @@ import UIKit
 @MainActor
 final class Authorization: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
-    /// ユーザーがシートを閉じたとき。
+    /// 開くたびに増やし、前のシートの知らせを見分ける。
+    private var generation = 0
+    /// シートが画面から閉じられずに終わったとき（ユーザーが閉じた、開けなかった）。
     var onCancel: (() -> Void)?
 
     func open(_ url: URL) {
         close()
+        guard anchor() != nil else {
+            onCancel?()
+            return
+        }
+        generation += 1
+        let current = generation
         // 開かないスキーム: 認可のあとはループバックへ戻るので、これで終わることはない。
         let session = ASWebAuthenticationSession(url: url, callback: .customScheme("ano-oauth")) {
-            [weak self] _, error in
+            [weak self] _, _ in
             Task { @MainActor in
-                guard let self, self.session != nil else { return }
+                // 前のシートの知らせが遅れて届いても、今のログインには触れない。
+                guard let self, self.generation == current, self.session != nil else { return }
                 self.session = nil
-                if (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin {
-                    self.onCancel?()
-                }
+                self.onCancel?()
             }
         }
         session.presentationContextProvider = self
@@ -40,12 +47,15 @@ final class Authorization: NSObject, ASWebAuthenticationPresentationContextProvi
         session.cancel()
     }
 
+    private func anchor() -> UIWindow? {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+        return windows.first(where: \.isKeyWindow) ?? windows.first
+    }
+
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated {
-            let windows = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-            return windows.first(where: \.isKeyWindow) ?? windows.first ?? ASPresentationAnchor()
-        }
+        MainActor.assumeIsolated { anchor() ?? ASPresentationAnchor() }
     }
 }

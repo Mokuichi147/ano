@@ -124,6 +124,9 @@ pub struct Settings {
     /// The provider chosen under `[models]`, and the models it listed
     /// last (`None` when it does not list them), to register one.
     models: RefCell<(String, Option<Option<Vec<String>>>)>,
+    /// While an MCP server's OAuth login waits: set it to cancel the login.
+    #[cfg(not(target_arch = "wasm32"))]
+    logging_in: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
 /// Build the page from `settings`, as `/api/settings` returns it.
@@ -225,6 +228,8 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         #[cfg(target_os = "ios")]
         keys: RefCell::new(Default::default()),
         models: RefCell::new((API.into(), None)),
+        #[cfg(not(target_arch = "wasm32"))]
+        logging_in: RefCell::new(None),
     });
     this.load(settings);
     if let Some(holder) = characters {
@@ -1473,7 +1478,7 @@ impl Settings {
         row.set_align(Align::Center);
         let login = ui.button("OAuth でログイン")?;
         login.set_tooltip(Some(
-            "「OAuth」をオンにしたサーバーに使います。設定を保存してから認可のページを開き、許可されたら接続を確かめます。認可が切れたときもここから入り直します",
+            "「OAuth」をオンにしたサーバーに使います。設定を保存してから認可のページを開き、許可されたら接続を確かめます。認可が切れたときもここから入り直します。待っている間にもう一度押すと、ログインをやめます",
         ));
         let this = Rc::clone(self);
         let server = server.clone();
@@ -1489,6 +1494,16 @@ impl Settings {
     }
 
     async fn log_in(self: &Rc<Self>, server: &Path) {
+        // Pressed again while the browser is open: give up that login.
+        if let Some(cancelled) = self.logging_in.borrow().as_ref() {
+            cancelled.set(true);
+            self.app.spawn(async {
+                if let Err(error) = api::delete("/api/mcp/login").await {
+                    crate::platform::log_error(&error);
+                }
+            });
+            return;
+        }
         if self.busy.get() {
             return;
         }
@@ -1508,6 +1523,7 @@ impl Settings {
         self.set_busy(true);
         let cancelled = Rc::new(Cell::new(false));
         let finished = self.authorize(&label, &cancelled).await;
+        *self.logging_in.borrow_mut() = None;
         self.set_busy(false);
         match finished {
             None => {}
@@ -1542,6 +1558,7 @@ impl Settings {
             Err(error) => return Some(Err(format!("ログインを始められません: {error}"))),
         };
         let url = started["url"].as_str().unwrap_or_default();
+        *self.logging_in.borrow_mut() = Some(Rc::clone(cancelled));
         let _sheet = AuthorizationPage::open(&self.app, url, cancelled);
         self.set_status(
             "開いたページで ano を許可してください",
