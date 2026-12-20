@@ -16,8 +16,8 @@ crate-type = ["cdylib", "rlib"]
 # naui's iOS backend, and the speaker icons of the toolbar, are not on
 # crates.io yet: naui comes from its repository at a fixed commit.
 [dependencies]
-naui = { git = "https://github.com/Mokuichi147/naui", rev = "f115c2d0704a5262316fed22e3f43d4866dbcbbc" }
-naui-markdown = { git = "https://github.com/Mokuichi147/naui", rev = "f115c2d0704a5262316fed22e3f43d4866dbcbbc" }
+naui = { git = "https://github.com/Mokuichi147/naui", rev = "aa6a258eab88120d8f0bced20247011525543700" }
+naui-markdown = { git = "https://github.com/Mokuichi147/naui", rev = "aa6a258eab88120d8f0bced20247011525543700" }
 # The same parser naui-markdown uses, to find the images in an answer.
 pulldown-cmark = { version = "0.13", default-features = false }
 serde_json = "1.0"
