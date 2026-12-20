@@ -1,6 +1,11 @@
 //! The settings page: every setting of the config file, built from the
 //! schema `/api/settings` sends with the file's values.
 //!
+//! The page shows the settings most people change. The others (limits,
+//! where things are kept, `ano serve`) are marked `advanced` in the schema
+//! and stay out of the way until the page is asked for every setting, or
+//! while the file sets them.
+//!
 //! The page edits a copy of the values and sends all of it on save; the
 //! server writes only what changed. A value equal to its default is left out
 //! of the file. Saved settings take effect when the server restarts, which
@@ -96,6 +101,8 @@ pub struct Settings {
     restart: Button,
     /// The expanders open, by path, kept when the sections are built again.
     expanded: Rc<RefCell<HashSet<String>>>,
+    /// Every setting is shown, the advanced ones too.
+    all: Cell<bool>,
     /// Changes not saved yet.
     dirty: Cell<bool>,
     /// A save or a restart is under way.
@@ -121,6 +128,11 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     file.set_wrap(true);
     file.set_selectable(true);
     page.append(&file);
+    let all = ui.checkbox("すべての設定を表示")?;
+    all.set_tooltip(Some(
+        "上限・保存先・ano serve など、ふだんは変えない設定も表示します",
+    ));
+    page.append(&all);
 
     let bar = ui.stack(Orientation::Horizontal)?;
     bar.set_spacing(8.0);
@@ -173,11 +185,19 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         save: save.clone(),
         restart: restart.clone(),
         expanded: Rc::new(RefCell::new(HashSet::new())),
+        all: Cell::new(false),
         dirty: Cell::new(false),
         busy: Cell::new(false),
         invalid: RefCell::new(HashSet::new()),
     });
     this.load(settings);
+    all.on_toggle({
+        let this = Rc::clone(&this);
+        move |checked| {
+            this.all.set(checked);
+            this.render();
+        }
+    });
     save.on_click({
         let this = Rc::clone(&this);
         move || this.save()
@@ -252,24 +272,35 @@ impl Settings {
         self.body.append(&self.features(&features)?);
 
         for (heading, keys) in GROUPS {
-            self.body.append(&self.heading(heading)?);
-            for key in *keys {
-                if let Some(field) = find(key) {
-                    placed.insert(key);
-                    let path = vec![Step::Key((*key).into())];
-                    self.body.append(&self.section(field, &path)?);
-                }
+            placed.extend(*keys);
+            let shown: Vec<(&Value, Path)> = keys
+                .iter()
+                .filter_map(|key| Some((find(key)?, vec![Step::Key((*key).into())])))
+                .filter(|(field, path)| self.shown(field, path))
+                .collect();
+            // No heading over nothing.
+            if !shown.is_empty() {
+                self.body.append(&self.heading(heading)?);
+            }
+            for (field, path) in shown {
+                self.body.append(&self.section(field, &path)?);
             }
         }
         // Tables the page does not know a heading for yet.
         for field in &fields {
             let key = field["key"].as_str().unwrap_or_default();
-            if !placed.contains(key) {
-                let path = vec![Step::Key(key.into())];
+            let path = vec![Step::Key(key.into())];
+            if !placed.contains(key) && self.shown(field, &path) {
                 self.body.append(&self.section(field, &path)?);
             }
         }
         Ok(())
+    }
+
+    /// Whether the page shows `field`, whose value is at `path`: always,
+    /// unless it is an advanced one that the file leaves out.
+    fn shown(&self, field: &Value, path: &Path) -> bool {
+        self.all.get() || field["advanced"] != true || self.value(path).is_some()
     }
 
     /// The features: a switch each, and their other settings folded below.
@@ -285,6 +316,7 @@ impl Settings {
         details.set_spacing(10.0);
         details.set_padding(Padding::all(8.0));
         details.set_align(Align::Fill);
+        let mut detailed = false;
         for feature in features {
             let key = feature["key"].as_str().unwrap_or_default();
             let path = vec![Step::Key(key.into())];
@@ -312,7 +344,19 @@ impl Settings {
                 .into_iter()
                 .filter(|field| field["key"] != "enabled")
                 .collect();
-            if let [only] = rest.as_slice() {
+            let alone = rest.len() == 1;
+            let rest: Vec<Value> = rest
+                .into_iter()
+                .filter(|field| {
+                    // What a feature needs to work shows while it is on.
+                    let name = field["key"].as_str().unwrap_or_default();
+                    let at = with(&path, Step::Key(name.into()));
+                    self.shown(field, &at)
+                        && (self.all.get() || self.value(&at).is_some() || self.enabled(key))
+                })
+                .collect();
+            detailed |= !rest.is_empty();
+            if let ([only], true) = (rest.as_slice(), alone) {
                 // One key, such as the folder: a row named after the feature.
                 let mut row = only.clone();
                 row["label"] = feature["label"].clone();
@@ -330,11 +374,14 @@ impl Settings {
             }
         }
         card.append(&switches);
-        let expander = ui.expander("保存先")?;
-        expander.set_sizing(Sizing::fill_width());
-        expander.set_child(&details);
-        self.remember(&expander, &vec![Step::Key("features".into())]);
-        card.append(&expander);
+        // Where the features keep their files: nothing most people set.
+        if detailed {
+            let expander = ui.expander("保存先と接続")?;
+            expander.set_sizing(Sizing::fill_width());
+            expander.set_child(&details);
+            self.remember(&expander, &vec![Step::Key("features".into())]);
+            card.append(&expander);
+        }
         self.framed(&card)
     }
 
@@ -486,11 +533,14 @@ impl Settings {
             Some("table") => {
                 for inner in field["fields"].as_array().into_iter().flatten() {
                     let name = inner["key"].as_str().unwrap_or_default().to_string();
-                    container.append(&self.field(
-                        inner,
-                        &with(path, Step::Key(name.clone())),
-                        &with(defaults, Step::Key(name)),
-                    )?);
+                    let at = with(path, Step::Key(name.clone()));
+                    if self.shown(inner, &at) {
+                        container.append(&self.field(
+                            inner,
+                            &at,
+                            &with(defaults, Step::Key(name)),
+                        )?);
+                    }
                 }
             }
             Some("named") => self.named(container, field, path, defaults)?,
@@ -980,7 +1030,7 @@ const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed
 /// The other tables, under the heading of what they are about.
 const GROUPS: &[(&str, &[&str])] = &[
     ("モデル", &["agent", "api", "providers", "presets"]),
-    ("実行", &["checks", "mcp_servers", "users"]),
+    ("ツール", &["mcp_servers", "checks", "users"]),
     ("ano serve", &["webhook", "automation"]),
 ];
 

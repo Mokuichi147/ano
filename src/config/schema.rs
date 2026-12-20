@@ -17,6 +17,10 @@ pub struct Field {
     pub label: &'static str,
     #[serde(skip_serializing_if = "str::is_empty")]
     pub help: &'static str,
+    /// Not among the settings the page shows first: the page shows it when
+    /// asked for every setting, or while the file sets it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub advanced: bool,
     #[serde(flatten)]
     pub kind: Kind,
 }
@@ -59,6 +63,18 @@ const fn field(key: &'static str, label: &'static str, help: &'static str, kind:
         key,
         label,
         help,
+        advanced: false,
+        kind,
+    }
+}
+
+/// A key most people leave as it is (see [`Field::advanced`]).
+const fn detail(key: &'static str, label: &'static str, help: &'static str, kind: Kind) -> Field {
+    Field {
+        key,
+        label,
+        help,
+        advanced: true,
         kind,
     }
 }
@@ -87,13 +103,13 @@ const ROLES: &[Field] = &[
         "review_changes のレビュー担当のプリセット",
         Kind::Text,
     ),
-    field(
+    detail(
         "approval",
         "承認",
         "approval_mode = auto の判定役のプリセット（approval_model より優先）",
         Kind::Text,
     ),
-    field(
+    detail(
         "triage",
         "振り分け",
         "自動化のイベントを振り分けるプリセット（省略時は承認と同じモデル）",
@@ -110,7 +126,7 @@ const AGENT: &[Field] = &[
     ),
     field(
         "provider",
-        "既定の接続先",
+        "使う接続先",
         "実行が使う接続先（[providers] の名前）。空欄は [api]",
         Kind::Text,
     ),
@@ -122,7 +138,7 @@ const AGENT: &[Field] = &[
             options: REASONING_EFFORTS,
         },
     ),
-    field(
+    detail(
         "reasoning_summary",
         "推論の要約",
         "進捗として表示する推論の要約",
@@ -138,68 +154,68 @@ const AGENT: &[Field] = &[
             options: APPROVAL_MODES,
         },
     ),
-    field(
+    detail(
         "approval_model",
         "承認の判定モデル",
         "approval_mode = auto の判定に使うモデル。空欄は model",
         Kind::Text,
     ),
-    field(
+    detail(
         "project_instructions",
         "プロジェクトの指示ファイル",
         "作業フォルダ直下にあれば指示に加えるファイル",
         Kind::Strings,
     ),
-    field(
+    detail(
         "instructions",
         "指示",
         "空欄は組み込みの指示（計画→調査→編集→確認）。書くと置き換わります",
         Kind::LongText,
     ),
-    field(
+    detail(
         "max_tool_rounds",
         "最大リクエスト数",
         "1回の実行のリクエスト数の上限（暴走の歯止め）",
         Kind::Integer,
     ),
-    field(
+    detail(
         "tool_discovery_limit",
         "tool の検索数",
         "tool_search が一度に返す数",
         Kind::Integer,
     ),
-    field("parallel_tool_calls", "tool の並列呼び出し", "", Kind::Bool),
-    field(
+    detail("parallel_tool_calls", "tool の並列呼び出し", "", Kind::Bool),
+    detail(
         "max_parallel_tool_calls",
         "同時に動かす tool の数",
         "",
         Kind::Integer,
     ),
-    field(
+    detail(
         "tool_timeout_secs",
         "tool のタイムアウト（秒）",
         "",
         Kind::Integer,
     ),
-    field(
+    detail(
         "max_tool_output_bytes",
         "tool の出力の上限（バイト）",
         "超えた分は先頭と末尾を残して切ります",
         Kind::Integer,
     ),
-    field(
+    detail(
         "max_output_tokens",
         "出力トークンの上限",
         "1回の応答の上限。空欄はモデルの既定",
         Kind::Integer,
     ),
-    field(
+    detail(
         "max_total_tokens",
         "トークンの上限",
         "1回の実行の入出力トークンの目安の上限",
         Kind::Integer,
     ),
-    field(
+    detail(
         "compaction",
         "履歴の圧縮方法",
         "remote は OpenAI の /responses/compact、summary はどの接続先でも使える要約",
@@ -207,13 +223,13 @@ const AGENT: &[Field] = &[
             options: &["auto", "remote", "summary"],
         },
     ),
-    field(
+    detail(
         "compact_threshold_bytes",
         "圧縮する履歴の大きさ（バイト）",
         "コンテキスト長に近づいたときのほか、この大きさでも圧縮します",
         Kind::Integer,
     ),
-    field(
+    detail(
         "clear_old_tool_results",
         "古い tool 結果を消す",
         "要約で圧縮する前に、古い tool の結果を消して履歴を空けます",
@@ -234,17 +250,17 @@ macro_rules! connection_fields {
             $($extra,)*
             field("base_url", "URL", "Responses API（または Chat Completions・Anthropic Messages）のエンドポイント。LM Studio なら http://127.0.0.1:1234/v1。anthropic は省略すると https://api.anthropic.com/v1", Kind::Text),
             field("api_key_env", "API キーの環境変数", "API キーを入れた環境変数の名前（キーそのものは書きません）", Kind::Text),
-            field("auth", "認証", "chatgpt は ChatGPT のサブスクリプション（先に ano auth login）", Kind::Choice { options: &["api_key", "chatgpt"] }),
-            field("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text),
+            detail("auth", "認証", "chatgpt は ChatGPT のサブスクリプション（先に ano auth login）", Kind::Choice { options: &["api_key", "chatgpt"] }),
+            detail("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text),
             field("wire_api", "API の種類", "Responses API の無いサーバーには chat_completions、Claude には anthropic", Kind::Choice { options: &["responses", "chat_completions", "anthropic"] }),
-            field("stream", "ストリーミング", "生成中の回答を表示します", Kind::Bool),
-            field("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
-            field("max_retries", "再試行の回数", "接続の失敗と 429・5xx の再試行", Kind::Integer),
-            field("context_window", "コンテキスト長", "1回のリクエストのトークン数。LM Studio は自動で取得します", Kind::Integer),
-            field("models", "モデルの候補", "モデルの一覧を返さない接続先で選べるモデル", Kind::Strings),
-            field("allowed_models", "使ってよいモデル", "完全一致か末尾の * の前方一致。空欄は制限なし", Kind::Strings),
-            field("disabled_models", "使わないモデル", "", Kind::Strings),
-            field("fallback", "代わりの接続先", "つながらない・混んでいるときに順に試す接続先の名前", Kind::Strings),
+            detail("stream", "ストリーミング", "生成中の回答を表示します", Kind::Bool),
+            detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
+            detail("max_retries", "再試行の回数", "接続の失敗と 429・5xx の再試行", Kind::Integer),
+            detail("context_window", "コンテキスト長", "1回のリクエストのトークン数。LM Studio は自動で取得します", Kind::Integer),
+            detail("models", "モデルの候補", "モデルの一覧を返さない接続先で選べるモデル", Kind::Strings),
+            detail("allowed_models", "使ってよいモデル", "完全一致か末尾の * の前方一致。空欄は制限なし", Kind::Strings),
+            detail("disabled_models", "使わないモデル", "", Kind::Strings),
+            detail("fallback", "代わりの接続先", "つながらない・混んでいるときに順に試す接続先の名前", Kind::Strings),
         ]
     };
 }
@@ -264,7 +280,7 @@ const PROVIDER: &[Field] = connection_fields!(
         "この接続先に切り替えたときのモデル",
         Kind::Text
     ),
-    field(
+    detail(
         "approval_model",
         "承認の判定モデル",
         "この接続先での approval_mode = auto の判定モデル",
@@ -325,7 +341,7 @@ const MCP_SERVER: &[Field] = &[
         },
     ),
     field("url", "URL", "${VAR} で環境変数を埋め込めます", Kind::Text),
-    field(
+    detail(
         "tunnel_id",
         "トンネル ID",
         "Secure MCP Tunnel を使うとき（url の代わり）",
@@ -338,14 +354,14 @@ const MCP_SERVER: &[Field] = &[
         Kind::Text,
     ),
     field("args", "引数", "", Kind::Strings),
-    field("cwd", "作業フォルダ", "", Kind::Text),
-    field(
+    detail("cwd", "作業フォルダ", "", Kind::Text),
+    detail(
         "env_vars",
         "環境変数",
         "子プロセスの変数名=ano 側の環境変数の名前",
         Kind::Pairs,
     ),
-    field("description", "説明", "", Kind::Text),
+    detail("description", "説明", "", Kind::Text),
     field(
         "authorization_env",
         "認証トークンの環境変数",
@@ -358,7 +374,7 @@ const MCP_SERVER: &[Field] = &[
         "先に ano mcp login で認証します",
         Kind::Bool,
     ),
-    field(
+    detail(
         "oauth_scopes",
         "OAuth のスコープ",
         "空欄はサーバーの案内どおり",
@@ -372,20 +388,20 @@ const MCP_SERVER: &[Field] = &[
             options: &["always", "never"],
         },
     ),
-    field(
+    detail(
         "allowed_tools",
         "使ってよい tool",
         "空欄は制限なし",
         Kind::Strings,
     ),
-    field("disabled_tools", "使わない tool", "", Kind::Strings),
-    field(
+    detail("disabled_tools", "使わない tool", "", Kind::Strings),
+    detail(
         "reuse_connection",
         "接続を使い回す",
         "状態を持つサーバーで作業ごとに分けるときはオフ",
         Kind::Bool,
     ),
-    field(
+    detail(
         "tool_catalog",
         "tool の目録",
         "サーバーの一覧を毎回読まずに tool_search で見つけるための名前と説明",
@@ -596,10 +612,10 @@ const HISTORY: &[Field] = &[
     field("mode", "chronotope の場所", "embedded は ano の中で chronotope を開き、store_dir に保存します（サーバーは要りません）。server は base_url の chronotope に送ります。空欄はサーバー（iOS アプリでは、base_url が既定のままなら内蔵）", Kind::Choice { options: &["embedded", "server"] }),
     field("store_dir", "内蔵の保存先", "mode = embedded のときの chronotope のデータ。空欄は OS 標準のデータディレクトリ。ano のほかのコマンドやアプリ、chronotope serve と同じ場所を同時に使えます", Kind::Text),
     field("base_url", "chronotope の URL", "mode = server のときの送り先", Kind::Text),
-    field("principal", "主体", "", Kind::Text),
-    field("token_env", "トークンの環境変数", "", Kind::Text),
-    field("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
-    field("data_dir", "未送信の保存先", "空欄は OS 標準のデータディレクトリ", Kind::Text),
+    detail("principal", "主体", "", Kind::Text),
+    detail("token_env", "トークンの環境変数", "", Kind::Text),
+    detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
+    detail("data_dir", "未送信の保存先", "空欄は OS 標準のデータディレクトリ", Kind::Text),
 ];
 
 /// `enabled` and `dir`, which most features have.
@@ -607,7 +623,7 @@ macro_rules! feature {
     ($help:expr) => {
         &[
             field("enabled", "使う", $help, Kind::Bool),
-            field(
+            detail(
                 "dir",
                 "保存先",
                 "空欄は OS 標準のデータディレクトリ",
@@ -624,7 +640,7 @@ pub const SCHEMA: &[Field] = &[
     field("providers", "接続先", "名前を付けた接続先。--provider・/provider・プリセットで選びます", Kind::Named { fields: PROVIDER }),
     field("presets", "プリセット", "接続先・モデル・推論の強さの組", Kind::Named { fields: PRESET }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
-    field("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
+    detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
     field("history", "会話の履歴（chronotope）", "会話の原文を chronotope に保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
     field("skills", "スキル", "", Kind::Table { fields: feature!("上手くいった手順をスキルとして保存し、以後の実行で参照します") }),
     field("character", "キャラクター", "", Kind::Table { fields: feature!("エージェントが名乗る名前・性格と口調を指示に加えます") }),
@@ -635,9 +651,9 @@ pub const SCHEMA: &[Field] = &[
     field("spaces", "スペース", "", Kind::Table { fields: feature!("頼まれてエージェントが作る小さなページです") }),
     field("events", "記事の出来事", "", Kind::Table { fields: feature!("記事が告げる日付の決まった出来事を保存します。会話の履歴が無効の間は動きません") }),
     field("agenda", "予定の候補", "", Kind::Table { fields: &[field("enabled", "使う", "会話で話した予定をリマインダーの候補としてフィードに残します。フィードかルーティンが無効の間は動きません", Kind::Bool)] }),
-    field("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }),
-    field("webhook", "Webhook（ano serve）", "", Kind::Table { fields: WEBHOOK }),
-    field("automation", "自動化（ano serve）", "イベントを受けて無視・通知・作業のどれにするかを決めます", Kind::Table { fields: AUTOMATION }),
+    detail("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }),
+    detail("webhook", "Webhook（ano serve）", "", Kind::Table { fields: WEBHOOK }),
+    detail("automation", "自動化（ano serve）", "イベントを受けて無視・通知・作業のどれにするかを決めます", Kind::Table { fields: AUTOMATION }),
 ];
 
 /// The value each key takes when the file leaves it out, in the shape of the
