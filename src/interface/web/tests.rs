@@ -1316,6 +1316,130 @@ async fn a_saved_session_keeps_its_character() {
     assert_eq!(status(&server, &chosen).await["character"], "main");
 }
 
+/// Each character talks with its own soul and remembers its own facts: a
+/// session as one character is told nothing the other remembers, and the
+/// home page shows what each remembers.
+#[tokio::test]
+async fn each_character_talks_with_its_own_memory() {
+    let told = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let app = Router::new().route(
+        "/v1/responses",
+        post({
+            let told = Arc::clone(&told);
+            move |Json(payload): Json<Value>| {
+                let told = Arc::clone(&told);
+                async move {
+                    told.lock().unwrap().push(
+                        payload["instructions"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                    );
+                    Json(json!({"id": "response", "status": "completed", "output": [
+                        {"type": "message", "content": [{"type": "output_text", "text": "ok"}]}
+                    ]}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let characters = tempfile::tempdir().unwrap();
+    let memory = tempfile::tempdir().unwrap();
+    let store = crate::infrastructure::character::CharacterStore::new(characters.path());
+    let book = crate::infrastructure::user_memory::MemoryBook::new(memory.path());
+    let named = |name: &str, soul: &str| crate::domain::character::CharacterUpdate {
+        name: Some(name.into()),
+        soul: Some(soul.into()),
+        ..Default::default()
+    };
+    store
+        .create("default", &named("Mira", "Speaks briskly."))
+        .unwrap();
+    let (sol, _) = store
+        .create("default", &named("Sol", "Speaks gently."))
+        .unwrap();
+    book.save("default", "Plays the cello with Mira.").unwrap();
+    book.save(
+        crate::infrastructure::user_memory::Owner::new("default", &sol),
+        "Walks by the harbor with Sol.",
+    )
+    .unwrap();
+    let server = Server::start_with(&api, None, |harness| {
+        harness.character = Some(Arc::new(
+            crate::infrastructure::character::CharacterStore::new(characters.path()),
+        ));
+        harness.memory = Some(Arc::new(
+            crate::infrastructure::user_memory::MemoryBook::new(memory.path()),
+        ));
+    })
+    .await;
+    let folder = tempfile::tempdir().unwrap();
+    let mut instructions = Vec::new();
+    for character in [None, Some(sol.as_str())] {
+        let mut body = json!({"workspace": folder.path()});
+        if let Some(character) = character {
+            body["character"] = json!(character);
+        }
+        let session: Value = server
+            .post("/api/sessions", body)
+            .await
+            .json()
+            .await
+            .unwrap();
+        let id = session["id"].as_str().unwrap();
+        server
+            .post(
+                &format!("/api/sessions/{id}/messages"),
+                json!({"text": "hi"}),
+            )
+            .await;
+        server.wait_for(id, "turn_finished", 1).await;
+        instructions.push(told.lock().unwrap().last().cloned().unwrap());
+    }
+    let [mira, sol_told] = &instructions[..] else {
+        panic!("{instructions:?}");
+    };
+    for (told, own, other) in [
+        (
+            mira,
+            ["Mira", "briskly", "cello"],
+            ["Sol", "gently", "harbor"],
+        ),
+        (
+            sol_told,
+            ["Sol", "gently", "harbor"],
+            ["Mira", "briskly", "cello"],
+        ),
+    ] {
+        for word in own {
+            assert!(told.contains(word), "{word} missing: {told}");
+        }
+        for word in other {
+            assert!(!told.contains(word), "{word} leaked: {told}");
+        }
+    }
+
+    let home: Value = server
+        .request(reqwest::Method::GET, "/api/home")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(home["memory"], json!(["Plays the cello with Mira."]));
+    assert_eq!(
+        home["character_memory"],
+        json!([
+            {"id": "main", "name": "Mira", "facts": ["Plays the cello with Mira."]},
+            {"id": sol, "name": "Sol", "facts": ["Walks by the harbor with Sol."]},
+        ])
+    );
+}
+
 /// The home page gets each enabled feature's part, and `null` for the
 /// others.
 #[tokio::test]

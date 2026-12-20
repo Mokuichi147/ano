@@ -10,7 +10,7 @@ use crate::{
     },
     infrastructure::{
         fs::display_path,
-        user_memory::{MemoryBook, Saved},
+        user_memory::{MemoryBook, Owner, Saved},
     },
 };
 use anyhow::{bail, Context, Result};
@@ -18,6 +18,10 @@ use clap::{Args, Subcommand};
 
 #[derive(Debug, Args)]
 pub(super) struct MemoryArgs {
+    /// The id of the character whose memory to use, as `ano character
+    /// list` shows it; the first one (`main`) when left out.
+    #[arg(long, global = true, default_value = "main")]
+    character: String,
     #[command(subcommand)]
     command: Option<MemoryCommand>,
 }
@@ -47,13 +51,14 @@ enum MemoryCommand {
 
 pub(super) async fn run(config: &AppConfig, user: &str, args: MemoryArgs) -> Result<()> {
     let book = MemoryBook::new(config.memory.directory()?);
-    let path = book.path(user)?;
+    let owner = Owner::new(user, &args.character);
+    let path = book.path(owner)?;
     match args.command.unwrap_or(MemoryCommand::List) {
         MemoryCommand::List => {
             if !config.memory.enabled {
                 eprintln!("(memory is disabled; set [memory] enabled = true to use it in runs)");
             }
-            let facts = book.facts(user)?;
+            let facts = book.facts(owner)?;
             println!("Memory in {}:", display_path(&path));
             if facts.is_empty() {
                 println!("  (none)");
@@ -66,12 +71,12 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: MemoryArgs) -> Res
                 println!("The {omitted} oldest facts are not sent with runs; `ano memory consolidate` merges facts that repeat or belong to each other.");
             }
         }
-        MemoryCommand::Add { fact } => match book.save(user, &fact)? {
+        MemoryCommand::Add { fact } => match book.save(owner, &fact)? {
             Saved::Added => println!("Remembered."),
             Saved::Unchanged => println!("Already remembered."),
         },
         MemoryCommand::Forget { numbers } => {
-            let facts = book.facts(user)?;
+            let facts = book.facts(owner)?;
             let mut chosen = Vec::new();
             for number in numbers {
                 match number.checked_sub(1).and_then(|index| facts.get(index)) {
@@ -82,7 +87,7 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: MemoryArgs) -> Res
                     ),
                 }
             }
-            let missing = book.forget(user, &chosen)?;
+            let missing = book.forget(owner, &chosen)?;
             println!("Forgot {} facts.", chosen.len() - missing.len());
         }
         MemoryCommand::Consolidate { dry_run } => {
@@ -90,7 +95,7 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: MemoryArgs) -> Res
             let models = RunModels::resolve(config, &[], &selection, &mut Connections::default())
                 .context("failed to connect the provider of the model")?;
             let report = MemoryConsolidator::new(models.main)
-                .run(&book, user, !dry_run)
+                .run(&book, owner, !dry_run)
                 .await?;
             for merge in &report.outcome.applied {
                 println!("Merge:");

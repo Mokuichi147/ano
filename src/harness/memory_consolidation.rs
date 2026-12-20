@@ -11,7 +11,7 @@ use super::answer::{json_object, response_text, unreadable};
 use crate::{
     application::agent::ModelTarget,
     domain::user_memory::{consolidate, Consolidation, Merge, MAX_FACT_CHARS, MAX_MERGE_MEMBERS},
-    infrastructure::user_memory::MemoryBook,
+    infrastructure::user_memory::{MemoryBook, Owner},
 };
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -55,16 +55,17 @@ impl MemoryConsolidator {
         Self { target }
     }
 
-    /// Consolidate `user`'s memory in `book`. With `apply`, the merged
+    /// Consolidate the memory of `user` (one of their characters) in `book`. With `apply`, the merged
     /// facts replace the memory (unless it changed while the model was
     /// asked, which fails); without it, nothing is written. No lock is held
     /// while the model answers, so conversations can keep saving facts.
-    pub async fn run(
+    pub async fn run<'a>(
         &self,
         book: &MemoryBook,
-        user: &str,
+        user: impl Into<Owner<'a>>,
         apply: bool,
     ) -> Result<ConsolidationReport> {
+        let user = user.into();
         let before = book.facts(user)?;
         let shown = shown_facts(&before);
         let merges = if shown < 2 {

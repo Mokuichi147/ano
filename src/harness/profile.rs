@@ -356,7 +356,10 @@ impl ExecutionProfile {
         let available = |name: &str| self.policy.is_allowed(name) && !self.policy.is_disabled(name);
         let can_save = available(MEMORY_SAVE_NAME) && self.approval_mode != ApprovalMode::Deny;
         let can_forget = available(MEMORY_FORGET_NAME) && self.approval_mode != ApprovalMode::Deny;
-        let facts = book.facts(&self.context.user_id)?;
+        let facts = book.facts(crate::infrastructure::user_memory::Owner::new(
+            &self.context.user_id,
+            &self.context.character,
+        ))?;
         append_memory(
             &mut self.settings.instructions,
             &facts,

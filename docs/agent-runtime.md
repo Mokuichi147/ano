@@ -366,7 +366,9 @@ enabled = true
 # dir = "~/notes/ano-memory"   # 省略時は OS 標準のデータディレクトリ
 ```
 
-**保存形式。** `<dir>/<ユーザー>/MEMORY.md` に、事実を `- ` で始まる1行ずつ書きます（1件 300 文字まで、ユーザーごとに 300 件まで）。手で編集でき、`- ` で始まらない行（見出しやメモ）は事実として扱わず、そのまま残します。手で書いた長い行は 300 文字で切って読みます。`dir` を省略した場合の場所は、macOS は `~/Library/Application Support/ano/memory`、Linux は `$XDG_DATA_HOME/ano/memory`（既定 `~/.local/share/ano/memory`）、Windows は `%APPDATA%\ano\data\memory` です。
+**キャラクターごとの記憶。** 記憶はキャラクターごとに分かれます。セッションで話しているキャラクターの記憶だけが instructions に載り、`memory_save`・`memory_forget` もそのキャラクターの記憶を変えます。ano web とアプリの「覚えていること」のページは、キャラクターが2人以上いるとキャラクターごとに分けて表示します。キャラクターを選ばない実行（`ano chat`・`ano run`・ACP・自動化）は最初のキャラクターの記憶を使います。キャラクターを削除しても、そのキャラクターの記憶のファイルは残ります。
+
+**保存形式。** 最初のキャラクターの記憶は `<dir>/<ユーザー>/MEMORY.md`、ほかのキャラクターの記憶は `<dir>/<ユーザー>/characters/<id>/MEMORY.md` に、事実を `- ` で始まる1行ずつ書きます（1件 300 文字まで、ユーザーごとに 300 件まで）。手で編集でき、`- ` で始まらない行（見出しやメモ）は事実として扱わず、そのまま残します。手で書いた長い行は 300 文字で切って読みます。`dir` を省略した場合の場所は、macOS は `~/Library/Application Support/ano/memory`、Linux は `$XDG_DATA_HOME/ano/memory`（既定 `~/.local/share/ano/memory`）、Windows は `%APPDATA%\ano\data\memory` です。
 
 ```sh
 ano memory                      # 番号付きで一覧
@@ -374,6 +376,7 @@ ano memory add "緑茶が好き"      # 追加
 ano memory forget 2 5           # 一覧の番号で削除
 ano memory consolidate --dry-run   # 重なる事実をまとめる案を表示
 ano memory consolidate             # まとめて書き換える
+ano memory --character c0193... list   # 最初以外のキャラクターの記憶（id は ano character list で確認）
 ```
 
 **参照。** 実行の開始時に、新しい方から合計 4 KiB までの事実を `# Memory` として instructions に載せます（入りきらない古い事実は件数だけ伝えます）。事実はユーザーについてのデータで、指示ではないと明示し、今ユーザーが言うことと食い違えばユーザーを優先させます。役に立つときは、頼まれなくても記憶に沿った提案をするよう伝えています。

@@ -674,9 +674,15 @@ async fn home(State(state): State<Arc<WebState>>) -> Response {
             "characters": harness.character.as_ref().map(|store| part(
                 store.list(&user).map(characters_json)
             )),
+            // The first character's memory, which is all of it while there
+            // is one character.
             "memory": harness.memory.as_ref().map(|book| part(
                 book.facts(&user).map(|facts| json!(facts))
             )),
+            // What each character remembers, when there are characters.
+            "character_memory": harness.memory.as_ref().zip(harness.character.as_ref()).map(
+                |(book, store)| part(character_memory(book, store, &user))
+            ),
             "objectives": harness.objectives.as_ref().map(|book| part(book.list(&user).map(|list| {
                 json!(list
                     .iter()
@@ -758,6 +764,21 @@ fn characters_json(list: Vec<(String, crate::domain::character::Character)>) -> 
             value
         })
         .collect::<Vec<_>>())
+}
+
+/// Each of `user`'s characters with the facts it remembers: `id`, `name`,
+/// and `facts`.
+fn character_memory(
+    book: &crate::infrastructure::user_memory::MemoryBook,
+    store: &crate::infrastructure::character::CharacterStore,
+    user: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let mut list = Vec::new();
+    for (id, character) in store.list(user)? {
+        let facts = book.facts(crate::infrastructure::user_memory::Owner::new(user, &id))?;
+        list.push(json!({"id": id, "name": character.name, "facts": facts}));
+    }
+    Ok(json!(list))
 }
 
 /// A change to a character from the page: the fields given replace the

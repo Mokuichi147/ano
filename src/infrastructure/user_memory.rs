@@ -15,7 +15,10 @@ use crate::{
             normalize_fact, MAX_FACTS, MAX_FACT_CHARS, MEMORY_FORGET_NAME, MEMORY_SAVE_NAME,
         },
     },
-    infrastructure::fs::{atomic_write, lock_in, user_directory},
+    infrastructure::{
+        character::canonical_id,
+        fs::{atomic_write, lock_in, user_directory},
+    },
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -23,6 +26,9 @@ use serde_json::{json, Value};
 use std::{fs::File, io::ErrorKind, path::PathBuf, sync::Arc};
 
 const MEMORY_FILE: &str = "MEMORY.md";
+/// Where the memories of the characters after the first are kept, under the
+/// user's directory, as the characters themselves are.
+const OTHERS_DIR: &str = "characters";
 const LOCK_FILE: &str = "MEMORY.md.lock";
 /// The file as it was before the last consolidation.
 const BACKUP_FILE: &str = "MEMORY.md.bak";
@@ -76,6 +82,34 @@ pub struct MemoryBook {
     root: PathBuf,
 }
 
+/// Whose memory: one of a user's characters, each of which remembers its
+/// own facts. A user's name alone is their first character, whose memory
+/// is where the memory of a user with one character was kept.
+#[derive(Debug, Clone, Copy)]
+pub struct Owner<'a> {
+    pub user: &'a str,
+    /// The character's id; empty or `main` for the first.
+    pub character: &'a str,
+}
+
+impl<'a> Owner<'a> {
+    pub fn new(user: &'a str, character: &'a str) -> Self {
+        Self { user, character }
+    }
+}
+
+impl<'a> From<&'a str> for Owner<'a> {
+    fn from(user: &'a str) -> Self {
+        Self::new(user, "")
+    }
+}
+
+impl<'a> From<&'a String> for Owner<'a> {
+    fn from(user: &'a String) -> Self {
+        Self::new(user, "")
+    }
+}
+
 impl MemoryBook {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
@@ -94,18 +128,25 @@ impl MemoryBook {
         Ok(Some(book))
     }
 
-    /// The file that holds `user`'s memory.
-    pub fn path(&self, user: &str) -> Result<PathBuf> {
-        Ok(user_directory(&self.root, user)?.join(MEMORY_FILE))
+    /// The file that holds `owner`'s memory: `<user>/MEMORY.md` for the
+    /// first character, `<user>/characters/<id>/MEMORY.md` for the others.
+    pub fn path<'a>(&self, owner: impl Into<Owner<'a>>) -> Result<PathBuf> {
+        let owner = owner.into();
+        let directory = user_directory(&self.root, owner.user)?;
+        Ok(match canonical_id(owner.character)? {
+            "" => directory.join(MEMORY_FILE),
+            id => directory.join(OTHERS_DIR).join(id).join(MEMORY_FILE),
+        })
     }
 
     /// `user`'s facts in saved order, oldest first. No file means none.
-    pub fn facts(&self, user: &str) -> Result<Vec<String>> {
-        Ok(parse_facts(&self.read_text(user)?))
+    pub fn facts<'a>(&self, owner: impl Into<Owner<'a>>) -> Result<Vec<String>> {
+        Ok(parse_facts(&self.read_text(owner.into())?))
     }
 
     /// Keep `fact` for `user`, after the facts kept before.
-    pub fn save(&self, user: &str, fact: &str) -> Result<Saved> {
+    pub fn save<'a>(&self, owner: impl Into<Owner<'a>>, fact: &str) -> Result<Saved> {
+        let user = owner.into();
         let fact = normalize_fact(fact)?;
         let _lock = self.lock(user)?;
         let text = self.read_text(user)?;
@@ -131,7 +172,8 @@ impl MemoryBook {
 
     /// Remove the facts of `user` that match one of `facts` (ignoring
     /// surrounding whitespace and ASCII case). Returns those not found.
-    pub fn forget(&self, user: &str, facts: &[String]) -> Result<Vec<String>> {
+    pub fn forget<'a>(&self, owner: impl Into<Owner<'a>>, facts: &[String]) -> Result<Vec<String>> {
+        let user = owner.into();
         let wanted: Vec<String> = facts
             .iter()
             .map(|fact| fact_of(&format!("- {fact}")).unwrap_or_default())
@@ -169,12 +211,13 @@ impl MemoryBook {
     /// `expected`, as when a conversation saved one meanwhile. The file as
     /// it was is kept beside it, and its path returned. Lines that are not
     /// facts, and the lines of unchanged facts, stay as they are.
-    pub fn replace(
+    pub fn replace<'a>(
         &self,
-        user: &str,
+        owner: impl Into<Owner<'a>>,
         expected: &[String],
         facts: &[Option<String>],
     ) -> Result<PathBuf> {
+        let user = owner.into();
         if expected.len() != facts.len() {
             bail!("a replacement must cover every fact");
         }
@@ -215,7 +258,7 @@ impl MemoryBook {
         Ok(backup)
     }
 
-    fn read_text(&self, user: &str) -> Result<String> {
+    fn read_text(&self, user: Owner<'_>) -> Result<String> {
         let path = self.path(user)?;
         match std::fs::read_to_string(&path) {
             Ok(text) => Ok(text),
@@ -224,11 +267,17 @@ impl MemoryBook {
         }
     }
 
-    fn write_text(&self, user: &str, text: &str) -> Result<()> {
-        atomic_write(&self.path(user)?, text.as_bytes(), None)
+    fn write_text(&self, user: Owner<'_>, text: &str) -> Result<()> {
+        let path = self.path(user)?;
+        if let Some(directory) = path.parent() {
+            std::fs::create_dir_all(directory)
+                .with_context(|| format!("failed to create {}", directory.display()))?;
+        }
+        atomic_write(&path, text.as_bytes(), None)
     }
 
-    fn lock(&self, user: &str) -> Result<File> {
+    /// Hold the lock of `user`'s memory, beside its file.
+    fn lock(&self, user: Owner<'_>) -> Result<File> {
         let path = self.path(user)?;
         let directory = path.parent().context("memory file has no directory")?;
         lock_in(directory, LOCK_FILE).with_context(|| {
@@ -262,7 +311,8 @@ impl MemoryBook {
                             let fact = arguments["fact"]
                                 .as_str()
                                 .context("memory_save.fact must be a string")?;
-                            let saved = book.save(&context.user_id, fact)?;
+                            let saved =
+                                book.save(Owner::new(&context.user_id, &context.character), fact)?;
                             Ok(json!({"status": match saved {
                                 Saved::Added => "saved",
                                 Saved::Unchanged => "already saved",
@@ -292,7 +342,12 @@ impl MemoryBook {
                 move |arguments, context| {
                     let book = Arc::clone(&book);
                     async move {
-                        tokio::task::spawn_blocking(move || book.forget_tool(&context.user_id, &arguments))
+                        tokio::task::spawn_blocking(move || {
+                            book.forget_tool(
+                                Owner::new(&context.user_id, &context.character),
+                                &arguments,
+                            )
+                        })
                             .await
                             .context("memory_forget task failed")?
                     }
@@ -302,7 +357,7 @@ impl MemoryBook {
         Ok(())
     }
 
-    fn forget_tool(&self, user: &str, arguments: &Value) -> Result<Value> {
+    fn forget_tool(&self, user: Owner<'_>, arguments: &Value) -> Result<Value> {
         let facts = arguments["facts"]
             .as_array()
             .context("memory_forget.facts must be an array of strings")?
@@ -345,6 +400,28 @@ fn parse_facts(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_character_keeps_its_own_facts() {
+        let root = tempfile::tempdir().unwrap();
+        let book = MemoryBook::new(root.path());
+        let sol = Owner::new("default", "c0001");
+        book.save("default", "Likes tea.").unwrap();
+        book.save(sol, "Likes the sea.").unwrap();
+        assert_eq!(book.facts("default").unwrap(), ["Likes tea."]);
+        assert_eq!(
+            book.facts(Owner::new("default", "main")).unwrap(),
+            ["Likes tea."]
+        );
+        assert_eq!(book.facts(sol).unwrap(), ["Likes the sea."]);
+        assert!(root.path().join("default/MEMORY.md").is_file());
+        assert!(root
+            .path()
+            .join("default/characters/c0001/MEMORY.md")
+            .is_file());
+        assert_eq!(book.forget(sol, &["Likes tea.".into()]).unwrap().len(), 1);
+        assert!(book.path(Owner::new("default", "../x")).is_err());
+    }
 
     #[test]
     fn facts_are_appended_kept_once_and_forgotten_by_text() {
@@ -490,11 +567,16 @@ mod tests {
         let book = MemoryBook::new(root.path());
         book.save("default", "Likes tea.").unwrap();
         assert!(book
-            .forget_tool("default", &json!({"facts": ["Unknown."]}))
+            .forget_tool("default".into(), &json!({"facts": ["Unknown."]}))
             .is_err());
-        assert!(book.forget_tool("default", &json!({"facts": []})).is_err());
+        assert!(book
+            .forget_tool("default".into(), &json!({"facts": []}))
+            .is_err());
         let result = book
-            .forget_tool("default", &json!({"facts": ["Likes tea.", "Unknown."]}))
+            .forget_tool(
+                "default".into(),
+                &json!({"facts": ["Likes tea.", "Unknown."]}),
+            )
             .unwrap();
         assert_eq!(result, json!({"forgotten": 1, "not_found": ["Unknown."]}));
     }
