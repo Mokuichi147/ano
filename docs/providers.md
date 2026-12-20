@@ -2,7 +2,9 @@
 
 ## 複数の接続先を切り替える
 
-`[api]` のほかに、名前付きの接続先を `[providers.<name>]` に登録できます。`--provider` を付けない実行では、`[agent].provider` に指定した接続先（既定の接続先）を使います。指定がなければ `[api]` に接続し、この接続先は `api` という名前で選べます。
+接続先は `[providers.<name>]` に名前を付けて登録します。`--provider` を付けない実行では、`[agent].provider` に指定した接続先（既定の接続先）を使います。指定がなければ `api` という名前の接続先（`[providers.api]`）を使います。`api` は書かなくても常にあり、何も書かなければ OpenAI に接続します。
+
+`[providers.api]` は、以前は `[api]` と書いていました。`[api]` と書いたファイルもそのまま読めます（両方を書くとエラー）。`ano provider set api` と `ano web` の設定画面は、ファイルが `[api]` と書いていればその表のまま書き換え、無ければ `[providers.api]` を作ります。
 
 ```toml
 [agent]
@@ -32,10 +34,10 @@ ano run --provider lan --model qwen3:30b "..."   # 接続先とモデルを両�
 ano chat --provider codex                        # 接続先の model（gpt-5-codex）を使う
 ```
 
-- `[api]` を使っていない場合（既定の接続先でもなく、`run` やフォールバック先からも参照されていない場合）、一覧には `api` を表示しません。`[api]` の接続設定を名前付きの接続先に移すには `ano provider rename api NAME` を使います（下記）。
-- 指定できる項目は `[api]` と同じ（`auth`・`chatgpt_auth_file`・`base_url`・`api_key_env`・`wire_api`・`timeout_secs`・`max_retries`・`stream`・`context_window`）に加え、`model` と `approval_model`（`approval_mode = "auto"` の判定用モデル）です。`timeout_secs`・`max_retries`・`stream` を省略すると `[api]` の値を引き継ぎます。`base_url`・`api_key_env`・`wire_api`・`context_window` は引き継がず、`base_url` と `api_key_env` の省略時は OpenAI の既定値（`wire_api = "anthropic"` なら Anthropic の既定値。[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）になります。`context_window` はモデルが1回の要求で受け取れるトークン数で、履歴をその手前で圧縮します（LM Studio は自動で取得。[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
+- `[providers.api]` を使っていない場合（既定の接続先でもなく、`run` やフォールバック先からも参照されていない場合）、一覧には `api` を表示しません。`[providers.api]` の接続設定を名前付きの接続先に移すには `ano provider rename api NAME` を使います（下記）。
+- 指定できる項目は（`auth`・`chatgpt_auth_file`・`base_url`・`api_key_env`・`wire_api`・`timeout_secs`・`max_retries`・`stream`・`context_window`）と、`model`・`approval_model`（`approval_mode = "auto"` の判定用モデル）・`enabled` です。`api` だけは `model`・`approval_model`・`enabled` を持たず、モデルは `[agent]` のものを使い、無効にはできません。`timeout_secs`・`max_retries`・`stream` を省略すると `[providers.api]` の値を引き継ぎます。`base_url`・`api_key_env`・`wire_api`・`context_window` は引き継がず、`base_url` と `api_key_env` の省略時は OpenAI の既定値（`wire_api = "anthropic"` なら Anthropic の既定値。[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）になります。`context_window` はモデルが1回の要求で受け取れるトークン数で、履歴をその手前で圧縮します（LM Studio は自動で取得。[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
 - モデルは「`[agent]` の既定 → `--preset`/`--provider`/`--model`（無人の実行では `run` の指定） → 対話中の `/preset`/`/provider`/`/model`」の順に上書きします（[プリセット](#プリセットとロール)）。接続先だけを選んだ場合は、その接続先の `model` に切り替わります。接続先に `model` がなければ、それまでのモデルをそのまま使います。
-- `[agent].model` は `[api]` のモデルで、`model` のない既定の接続先でも使います。`[agent].approval_model` は `[api]` 用です。ほかの接続先では、その接続先の `approval_model`（省略時は使用中のモデル）で審査します。
+- `[agent].model` は `api` のモデルで、`model` のない既定の接続先でも使います。`[agent].approval_model` は `api` 用です。ほかの接続先では、その接続先の `approval_model`（省略時は使用中のモデル）で審査します。
 - `ano chat` では `/provider lan` や `/model qwen3:30b` で、会話を保ったまま切り替えられます。接続先を変えると、それまでの会話が新しい接続先へ送られます。元の接続先でしか読めない暗号化された推論は履歴から除きます。OpenAI の `/responses/compact` で圧縮済みの会話は、ほかの接続先では読めないため移せません（`/clear` か新しいセッションで始めてください）。
 - `--session` の会話は、切り替えた接続先・モデル・推論の強さを記録し、次に `--preset`・`--provider`・`--model` を付けずに再開したときもそれを使います（`--reasoning-effort` だけを付けた場合は、記録した接続先とモデルのまま推論の強さだけを変えます）。保存時と異なる接続先で再開するには `--provider` を明示してください。明示しない限り、別の接続先へ会話を送ることはありません。
 - `ano serve` は、`run`（`[webhook.run]` と自動化のルールの `run`）とロールが参照する接続先へ起動時に接続を確認し、ジョブごとにその `run` の接続先・モデル・推論の強さを使います。無効にした接続先やモデルを選ぶ `run` は起動を止めず、それを使うジョブがエラーになります（あとで有効にすれば再起動は不要です）。
@@ -49,13 +51,13 @@ ano provider add lan --base-url http://192.168.1.10:1234/v1 --model qwen/qwen3-c
 ano provider add codex --auth chatgpt --model gpt-5-codex
 ano provider add claude --wire-api anthropic --model claude-opus-5-5
 ano provider use lan                                       # 既定の接続先にする（[agent].provider）
-ano provider set lan --timeout-secs 120 --unset fallback   # 変更と削除（api は [api] と [agent].model）
+ano provider set lan --timeout-secs 120 --unset fallback   # 変更と削除（api の model は [agent].model）
 ano provider list                                          # 既定の接続先に (default)
 ano provider rename lan desktop                            # 改名（run・フォールバック先・既定の指定も追従）
 ano provider remove codex                                  # run やフォールバック先が参照していれば拒否
 ```
 
-`[api]` に接続先（ChatGPT サブスクリプションなど）を設定している場合は、`ano provider rename api chatgpt` で名前付きの接続先に移せます。`[api]` の接続設定（`auth`・`base_url`・`models`・`fallback` など）を `[providers.chatgpt]` に移し、`[agent].model` をそのモデルとして引き継ぎます。`[api]` が既定だった場合は、`chatgpt` が既定の接続先になります。`timeout_secs`・`max_retries`・`stream` は、全接続先で共通の既定値として `[api]` に残します。
+`[providers.api]` に接続先（ChatGPT サブスクリプションなど）を設定している場合は、`ano provider rename api chatgpt` で名前付きの接続先に移せます。`[providers.api]` の接続設定（`auth`・`base_url`・`models`・`fallback` など）を `[providers.chatgpt]` に移し、`[agent].model` をそのモデルとして引き継ぎます。`[providers.api]` が既定だった場合は、`chatgpt` が既定の接続先になります。`timeout_secs`・`max_retries`・`stream` は、全接続先で共通の既定値として `api` の表（`[providers.api]`。`[api]` と書いたファイルでは `[api]`）に残します。
 
 tool と同じように、接続先とモデルを有効化・無効化できます。無効にした接続先やモデルは、`--provider`・`--model`・`run`・`/provider`・`/model` のどこから選んでもエラーになり、フォールバック先からも外れます。`ano model` の `--provider` は、`ano run`・`ano chat` と同じく接続先を選びます。省略すると、`list` はすべての有効な接続先、それ以外は既定の接続先が対象です。
 
@@ -69,7 +71,7 @@ ano model add gpt-5.6-luna gpt-5.6-mini --provider codex   # 一覧を返さな�
 ano provider disable codex                       # 接続先そのものを無効化（設定は残る）
 ```
 
-- 設定ファイルでは `allowed_models`（許可リスト。指定時はこれに一致するモデルだけ）と `disabled_models`（拒否リスト）で表します。MCP の `allowed_tools`・`disabled_tools` と同じ考え方で、`[api]` にも書けます。接続先そのものの無効化は `enabled = false` です。
+- 設定ファイルでは `allowed_models`（許可リスト。指定時はこれに一致するモデルだけ）と `disabled_models`（拒否リスト）で表します。MCP の `allowed_tools`・`disabled_tools` と同じ考え方です。接続先そのものの無効化は `enabled = false` です。
 - モデル一覧を返さない接続先（ChatGPT サブスクリプションや、`/v1/models` のないサーバー）では、`ano model add` で登録したモデル名（設定の `models`）を一覧として使います。一覧を返す接続先でも、一覧にないモデル名を登録して並べられます。
 - `enable`・`disable` は、モデル名を「接続先の一覧＋登録したモデル」と照合します。未起動のサーバーで照合を省くには `--no-verify` を付けてください。
 

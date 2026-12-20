@@ -29,7 +29,7 @@ enum ProviderCommand {
         #[command(flatten)]
         options: ProviderOptions,
     },
-    /// Change the settings of a provider. `api` changes [api], and its model
+    /// Change the settings of a provider. `api` is [providers.api] (or [api], its earlier spelling), and its model
     /// is [agent].model.
     Set {
         name: String,
@@ -42,10 +42,10 @@ enum ProviderCommand {
     /// Remove a provider from the config file.
     Remove { name: String },
     /// Make a provider the default for runs that choose none
-    /// ([agent].provider). `api` returns to [api].
+    /// ([agent].provider). `api` returns to the provider used by default.
     Use { name: String },
     /// Rename a provider and the references to it. Renaming `api` moves the
-    /// connection of [api] to [providers.NEW].
+    /// connection of `api` to [providers.NEW].
     Rename { old: String, new: String },
     /// Enable a provider in the config file.
     Enable { name: String },
@@ -256,7 +256,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
         }
         ProviderCommand::Remove { name } => {
             if name == API_PROVIDER {
-                bail!("the '{API_PROVIDER}' provider is [api] and cannot be removed");
+                bail!("the '{API_PROVIDER}' provider is always there and cannot be removed");
             }
             remove_provider(config_path, &name)?;
             println!("Removed provider '{name}' from {}.", config_path.display());
@@ -307,7 +307,7 @@ fn toggle(config: &AppConfig, config_path: &Path, name: &str, enabled: bool) -> 
             println!("The '{API_PROVIDER}' provider is always enabled.");
             return Ok(());
         }
-        bail!("the '{API_PROVIDER}' provider is [api] and cannot be disabled; disable its models with `ano model disable` instead");
+        bail!("the '{API_PROVIDER}' provider is always there and cannot be disabled; disable its models with `ano model disable` instead");
     }
     if !enabled && config.default_provider() == name {
         match &config.agent.roles.default {

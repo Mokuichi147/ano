@@ -18,7 +18,7 @@ pub struct RunSettings {
     /// `[presets]` のプリセット名。`provider`・`model`・`reasoning_effort`
     /// はその上に重なる。
     pub preset: Option<String>,
-    /// `[providers]` の接続先名。`api` は `[api]`。省略時は既定の接続先。
+    /// `[providers]` の接続先名。`api` は `[providers.api]`。省略時は既定の接続先。
     pub provider: Option<String>,
     pub model: Option<String>,
     pub reasoning_effort: Option<String>,

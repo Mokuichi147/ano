@@ -245,6 +245,9 @@ impl Settings {
     fn render(self: &Rc<Self>) {
         let top = self.scroll.metrics().y;
         self.body.clear();
+        // The fields are made again from the values, so none holds what is
+        // not a number any more.
+        self.invalid.borrow_mut().clear();
         if let Err(error) = self.build_groups() {
             crate::platform::log_error(&error.to_string());
         }
@@ -461,11 +464,16 @@ impl Settings {
     }
 
     /// The default of the key at `defaults`, a path with `*` for entries.
-    /// A provider takes what it leaves out from `[api]`, as the page sets it.
+    /// A provider takes what it leaves out from the `api` provider, as the
+    /// page sets it.
     fn default(&self, defaults: &Path) -> Option<Value> {
         if let [Step::Key(table), Step::Key(entry), Step::Key(name)] = defaults.as_slice() {
             if table == "providers" && entry == "*" && INHERITED.contains(&name.as_str()) {
-                let api = vec![Step::Key("api".into()), Step::Key(name.clone())];
+                let api = vec![
+                    Step::Key("providers".into()),
+                    Step::Key(API.into()),
+                    Step::Key(name.clone()),
+                ];
                 if let Some(value) = self.value(&api) {
                     return Some(value);
                 }
@@ -745,7 +753,7 @@ impl Settings {
         defaults: &Path,
     ) -> naui::Result<()> {
         let ui = &self.app.ui;
-        let names: Vec<String> = self
+        let mut names: Vec<String> = self
             .value(path)
             .and_then(|value| {
                 value
@@ -753,17 +761,44 @@ impl Settings {
                     .map(|table| table.keys().cloned().collect())
             })
             .unwrap_or_default();
-        let entry_defaults = with(defaults, Step::Key("*".into()));
+        // The provider used when no other is chosen is always there, first,
+        // whether or not the file says anything about it.
+        let providers = matches!(path.as_slice(), [Step::Key(key)] if key == "providers");
+        if providers {
+            names.retain(|name| name != API);
+            names.insert(0, API.into());
+        }
         for name in names {
             let entry = with(path, Step::Key(name.clone()));
-            container.append(&self.entry(&name, field, &entry, &entry_defaults, {
-                let this = Rc::clone(self);
-                let entry = entry.clone();
-                move || {
-                    this.set(&entry, None);
-                    this.render();
+            let always = providers && name == API;
+            // Its own defaults where it has them, as `api` does.
+            let own = with(defaults, Step::Key(name.clone()));
+            let entry_defaults = if lookup(&self.defaults, &own).is_some() {
+                own
+            } else {
+                with(defaults, Step::Key("*".into()))
+            };
+            // Its model is the one of [agent], and it cannot be turned off
+            // or removed.
+            let mut field = field.clone();
+            if always {
+                if let Some(fields) = field["fields"].as_array_mut() {
+                    fields.retain(|field| {
+                        !NOT_OF_API.contains(&field["key"].as_str().unwrap_or_default())
+                    });
                 }
-            })?);
+            }
+            let field = &field;
+            container.append(
+                &self.entry(&name, field, &entry, &entry_defaults, !always, {
+                    let this = Rc::clone(self);
+                    let entry = entry.clone();
+                    move || {
+                        this.set(&entry, None);
+                        this.render();
+                    }
+                })?,
+            );
         }
         let add = ui.stack(Orientation::Horizontal)?;
         add.set_spacing(8.0);
@@ -786,7 +821,7 @@ impl Settings {
                     return;
                 }
                 let entry = with(&path, Step::Key(new.clone()));
-                if this.value(&entry).is_some() {
+                if this.value(&entry).is_some() || (providers && new == API) {
                     this.set_status(&format!("「{new}」はもうあります"), TextColor::Danger);
                     return;
                 }
@@ -821,7 +856,7 @@ impl Settings {
                 .and_then(|value| value.as_str().map(str::to_string))
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| format!("{}（名前なし）", index + 1));
-            container.append(&self.entry(&name, field, &item, &item_defaults, {
+            container.append(&self.entry(&name, field, &item, &item_defaults, true, {
                 let this = Rc::clone(self);
                 let path = path.clone();
                 move || {
@@ -855,13 +890,14 @@ impl Settings {
     }
 
     /// One entry of a named table or item of an array of tables, folded,
-    /// with a button that removes it.
+    /// with a button that removes it when it is `removable`.
     fn entry(
         self: &Rc<Self>,
         name: &str,
         field: &Value,
         path: &Path,
         defaults: &Path,
+        removable: bool,
         remove: impl FnMut() + 'static,
     ) -> naui::Result<Stack> {
         let ui = &self.app.ui;
@@ -876,12 +912,14 @@ impl Settings {
         // The entry's keys, as if it were a table of its own.
         let table = json!({"kind": "table", "fields": field["fields"]});
         self.fill(&inner, &table, path, defaults)?;
-        let actions = ui.stack(Orientation::Horizontal)?;
-        let delete = ui.button(&format!("「{name}」を削除"))?;
-        delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
-        delete.on_click(remove);
-        actions.append(&delete);
-        inner.append(&actions);
+        if removable {
+            let actions = ui.stack(Orientation::Horizontal)?;
+            let delete = ui.button(&format!("「{name}」を削除"))?;
+            delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
+            delete.on_click(remove);
+            actions.append(&delete);
+            inner.append(&actions);
+        }
         expander.set_child(&inner);
         self.remember(&expander, path);
         wrapper.append(&expander);
@@ -1021,7 +1059,14 @@ const FEATURES: &[&str] = &[
     "events",
 ];
 
-/// Keys a provider takes from `[api]` when it leaves them out.
+/// The provider used when no other is chosen: `[providers.api]`, which the
+/// server gives under this name even from a file that spells it `[api]`.
+const API: &str = "api";
+
+/// Keys of a provider that `api` does not have: `[agent]` holds its model.
+const NOT_OF_API: &[&str] = &["enabled", "model", "approval_model"];
+
+/// Keys a provider takes from `api` when it leaves them out.
 const INHERITED: &[&str] = &["stream", "timeout_secs", "max_retries"];
 
 /// Features that work only while others are on.
@@ -1029,7 +1074,7 @@ const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed
 
 /// The other tables, under the heading of what they are about.
 const GROUPS: &[(&str, &[&str])] = &[
-    ("モデル", &["agent", "api", "providers", "presets"]),
+    ("モデル", &["agent", "providers", "presets"]),
     ("ツール", &["mcp_servers", "checks", "users"]),
     ("ano serve", &["webhook", "automation"]),
 ];

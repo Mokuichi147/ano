@@ -40,7 +40,7 @@
 | `--workspace PATH` / `--allow-writes` | workspace（既定はカレントディレクトリ）と書き込み許可（[権限と検証コマンド](#権限と検証コマンド)） |
 | `--allow-exec` | `workspace_exec` でのコマンド実行を許可（[コマンド実行](tools.md#コマンド実行workspace_exec)） |
 | `--preset NAME` | `[presets]` のプリセット（接続先・モデル・推論の強さ）を使う。`default` は `[agent]` の設定。`--provider`・`--model`・`--reasoning-effort` はその上に重なる（[プリセット](providers.md#プリセットとロール)） |
-| `--provider NAME` | `[providers]` の接続先を使う（省略時は既定の接続先、`api` は `[api]`）。接続先に `model` があれば、そのモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
+| `--provider NAME` | `[providers]` の接続先を使う（省略時は既定の接続先、`api` は何も選ばないときの接続先）。接続先に `model` があれば、そのモデルに切り替わる（[接続先の切り替え](providers.md#複数の接続先を切り替える)） |
 | `--model NAME` | モデルを変更（選んだ接続先でのモデル名） |
 | `--reasoning-effort LEVEL` | 推論の深さ（`none`・`minimal`・`low`・`medium`・`high`・`xhigh`・`max`・`ultra`。対応範囲はモデルによる。`max`・`ultra` は ChatGPT サブスクリプションの Codex モデルなど） |
 | `--goal TEXT` | ゴール（最終的にどうなっていればよいか。満たすべき条件も文中に書ける）を指定し、達成が確認されるまで作業を続ける。プロンプトは省略可（`run` のみ。chat では `/goal`。[ゴールと完了条件](agent-runtime.md#ゴールと完了条件)） |

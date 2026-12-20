@@ -86,7 +86,7 @@ pub struct ApiSettings {
     /// Request server-sent events so answers appear while they are generated.
     /// An endpoint that ignores the request and returns JSON still works.
     pub stream: bool,
-    /// `OPENAI_BASE_URL` で `base_url` を上書きするか。`[api]` だけが従い、
+    /// `OPENAI_BASE_URL` で `base_url` を上書きするか。`api`（`[providers.api]`、旧表記 `[api]`）だけが従い、
     /// `[providers.*]` の接続先は環境変数に左右されない。
     #[serde(skip, default = "yes")]
     pub use_base_url_env: bool,
@@ -164,8 +164,8 @@ impl ApiSettings {
     }
 }
 
-/// `[providers.NAME]`：`[api]` とは別の名前付き接続先。省略した通信設定は
-/// `[api]` から引き継ぎ、接続先そのもの（URL・認証）は引き継がない。
+/// `[providers.NAME]`：`api` 以外の名前付き接続先。省略した通信設定は
+/// `api` から引き継ぎ、接続先そのもの（URL・認証）は引き継がない。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderSettings {
@@ -719,7 +719,7 @@ fn resolve_api_key(base_url: &str, key_env: &str, value: Option<String>) -> Resu
             "{key_env} is not set; it is required for {base_url}. Create an API key in the Claude Console and set it in the environment or in .env, or set api_key_env to the variable that holds it"
         ),
         None if is_openai_endpoint(base_url) => bail!(
-            "{key_env} is not set; it is required for {base_url}. To use a local or self-hosted model instead, set base_url in the [api] section of config.toml (for example http://127.0.0.1:1234/v1) or the OPENAI_BASE_URL environment variable; .ano/config.toml is read from the current directory, otherwise config.toml from the OS config directory, unless --config is given"
+            "{key_env} is not set; it is required for {base_url}. To use a local or self-hosted model instead, set base_url in the [providers.api] section of config.toml (for example http://127.0.0.1:1234/v1) or the OPENAI_BASE_URL environment variable; .ano/config.toml is read from the current directory, otherwise config.toml from the OS config directory, unless --config is given"
         ),
         None => Ok(None),
     }

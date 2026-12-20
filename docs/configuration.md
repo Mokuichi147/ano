@@ -21,8 +21,7 @@
 
 | セクション | 内容 | 詳細 |
 | --- | --- | --- |
-| `[api]` | endpoint・API キーの環境変数名・タイムアウト・リトライ・ストリーミング | [ローカル AI](#ローカル-ailm-studioollama-など) |
-| `[providers.<name>]` | `[api]` とは別の名前付き接続先と、その既定モデル・使えるモデル・フォールバック先 | [接続先の切り替え](providers.md#複数の接続先を切り替える) |
+| `[providers.<name>]` | 接続先（endpoint・API キーの環境変数名・タイムアウト・リトライ・ストリーミング）と、その既定モデル・使えるモデル・フォールバック先。`api` はほかを選ばないときに使う接続先（旧表記 `[api]` も読めます） | [ローカル AI](#ローカル-ailm-studioollama-など)・[接続先の切り替え](providers.md#複数の接続先を切り替える) |
 | `[presets.<name>]` / `[agent.roles]` | 接続先・モデル・推論の強さの組と、メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うプリセット | [プリセット](providers.md#プリセットとロール) |
 | `[agent]` | モデル・instructions・推論設定・プロジェクト指示・承認モード・実行ラウンド数・並行数・tool 出力の上限・圧縮・トークン上限 | [docs/agent-runtime.md](agent-runtime.md) |
 | `[users.<id>]` | ユーザーごとの `allowed_tools` / `disabled_tools` | [ポリシーの名前空間](mcp.md#ポリシーの名前空間) |
@@ -73,14 +72,14 @@ project_instructions = ["AGENTS.md", "docs/agent-rules.md"]   # 既定は ["AGEN
 
 `run` の `workspace` と MCP の `cwd` の相対パスは、設定ファイルのあるディレクトリを基準に解決します。OS 標準の設定ディレクトリに置いた設定では、絶対パスか `~/...` で指定してください。先頭の `~`（`~` と `~/...`）はホームディレクトリに展開します（MCP の `command` も同様）。CLI の `--workspace` は起動ディレクトリを基準にします。
 
-API キーは設定ファイルに保存せず、`api_key_env` で指定した環境変数から読み込みます。環境変数は `.env` にも書けます。起動時にカレントディレクトリ（無ければ親ディレクトリ）の `.env`、続いて OS 標準の設定ディレクトリの `.env`（`config.toml` の隣）を読みます。すでに設定されている変数は上書きしないため、優先順はシェルの環境変数、カレントの `.env`、設定ディレクトリの `.env` の順です。設定ディレクトリの `.env` は、どのディレクトリから起動しても使う API キー（MCP の `url` が参照する変数を含む）の置き場所に向いています。秘密情報を含むので、所有者だけが読めるようにしてください（`chmod 600`）。`OPENAI_BASE_URL` を設定すると、設定ファイルの `[api]` の `base_url` より優先して endpoint を変更できます（モックサーバーなど）。`[providers]` の接続先と `wire_api = "anthropic"` の `[api]` は `OPENAI_BASE_URL` の影響を受けません。
+API キーは設定ファイルに保存せず、`api_key_env` で指定した環境変数から読み込みます。環境変数は `.env` にも書けます。起動時にカレントディレクトリ（無ければ親ディレクトリ）の `.env`、続いて OS 標準の設定ディレクトリの `.env`（`config.toml` の隣）を読みます。すでに設定されている変数は上書きしないため、優先順はシェルの環境変数、カレントの `.env`、設定ディレクトリの `.env` の順です。設定ディレクトリの `.env` は、どのディレクトリから起動しても使う API キー（MCP の `url` が参照する変数を含む）の置き場所に向いています。秘密情報を含むので、所有者だけが読めるようにしてください（`chmod 600`）。`OPENAI_BASE_URL` を設定すると、設定ファイルの `[providers.api]` の `base_url` より優先して endpoint を変更できます（モックサーバーなど）。`api` 以外の接続先と `wire_api = "anthropic"` の `[providers.api]` は `OPENAI_BASE_URL` の影響を受けません。
 
 ## ローカル AI（LM Studio・Ollama など）
 
-OpenAI 互換の `/v1/responses` を提供するサーバーなら、`[api]` の `base_url` を差し替えて使えます。
+OpenAI 互換の `/v1/responses` を提供するサーバーなら、`[providers.api]` の `base_url` を差し替えて使えます。
 
 ```toml
-[api]
+[providers.api]
 base_url = "http://127.0.0.1:1234/v1"      # LM Studio。Ollama なら http://127.0.0.1:11434/v1
 
 [agent]
@@ -108,7 +107,7 @@ model = "ロードしたモデル名"
 
 ## Claude（Anthropic API）
 
-Anthropic の API キーで Claude を使うには、`wire_api = "anthropic"` を指定します。`base_url` と `api_key_env` を省略すると、`https://api.anthropic.com/v1` と `ANTHROPIC_API_KEY` を使います（`[api]` でも名前付きの接続先でも同じです）。
+Anthropic の API キーで Claude を使うには、`wire_api = "anthropic"` を指定します。`base_url` と `api_key_env` を省略すると、`https://api.anthropic.com/v1` と `ANTHROPIC_API_KEY` を使います（`api` でもほかの接続先でも同じです）。
 
 ```toml
 [providers.claude]
