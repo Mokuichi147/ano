@@ -261,7 +261,6 @@ const MODEL: &[Field] = &[
             options: REASONING_EFFORTS,
         },
     ),
-    field("description", "説明", "", Kind::Text),
 ];
 
 const CHECK: &[Field] = &[

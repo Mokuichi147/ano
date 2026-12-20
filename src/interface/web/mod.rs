@@ -549,7 +549,6 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
             json!({
                 "name": name,
                 "summary": preset.summary(),
-                "description": preset.description,
             })
         })
         .collect();
