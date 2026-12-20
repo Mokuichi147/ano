@@ -1184,7 +1184,7 @@ fn the_settings_schema_names_every_key() {
 /// starts with its own reasoning effort.
 #[test]
 fn models_are_chosen_by_name_with_their_own_effort() {
-    let text = "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[models.'qwen/qwen3-4b']\nprovider = 'lan'\nreasoning_effort = 'low'\ndescription = 'Quick'\n[models.'qwen3.8-27b']\nprovider = 'lan'\nreasoning_effort = 'high'\n[models.bare]\n[models.gpt-main]\nreasoning_effort = 'xhigh'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[presets.other]\nmodel = 'qwen3.8-27b'\n[agent.roles]\nreview = 'qwen3.8-27b'\n";
+    let text = "[agent]\nmodel = 'gpt-main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[models.'qwen/qwen3-4b']\nprovider = 'lan'\nreasoning_effort = 'low'\n[models.'qwen3.8-27b']\nprovider = 'lan'\nreasoning_effort = 'high'\n[models.bare]\n[models.gpt-main]\nreasoning_effort = 'xhigh'\n[presets.lighter]\nreasoning_effort = 'minimal'\n[presets.other]\nmodel = 'qwen3.8-27b'\n[agent.roles]\nreview = 'qwen3.8-27b'\n";
     let config = AppConfig::parse(text).unwrap();
     let chosen = |requests: &[ModelRequest]| choice(config.select_model(requests).unwrap());
     let preset = ModelRequest::preset;
@@ -1201,10 +1201,6 @@ fn models_are_chosen_by_name_with_their_own_effort() {
     assert_eq!(
         chosen(&[preset("qwen/qwen3-4b")]),
         named("lan", "qwen/qwen3-4b", "low")
-    );
-    assert_eq!(
-        config.presets["qwen/qwen3-4b"].description.as_deref(),
-        Some("Quick")
     );
     config.check_preset("qwen3.8-27b").unwrap();
     // Reached another way, the model still starts with its effort.

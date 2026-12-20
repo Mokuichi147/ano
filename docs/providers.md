@@ -102,7 +102,6 @@ fallback = ["lan2", "codex"]      # lan が使えなければ lan2、次に code
 [models."qwen/qwen3-4b"]                 # 名前はモデルの名前。`.` や `/` を含むので引用符で囲む
 provider = "lan"                         # このモデルを動かす接続先（省略時はそのとき使っている接続先）
 reasoning_effort = "low"                 # このモデルの既定の強さ
-description = "範囲の狭い調査"          # 一覧に表示（省略可）
 
 [models."gpt-5-codex"]
 provider = "codex"

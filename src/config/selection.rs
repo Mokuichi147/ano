@@ -52,8 +52,6 @@ pub struct ModelSettings {
     /// The provider that serves the model; without it, the one in use.
     pub provider: Option<String>,
     pub reasoning_effort: Option<String>,
-    /// What the model is for, shown in listings.
-    pub description: Option<String>,
 }
 
 /// One layer of a provider, model, and reasoning effort choice, such as the
@@ -155,7 +153,7 @@ pub(super) fn model_key(name: &str) -> (&str, Option<&str>) {
 impl AppConfig {
     /// The models of `[models]` are chosen as presets are, by their names.
     pub(super) fn settle_models(&mut self) -> Result<()> {
-        for (name, model) in &self.models {
+        for name in self.models.keys() {
             if self.presets.contains_key(name) {
                 bail!("[models] and [presets] both have '{name}'; a model is chosen by its name, so keep one of them");
             }
@@ -169,7 +167,7 @@ impl AppConfig {
                     provider: provider.map(str::to_string).or(model.provider.clone()),
                     model: Some(id.to_string()),
                     reasoning_effort: model.reasoning_effort.clone(),
-                    description: model.description.clone(),
+                    description: None,
                 };
                 (name.clone(), preset)
             })
