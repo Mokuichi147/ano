@@ -39,6 +39,20 @@ pub(super) struct SaveRequest {
     revision: String,
     /// Every setting the file is to set, in the shape `values` came in.
     values: Value,
+    /// Tools to enable and disable, on top of what `values` sets.
+    #[serde(default)]
+    mcp_tools: Vec<ToolChoice>,
+}
+
+/// The tools the page turned on or off for one MCP server.
+#[derive(Deserialize)]
+struct ToolChoice {
+    /// The server's index in `mcp_servers` of `values`.
+    server: usize,
+    #[serde(default)]
+    enable: Vec<String>,
+    #[serde(default)]
+    disable: Vec<String>,
 }
 
 /// Write what the page sets. Refused when the file changed since the page
@@ -49,7 +63,11 @@ pub(super) async fn save_settings(
 ) -> Response {
     let path = state.config_path.clone();
     let saved = tokio::task::spawn_blocking(move || {
-        config::save_settings(&path, &request.revision, &request.values)?;
+        let mut values = request.values;
+        for choice in &request.mcp_tools {
+            config::choose_mcp_tools(&mut values, choice.server, &choice.enable, &choice.disable)?;
+        }
+        config::save_settings(&path, &request.revision, &values)?;
         config::read_settings(&path)
     })
     .await;

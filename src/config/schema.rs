@@ -341,10 +341,10 @@ const MCP_SERVER: &[Field] = &[
         "空欄はサーバーの案内どおり",
         Kind::Strings,
     ),
-    field(
+    detail(
         "require_approval",
-        "承認",
-        "never は信頼できるサーバーだけに",
+        "呼び出しの承認",
+        "always は呼び出しごとに「エージェント」の承認モードで判定します。never は判定せずに実行するので、信頼できるサーバーだけに",
         Kind::Choice {
             options: &["always", "never"],
         },
@@ -352,7 +352,7 @@ const MCP_SERVER: &[Field] = &[
     detail(
         "allowed_tools",
         "使ってよい tool",
-        "空欄は制限なし",
+        "空欄は制限なし。下の「使うツールを選ぶ」で一覧から選べます",
         Kind::Strings,
     ),
     detail("disabled_tools", "使わない tool", "", Kind::Strings),

@@ -190,16 +190,37 @@ impl McpServerConfig {
             && !self.disabled_tools.iter().any(|name| name == tool_name)
     }
 
+    /// Whether enabling `tool_name` makes the model find it: a
+    /// Responses-managed server with a `tool_catalog` offers no other tools.
+    pub fn can_offer_tool(&self, tool_name: &str) -> bool {
+        self.transport != McpTransport::Responses
+            || self
+                .tool_catalog
+                .as_ref()
+                .is_none_or(|catalog| catalog.iter().any(|tool| tool.name == tool_name))
+    }
+
+    /// The names in `allowed_tools` and `disabled_tools` that are not among
+    /// `tools`, the ones the server offers: misspelled, or gone since.
+    pub fn unknown_tools<'a>(&'a self, tools: &[McpToolCatalog]) -> Vec<&'a str> {
+        self.allowed_tools
+            .iter()
+            .flatten()
+            .chain(&self.disabled_tools)
+            .map(String::as_str)
+            .filter(|name| !tools.iter().any(|tool| tool.name == *name))
+            .collect()
+    }
+
     /// Whether the model can find `tool_name` on this server, before any user
     /// policy. A Responses-managed server offers only the tools named in its
     /// `tool_catalog`, or in `allowed_tools` when it has no catalog.
     pub fn offers_tool(&self, tool_name: &str) -> bool {
         self.is_tool_enabled(tool_name)
+            && self.can_offer_tool(tool_name)
             && (self.transport != McpTransport::Responses
-                || match &self.tool_catalog {
-                    Some(catalog) => catalog.iter().any(|tool| tool.name == tool_name),
-                    None => self.allowed_tools.is_some(),
-                })
+                || self.tool_catalog.is_some()
+                || self.allowed_tools.is_some())
     }
 
     /// Enable or disable tools by editing `allowed_tools` and

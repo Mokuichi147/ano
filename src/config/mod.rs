@@ -14,9 +14,9 @@ mod selection;
 mod tests;
 
 pub use edit::{
-    read_settings, remove_preset, remove_provider, rename_provider, save_mcp_tool_filters,
-    save_settings, set_role_preset, update_preset, update_provider, SettingValue, SettingsConflict,
-    SettingsFile,
+    choose_mcp_tools, read_settings, remove_preset, remove_provider, rename_provider,
+    save_mcp_tool_filters, save_settings, set_role_preset, update_preset, update_provider,
+    SettingValue, SettingsConflict, SettingsFile,
 };
 pub use selection::{ModelRequest, ModelSelection, ModelSettings, PresetSettings, DEFAULT_PRESET};
 

@@ -14,6 +14,7 @@ mod embedded;
 mod events;
 mod markdown;
 mod mcp_login;
+mod mcp_tools;
 mod models;
 mod saved;
 mod session;
@@ -429,6 +430,7 @@ fn router(state: Arc<WebState>) -> Router {
             post(mcp_login::start_login).delete(mcp_login::cancel_login),
         )
         .route("/mcp/login/wait", post(mcp_login::wait_login))
+        .route("/mcp/tools", post(mcp_tools::list_tools))
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
