@@ -1042,7 +1042,9 @@ fn set_json(
         (Kind::Integer, Json::Number(number)) => {
             Value::from(number.as_i64().context("expected a whole number")?)
         }
-        (Kind::Text | Kind::LongText, Json::String(text)) => Value::from(text.as_str()),
+        (Kind::Text | Kind::LongText | Kind::Model { .. } | Kind::Provider, Json::String(text)) => {
+            Value::from(text.as_str())
+        }
         (Kind::Choice { options }, Json::String(text)) => {
             if !options.contains(&text.as_str()) {
                 bail!("expected one of {}", options.join(", "));

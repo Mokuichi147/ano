@@ -52,6 +52,16 @@ pub enum Kind {
     Choice {
         options: &'static [&'static str],
     },
+    /// The name of a registered model (`[models]`, or an earlier preset),
+    /// chosen from those of the page. `unset` is what leaving it out means;
+    /// with `unregistered`, any other name is a model of the `api` provider.
+    Model {
+        #[serde(skip_serializing_if = "str::is_empty")]
+        unset: &'static str,
+        unregistered: bool,
+    },
+    /// The name of a provider, chosen from those of the page.
+    Provider,
     /// A table of names to strings, `NAME=VALUE` per line in the form.
     Pairs,
     /// A table with keys of its own.
@@ -98,30 +108,38 @@ const REASONING_EFFORTS: &[&str] = &[
 ];
 const APPROVAL_MODES: &[&str] = &["ask", "auto", "allow", "deny"];
 
+/// The model of a role or of an unattended run; `unset` as in [`Kind::Model`].
+const fn model(unset: &'static str) -> Kind {
+    Kind::Model {
+        unset,
+        unregistered: false,
+    }
+}
+
 const ROLES: &[Field] = &[
     field(
         "delegate",
         "サブエージェント",
         "delegate_task のサブエージェントのモデル",
-        Kind::Text,
+        model("メインのモデルと同じ"),
     ),
     field(
         "review",
         "レビュー",
         "review_changes のレビュー担当のモデル",
-        Kind::Text,
+        model("メインのモデルと同じ"),
     ),
-    detail(
+    field(
         "approval",
         "承認",
-        "approval_mode = auto の判定役のモデル。空欄はメインのモデル",
-        Kind::Text,
+        "approval_mode = auto の判定役のモデル",
+        model("メインのモデルと同じ"),
     ),
-    detail(
+    field(
         "triage",
         "振り分け",
-        "自動化のイベントを振り分けるモデル（省略時は承認と同じモデル）",
-        Kind::Text,
+        "自動化のイベントを振り分けるモデル",
+        model("承認と同じモデル"),
     ),
 ];
 
@@ -129,8 +147,11 @@ const AGENT: &[Field] = &[
     field(
         "model",
         "モデル",
-        "「モデル」に登録した名前。接続先と推論の強さはその登録のもの。登録に無い名前は接続先 api のモデル",
-        Kind::Text,
+        "「モデル」に登録したものから選びます。接続先と推論の強さはその登録のもの",
+        Kind::Model {
+            unset: "",
+            unregistered: true,
+        },
     ),
     detail(
         "reasoning_summary",
@@ -226,7 +247,7 @@ const AGENT: &[Field] = &[
     field(
         "roles",
         "役割ごとのモデル",
-        "",
+        "「モデル」に登録したものから選びます。選んだモデルが使えないとき（接続先がオフなど）は、指定なしと同じモデルで動きます",
         Kind::Table { fields: ROLES },
     ),
 ];
@@ -264,8 +285,8 @@ const MODEL: &[Field] = &[
     field(
         "provider",
         "接続先",
-        "このモデルを動かす接続先の名前。空欄はそのとき使っている接続先（名前を「モデル名@接続先」にしたときは空欄のまま）",
-        Kind::Text,
+        "このモデルを動かす接続先。指定なしはそのとき使っている接続先（名前を「モデル名@接続先」にしたときは指定なしのまま）",
+        Kind::Provider,
     ),
     field(
         "reasoning_effort",
@@ -287,8 +308,8 @@ const CHECK: &[Field] = &[
 /// What an unattended run may do: the `run` of a rule and of `[webhook]`.
 const RUN: &[Field] = &[
     field("workspace", "作業フォルダ", "相対パスは設定ファイルのフォルダから。空欄は作業フォルダなし", Kind::Text),
-    field("preset", "登録したモデル", "「モデル」に登録した名前。接続先・モデル・推論の強さはその上に重なります", Kind::Text),
-    field("provider", "接続先", "", Kind::Text),
+    field("preset", "登録したモデル", "「モデル」に登録したもの。接続先・モデル・推論の強さはその上に重なります", model("エージェントのモデルと同じ")),
+    field("provider", "接続先", "", Kind::Provider),
     field("model", "モデル", "", Kind::Text),
     field("reasoning_effort", "推論の強さ", "", Kind::Choice { options: REASONING_EFFORTS }),
     field("allow_writes", "ファイルの書き込み", "", Kind::Bool),

@@ -24,7 +24,7 @@ mod tests;
 
 use crate::{
     application::{ports::McpGateway, registry::ToolRegistry},
-    config::{AppConfig, DEFAULT_PRESET},
+    config::{AppConfig, ModelRequest, DEFAULT_PRESET},
     domain::approval::ApprovalMode,
     harness::Harness,
     infrastructure::mcp_oauth::OAuthStore,
@@ -564,6 +564,8 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
             json!({
                 "name": name,
                 "summary": preset.summary(),
+                // Choosing one whose provider or model is off fails.
+                "enabled": config.select_model(&[ModelRequest::preset(name)]).is_ok(),
             })
         })
         .collect();
