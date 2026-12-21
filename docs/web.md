@@ -142,7 +142,7 @@ cargo install wasm-bindgen-cli --version 0.2.127   # Cargo.lock の wasm-bindgen
 web-ui/build.sh
 ```
 
-画面は naui の共通 API だけで書き、Web 向けの拡張（CSS のクラスや DOM の直接操作）は使いません。同じコードを、ano を中に入れたアプリでも naui の各 OS のバックエンドで動かします。iPhone / iPad は UIKit、macOS・Windows・Linux は AppKit・WinUI 3・GTK です（[app](../app/README.md)）。ブラウザとアプリで違うのは、API の呼び出し方・イベントの受け取り方・ページの読み込み直し方だけです（`web-ui/src/platform.rs`・`events.rs`）。読み上げとキーチェーンは iOS アプリの Swift の側にだけあります（`web-ui/src/device.rs`）。スタイルシート（`assets/style.css`）は、ウィンドウをページいっぱいに広げることと、iOS の Safari が入力欄で拡大しないようにすることだけを受け持ちます。
+画面は naui の共通 API だけで書き、Web 向けの拡張（CSS のクラスや DOM の直接操作）は使いません。同じコードを、ano を中に入れたアプリでも naui の各 OS のバックエンドで動かします。iPhone / iPad は UIKit、macOS・Windows・Linux は AppKit・WinUI 3・GTK です（[app](../app/README.md)）。ブラウザとアプリで違うのは、API の呼び出し方・イベントの受け取り方・ページの読み込み直し方だけです（`web-ui/src/platform.rs`・`events.rs`）。読み上げとキーチェーンは iOS アプリの Swift の側にだけあります（`web-ui/src/device.rs`）。macOS だけ、ツールバーの項目を右端に寄せるために `NSToolbar` を直接触り、幅に上限のある部品を Stack で包んで親が縮まないようにしています（`web-ui/src/app.rs` の `toolbar_at_end`・`append_capped`）。スタイルシート（`assets/style.css`）は、ウィンドウをページいっぱいに広げることと、iOS の Safari が入力欄で拡大しないようにすることだけを受け持ちます。
 
 回答の Markdown は [naui-markdown](https://crates.io/crates/naui-markdown) で naui の部品にします。生の HTML は出さず、リンクは `http`・`https`・`mailto` だけを開き、画像は読み込まずに画像へのリンクとして出します（画像のアドレスに会話の内容を載せて送られないように）。イベントの `html`（サーバーが Markdown を HTML にしたもの）は API を使うほかのクライアントのために残しています。
 

@@ -153,6 +153,7 @@ dependencies = [
  "js-sys",
  "naui",
  "naui-markdown",
+ "objc2-app-kit",
  "pulldown-cmark",
  "serde_json",
  "wasm-bindgen",

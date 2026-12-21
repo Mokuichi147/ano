@@ -186,6 +186,71 @@ fn toolbar_items(
 /// The widest the pages other than the conversation get.
 pub const PAGE_WIDTH: f64 = 760.0;
 
+/// Put `child` in the vertical `parent` as wide as it, up to `max_width`.
+///
+/// naui's AppKit backend holds a child that fills and has a maximum to its
+/// parent's width as firmly as it holds the parent to its own, so the parent
+/// may shrink to the maximum. On macOS the child goes in a row of its own,
+/// along which it takes the room without holding anything.
+pub fn append_capped(
+    #[cfg_attr(not(target_os = "macos"), allow(unused))] ui: &Ui,
+    parent: &Stack,
+    child: &dyn Widget,
+    max_width: f64,
+) -> naui::Result<()> {
+    child.set_sizing(Sizing::fill_width().max_width(max_width));
+    #[cfg(target_os = "macos")]
+    {
+        let row = ui.stack(Orientation::Horizontal)?;
+        row.set_align(Align::Center);
+        row.set_sizing(Sizing::fill_width());
+        row.append(child);
+        parent.append(&row);
+    }
+    #[cfg(not(target_os = "macos"))]
+    parent.append(child);
+    Ok(())
+}
+
+/// [`append_capped`], with `child` in the middle of `parent`. On macOS it
+/// goes in a column that gives way to it, inside one as wide as `parent`.
+pub fn append_capped_centered(
+    #[cfg_attr(not(target_os = "macos"), allow(unused))] ui: &Ui,
+    parent: &Stack,
+    child: &dyn Widget,
+    max_width: f64,
+) -> naui::Result<()> {
+    child.set_sizing(Sizing::fill_width().max_width(max_width));
+    #[cfg(target_os = "macos")]
+    {
+        let column = ui.stack(Orientation::Vertical)?;
+        column.set_align(Align::Center);
+        column.append(child);
+        let full = ui.stack(Orientation::Vertical)?;
+        full.set_align(Align::Fill);
+        full.set_sizing(Sizing::fill_width());
+        full.append(&column);
+        parent.append(&full);
+    }
+    #[cfg(not(target_os = "macos"))]
+    parent.append(child);
+    Ok(())
+}
+
+/// Move the toolbar's items to the end of the window's title bar on macOS,
+/// where naui puts them at the start of the content. After the sidebar is on
+/// the window, which has the toolbar's items put in again.
+#[cfg(target_os = "macos")]
+fn toolbar_at_end(toolbar: &naui::Toolbar) {
+    let native = toolbar.backend().native_toolbar();
+    let first = native.items().len().saturating_sub(TOOLBAR.len());
+    native.insertItemWithItemIdentifier_atIndex(
+        // SAFETY: a constant of AppKit's.
+        unsafe { objc2_app_kit::NSToolbarFlexibleSpaceItemIdentifier },
+        first as isize,
+    );
+}
+
 /// Build the page in `window`, in place of what it showed.
 pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
     let root = ui.stack(Orientation::Vertical)?;
@@ -225,6 +290,8 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
     window.set_toolbar(&toolbar);
     let sidebar = ui.sidebar()?;
     window.set_sidebar(&sidebar);
+    #[cfg(target_os = "macos")]
+    toolbar_at_end(&toolbar);
 
     let content = ui.stack(Orientation::Vertical)?;
     content.set_sizing(Sizing::fill());
@@ -379,8 +446,7 @@ impl App {
         let column = self.ui.stack(Orientation::Vertical)?;
         column.set_sizing(Sizing::fill_width());
         column.set_align(Align::Center);
-        page.set_sizing(Sizing::fill_width().max_width(max_width));
-        column.append(page);
+        append_capped_centered(&self.ui, &column, page, max_width)?;
         let scroll = self.ui.scroll()?;
         scroll.set_policy(naui::ScrollPolicy::Never, naui::ScrollPolicy::Auto);
         scroll.set_sizing(Sizing::fill());

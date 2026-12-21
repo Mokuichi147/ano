@@ -5,7 +5,7 @@
 
 use crate::{
     api,
-    app::{App, Message},
+    app::{append_capped_centered, App, Message},
     chat,
 };
 use naui::{
@@ -83,7 +83,6 @@ pub fn build(
     let note = ui.label("")?;
     note.set_wrap(true);
     note.set_selectable(true);
-    note.set_sizing(Sizing::fill_width().max_width(560.0));
     let last = app.last_choice(options);
     // Who the conversation will be with, once there are characters.
     let partner = ui.label("")?;
@@ -107,7 +106,7 @@ pub fn build(
     intro.set_sizing(Sizing::fill());
     intro.append(&partner);
     intro.append(&title);
-    intro.append(&note);
+    append_capped_centered(ui, &intro, &note, 560.0)?;
 
     let (prompt, send, composer) = chat::composer(app)?;
 
