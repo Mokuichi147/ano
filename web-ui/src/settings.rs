@@ -377,6 +377,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     {
         page.append(&this.heading("この端末")?);
         page.append(&this.speech()?);
+        page.append(&this.framed(&crate::device::dictation(app)?)?);
     }
     all.on_toggle({
         let this = Rc::clone(&this);

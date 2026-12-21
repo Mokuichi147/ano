@@ -78,6 +78,15 @@ final class SpeechController {
         voices.contains { $0.name == characterVoice } ? characterVoice : voice
     }
 
+    /// 鳴らし始める前に、音声入力と折り合いを付ける。
+    @ObservationIgnored var makeRoom: (@MainActor (KeyboardDictation.Hold) async -> Void)?
+    /// 今の読み上げで鳴らした文。
+    @ObservationIgnored private var spoken = ""
+    /// 読み上げの声がマイクに入った出力先（Bluetooth のスピーカーなど）。
+    @ObservationIgnored private var echoing: String?
+    /// その出力先で、続けて聞き取った回数。
+    @ObservationIgnored private var echoes = 0
+
     let voicesDirectory: URL
     @ObservationIgnored private var synthesizer: IrodoriSynthesizer?
     @ObservationIgnored private var preparation: Task<IrodoriSynthesizer, Error>?
@@ -104,6 +113,7 @@ final class SpeechController {
         try? FileManager.default.createDirectory(at: voicesDirectory, withIntermediateDirectories: true)
         refreshVoices()
         player.finished = { [weak self] in self?.settle() }
+        player.failed = { [weak self] in self?.stop() }
         NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -114,7 +124,12 @@ final class SpeechController {
         ) { [weak self] note in
             let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
                 == AVAudioSession.InterruptionType.began.rawValue
-            MainActor.assumeIsolated { if began { self?.stop() } }
+            MainActor.assumeIsolated {
+                guard began, let self else { return }
+                // 読み上げの途中でマイクが押されたときも届く。続きの文で読み上げを始め直さない。
+                if self.isSpeaking { self.interrupt() } else { self.stop() }
+                self.player.letGo()
+            }
         }
         // メモリが足りずにモデルを降ろしていたら、戻ったときに読み込み直す。
         NotificationCenter.default.addObserver(
@@ -352,6 +367,7 @@ final class SpeechController {
             problem = "読み上げのモデルがありません。設定から取得してください。"
             return
         }
+        if !isSpeaking { spoken = "" }
         isSpeaking = true
         // 空の合成が終わるのを待たない（読み込み済みのモデルは残る）。
         cancelWarming()
@@ -361,10 +377,14 @@ final class SpeechController {
                 while !queue.isEmpty {
                     try Task.checkCancellation()
                     let text = queue.removeFirst()
+                    spoken += text
                     let request = SpeechRequest(text: text, voice: spokenVoice,
                                                 instructions: instructions.isEmpty ? nil : instructions, speed: speed)
                     for try await pcm in synthesizer.synthesize(request) {
                         try Task.checkCancellation()
+                        if !player.isOpen {
+                            try await open()
+                        }
                         try player.enqueue(pcm)
                     }
                 }
@@ -380,6 +400,57 @@ final class SpeechController {
                 stop()
             }
         }
+    }
+
+    private func open() async throws {
+        if reachesMicrophone { player.letGo() }
+        if player.isReady {
+            await makeRoom?(.listening)
+            try Task.checkCancellation()
+            do { return try await player.open() } catch { player.letGo() }
+        }
+        await makeRoom?(.stopping)
+        try Task.checkCancellation()
+        try await player.open()
+        try Task.checkCancellation()
+    }
+
+    // MARK: - 音声入力との同時使用
+
+    /// 音声入力を始める前に呼ぶ。続けて読み上げられるようにする。
+    func shareWithMicrophone() {
+        // 本体のスピーカーでは、iOS は音声入力と再生を同時にさせない。
+        if automatic, !reachesMicrophone { player.makeReady() }
+    }
+
+    func microphoneEnded() {
+        player.letGo()
+    }
+
+    /// 鳴らした声がマイクに入るか。
+    private var reachesMicrophone: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let personal: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio]
+        return outputs.isEmpty || outputs.contains { !personal.contains($0.portType) || $0.uid == echoing && echoes > 1 }
+    }
+
+    /// 利用者が読み上げの言葉を繰り返しただけのこともあるので、2 回目からスピーカーとみなす。
+    func heardItself() {
+        let output = AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid
+        echoes = output == echoing ? echoes + 1 : 1
+        echoing = output
+    }
+
+    /// `text` が、今の読み上げを聞き取ったものか。漢字や句読点の違いがあるので、2 文字ずつの重なりで見る。
+    func isEcho(_ text: String) -> Bool { Self.isEcho(text, of: spoken) }
+
+    static func isEcho(_ text: String, of spoken: String) -> Bool {
+        func pairs(_ text: String) -> [String] {
+            let letters = text.filter { !$0.isWhitespace && !$0.isPunctuation }.map(String.init)
+            return zip(letters, letters.dropFirst()).map { $0 + $1 }
+        }
+        let heard = pairs(text), read = Set(pairs(spoken))
+        return heard.count >= 3 && heard.filter(read.contains).count * 10 >= heard.count * 7
     }
 
     /// 合成も再生も終わっていれば、音声の出力を閉じる。

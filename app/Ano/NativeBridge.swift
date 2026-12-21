@@ -10,11 +10,21 @@ final class NativeBridge {
 
     let speech = SpeechController()
     let dictation = DictationController()
+    let keyboardDictation = KeyboardDictation()
     let authorization = Authorization()
 
     private init() {
         observeSpeech()
         observeDictation()
+        keyboardDictation.finished = { [weak self] text, composer in
+            self?.emit(["event": "dictated", "text": text, "composer": composer])
+        }
+        keyboardDictation.interjected = { [weak self] in self?.speech.interrupt() }
+        keyboardDictation.willStart = { [weak self] in self?.speech.shareWithMicrophone() }
+        keyboardDictation.ended = { [weak self] in self?.speech.microphoneEnded() }
+        keyboardDictation.isEcho = { [weak self] in self?.speech.isEcho($0) == true }
+        keyboardDictation.echoed = { [weak self] in self?.speech.heardItself() }
+        speech.makeRoom = { [weak self] in await self?.keyboardDictation.makeRoom($0) }
         authorization.onCancel = { [weak self] in
             self?.emit(["event": "oauth", "phase": "cancelled"])
         }
@@ -67,6 +77,24 @@ final class NativeBridge {
             Task { await dictation.finish() }
         case "dictation.cancel":
             dictation.cancel()
+        case "keyboard_dictation.state":
+            return [
+                "sends": keyboardDictation.sends,
+                "pause": keyboardDictation.pause,
+                "shortest": KeyboardDictation.pauses.lowerBound,
+                "longest": KeyboardDictation.pauses.upperBound,
+            ]
+        case "keyboard_dictation.set":
+            if let sends = call["sends"] as? Bool { keyboardDictation.sends = sends }
+            if let pause = call["pause"] as? Double { keyboardDictation.pause = pause }
+        case "keyboard_dictation.composer":
+            if let composer = call["composer"] as? Int {
+                keyboardDictation.focus(composer, call["focused"] as? Bool == true)
+            }
+        case "keyboard_dictation.replacing":
+            if let composer = call["composer"] as? Int { keyboardDictation.replacing(composer) }
+        case "keyboard_dictation.replaced":
+            if let composer = call["composer"] as? Int { keyboardDictation.replaced(composer) }
         case "oauth.open":
             if let url = (call["url"] as? String).flatMap(URL.init(string:)) {
                 authorization.open(url)
@@ -93,6 +121,7 @@ final class NativeBridge {
     func enterBackground() {
         speech.enterBackground()
         dictation.cancel()
+        keyboardDictation.forget()
     }
 
     // MARK: - 状態の知らせ
@@ -143,6 +172,8 @@ final class NativeBridge {
                 var state = speechState()
                 state["event"] = "speech"
                 emit(state)
+                // 続きの文が届くかもしれない間は、少し待ってからマイクを戻す。
+                if !speech.isSpeaking { keyboardDictation.release(after: speech.isReading ? 1 : 0.2) }
                 if let problem = speech.problem {
                     speech.problem = nil
                     emit(["event": "problem", "message": problem])

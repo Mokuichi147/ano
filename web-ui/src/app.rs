@@ -3,7 +3,11 @@
 //! with the session's state and controls above either the form that starts a
 //! session, a page, or the session itself.
 
-use crate::{api, chat::Chat, home, settings, setup};
+use crate::{
+    api,
+    chat::{self, Chat},
+    home, settings, setup,
+};
 use naui::{
     Align, Button, DialogButtons, DialogResponse, Label, Length, Orientation, Padding, ProgressBar,
     Scroll, Sizing, Stack, Tasks, TextColor, Ui, Widget, Window,
@@ -420,7 +424,7 @@ impl App {
         self.tasks.spawn(future);
     }
 
-    fn chat(&self) -> Option<Rc<Chat>> {
+    pub fn chat(&self) -> Option<Rc<Chat>> {
         self.chat.borrow().clone()
     }
 
@@ -491,6 +495,12 @@ impl App {
         self.show_header(None);
         self.content.clear();
         view
+    }
+
+    /// The number of the view shown now: see [`App::is_view`].
+    #[cfg(target_os = "ios")]
+    pub fn view_number(&self) -> u64 {
+        self.view.get()
     }
 
     #[cfg(target_os = "ios")]
@@ -893,8 +903,14 @@ impl App {
     }
 
     /// Show session `status`, just started, and send `text` in it.
-    pub fn open_session_sending(self: &Rc<Self>, status: &Value, text: &str) {
-        self.open_session(status);
+    /// `carried` is the composer's text area of the view shown now.
+    pub fn open_session_sending(
+        self: &Rc<Self>,
+        status: &Value,
+        text: &str,
+        carried: Option<&chat::Carried>,
+    ) {
+        self.open_session_with(status, carried);
         if let Some(chat) = self.chat() {
             chat.send_text(text);
         }
@@ -908,12 +924,22 @@ impl App {
 
     /// Show session `status` (as the server describes it) and follow it.
     pub fn open_session(self: &Rc<Self>, status: &Value) {
+        self.open_session_with(status, None);
+    }
+
+    fn open_session_with(self: &Rc<Self>, status: &Value, carried: Option<&chat::Carried>) {
         self.next_view();
-        self.content.clear();
+        if carried.is_none() {
+            self.content.clear();
+        }
         self.speak_as(status["character"].as_str().unwrap_or_default());
-        match Chat::open(self, status) {
+        match Chat::open(self, status, carried) {
             Ok(chat) => {
                 self.content.append(chat.view());
+                if carried.is_some() {
+                    chat.take_carried();
+                    self.content.remove(0);
+                }
                 // On a phone the keyboard would cover half of the conversation
                 // just opened, and shrink it after it was scrolled to the end.
                 if !crate::platform::IOS {

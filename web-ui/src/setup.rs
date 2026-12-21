@@ -13,7 +13,10 @@ use naui::{
     Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Value};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 /// What the workspace field accepts, as the server allows it.
 fn workspace_note(options: &Value) -> &'static str {
@@ -68,6 +71,16 @@ struct Draft {
     note: Label,
     /// A request to start a session is under way.
     starting: Cell<bool>,
+    /// What was dictated since: it follows the first message.
+    later: RefCell<Vec<String>>,
+    /// The number of the view this is shown in.
+    #[cfg(target_os = "ios")]
+    shown: u64,
+    #[cfg(target_os = "ios")]
+    composer: u64,
+    /// Sends what was dictated into the composer.
+    #[cfg(target_os = "ios")]
+    dictated: RefCell<Option<crate::host::Subscription>>,
 }
 
 /// The view, and its composer's text area to focus once it is shown.
@@ -108,7 +121,7 @@ pub fn build(
     intro.append(&title);
     append_capped_centered(ui, &intro, &note, 560.0)?;
 
-    let (prompt, send, composer) = chat::composer(app)?;
+    let (prompt, send, composer) = chat::composer(app, None)?;
 
     let preset = chat::preset_box(app, options, &last.preset)?;
     let workspace = ui.text_input(&last.workspace)?;
@@ -154,6 +167,13 @@ pub fn build(
         character,
         note,
         starting: Cell::new(false),
+        later: RefCell::new(Vec::new()),
+        #[cfg(target_os = "ios")]
+        shown: app.view_number(),
+        #[cfg(target_os = "ios")]
+        composer: crate::device::next_composer(),
+        #[cfg(target_os = "ios")]
+        dictated: RefCell::new(None),
     });
     draft.show_message(message);
     send.on_click({
@@ -162,6 +182,16 @@ pub fn build(
         let options = Rc::clone(options);
         move || draft.submit(&app, &options)
     });
+    #[cfg(target_os = "ios")]
+    {
+        let (weak, app, options) = (Rc::downgrade(&draft), Rc::clone(app), Rc::clone(options));
+        let dictated = crate::device::on_dictated(&prompt, draft.composer, move |text| {
+            if let Some(draft) = weak.upgrade() {
+                draft.start(&app, &options, text.to_string());
+            }
+        });
+        *draft.dictated.borrow_mut() = Some(dictated);
+    }
     // Enter sends and Shift+Enter breaks the line; a phone's keyboard has
     // no Shift+Enter, so there Return breaks the line.
     if !crate::platform::IOS {
@@ -205,7 +235,7 @@ fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
     draft.set_starting(true);
     app.clone().spawn(async move {
         match api::post_detailed("/api/sessions", &body).await {
-            Ok(status) => app.open_session_sending(&status, &text),
+            Ok(status) => draft.hand_over(&app, &status, &text),
             // Still starting while the user decides.
             Err((_, details)) if details["missing_workspace"].is_string() => {
                 let folder = details["missing_workspace"].as_str().unwrap_or_default();
@@ -213,7 +243,7 @@ fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
             }
             Err((error, _)) => {
                 draft.show_error(&error);
-                draft.set_starting(false);
+                draft.give_back(text);
             }
         }
     });
@@ -223,7 +253,7 @@ fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
 /// workspace) and start there.
 fn confirm_new_folder(app: Rc<App>, draft: Rc<Draft>, folder: &str, mut body: Value, text: String) {
     let Ok(dialog) = app.ui.dialog("フォルダを作成しますか？") else {
-        draft.set_starting(false);
+        draft.give_back(text);
         return;
     };
     dialog.set_message(&format!(
@@ -240,7 +270,7 @@ fn confirm_new_folder(app: Rc<App>, draft: Rc<Draft>, folder: &str, mut body: Va
                 text.clone(),
             );
         } else {
-            draft.set_starting(false);
+            draft.give_back(text.clone());
         }
     });
     dialog.open();
@@ -252,6 +282,16 @@ impl Draft {
     fn submit(self: &Rc<Self>, app: &Rc<App>, options: &Value) {
         let text = self.prompt.text();
         if text.trim().is_empty() || self.starting.get() {
+            return;
+        }
+        self.set_prompt("");
+        self.start(app, options, text);
+    }
+
+    /// Start a session with `text`, which is not in the composer.
+    fn start(self: &Rc<Self>, app: &Rc<App>, options: &Value, text: String) {
+        if self.starting.get() {
+            self.later.borrow_mut().push(text);
             return;
         }
         let preset = chat::preset_name(options, self.preset.selected());
@@ -268,6 +308,59 @@ impl Draft {
             new_session(options, &workspace, &preset, &character),
             text,
         );
+    }
+
+    /// Go on in the session `status`, which was started with `text`.
+    fn hand_over(&self, app: &Rc<App>, status: &Value, text: &str) {
+        let carried = self.carried(app);
+        app.open_session_sending(status, text, carried.as_ref());
+        if let Some(chat) = app.chat() {
+            for text in self.later.borrow_mut().drain(..) {
+                chat.send_text(&text);
+            }
+            if carried.is_none() {
+                chat.compose(&self.prompt.text());
+            }
+        }
+    }
+
+    /// The composer's text area, when the session can go on with it: on a
+    /// phone, where the keyboard and what is dictated stay with it. Not once
+    /// the user went to another view.
+    #[cfg(target_os = "ios")]
+    fn carried(&self, app: &App) -> Option<chat::Carried> {
+        if !app.is_view(self.shown) {
+            return None;
+        }
+        // The session listens to the same composer from here on.
+        self.dictated.borrow_mut().take();
+        Some(chat::Carried {
+            prompt: self.prompt.clone(),
+            composer: self.composer,
+        })
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn carried(&self, _app: &App) -> Option<chat::Carried> {
+        None
+    }
+
+    /// No session was started: put `text` and what followed it back in the
+    /// composer.
+    fn give_back(&self, text: String) {
+        let mut lines = vec![text];
+        lines.append(&mut self.later.borrow_mut());
+        lines.push(self.prompt.text());
+        lines.retain(|line| !line.is_empty());
+        self.set_prompt(&lines.join("\n"));
+        self.set_starting(false);
+    }
+
+    fn set_prompt(&self, text: &str) {
+        #[cfg(target_os = "ios")]
+        crate::device::set_prompt(&self.prompt, self.composer, text);
+        #[cfg(not(target_os = "ios"))]
+        self.prompt.set_text(text);
     }
 
     fn set_starting(&self, starting: bool) {

@@ -39,6 +39,11 @@ pub struct Chat {
     scroll: Scroll,
     timeline: Stack,
     prompt: TextArea,
+    /// The prompt's number: see [`crate::device::on_dictated`].
+    #[cfg(target_os = "ios")]
+    number: u64,
+    /// The row that holds the prompt.
+    composer: Stack,
     plan: Stack,
     usage: Label,
     /// The message being generated.
@@ -69,6 +74,9 @@ pub struct Chat {
     /// Keeps the latest reply's read-aloud button showing whether it reads.
     #[cfg(target_os = "ios")]
     speak_watch: RefCell<Option<crate::host::Subscription>>,
+    /// Sends what was dictated into the composer.
+    #[cfg(target_os = "ios")]
+    dictated: RefCell<Option<crate::host::Subscription>>,
     stream: RefCell<Option<EventStream>>,
     /// The copy and read-aloud buttons, which only the latest reply shows.
     reply_actions: RefCell<Option<Stack>>,
@@ -105,7 +113,13 @@ struct Approval {
 
 impl Chat {
     /// Build the view of session `status` and follow its events.
-    pub fn open(app: &Rc<App>, status: &Value) -> naui::Result<Rc<Self>> {
+    /// `carried` is the composer's text area of the view shown before, to go
+    /// on with: see [`Chat::take_carried`].
+    pub fn open(
+        app: &Rc<App>,
+        status: &Value,
+        carried: Option<&Carried>,
+    ) -> naui::Result<Rc<Self>> {
         let ui = &app.ui;
         let id = status["id"].as_str().unwrap_or_default().to_string();
 
@@ -131,7 +145,9 @@ impl Chat {
         conversation.append(&waiting_box);
         scroll.set_child(&conversation);
 
-        let (prompt, send, composer) = composer(app)?;
+        let (prompt, send, composer) = composer(app, carried)?;
+        #[cfg(target_os = "ios")]
+        let number = carried.map_or_else(crate::device::next_composer, |carried| carried.composer);
         // The preset changes between turns; the folder stays.
         let preset = ui.combo_box()?;
         preset.set_enabled(false);
@@ -192,6 +208,9 @@ impl Chat {
             scroll,
             timeline,
             prompt: prompt.clone(),
+            #[cfg(target_os = "ios")]
+            number,
+            composer: composer.clone(),
             preset: preset.clone(),
             info_box,
             options: RefCell::new(None),
@@ -212,6 +231,8 @@ impl Chat {
             speaking: Cell::new(false),
             #[cfg(target_os = "ios")]
             speak_watch: RefCell::new(None),
+            #[cfg(target_os = "ios")]
+            dictated: RefCell::new(None),
             stream: RefCell::new(None),
             reply_actions: RefCell::new(None),
             speaker: crate::character::name_of(
@@ -233,6 +254,16 @@ impl Chat {
                 }
             }
         });
+        #[cfg(target_os = "ios")]
+        {
+            let weak = weak.clone();
+            *chat.dictated.borrow_mut() =
+                Some(crate::device::on_dictated(&prompt, number, move |text| {
+                    if let Some(chat) = weak.upgrade() {
+                        chat.send_text(text);
+                    }
+                }));
+        }
         // Enter sends and Shift+Enter breaks the line; Esc stops the turn.
         // naui does not pass on the keys of an IME conversion, so Enter that
         // confirms one stays with the IME.
@@ -291,6 +322,13 @@ impl Chat {
         &self.view
     }
 
+    /// Move the carried text area here from the view shown before, while both
+    /// are in the page. Taken out of the page in between, it would lose the
+    /// keyboard, and what the user dictates would stop.
+    pub fn take_carried(&self) {
+        self.composer.append(&self.prompt);
+    }
+
     /// Put the cursor in the composer, once the view is in the page.
     pub fn focus(&self) {
         self.prompt.request_focus();
@@ -310,6 +348,11 @@ impl Chat {
         if let Some(app) = self.app.upgrade() {
             app.set_running(running);
         }
+    }
+
+    /// Put `text`, which was not sent yet, in the composer.
+    pub fn compose(&self, text: &str) {
+        self.prompt.set_text(text);
     }
 
     /// Fill the preset choice with what the server offers, selecting
@@ -399,7 +442,7 @@ impl Chat {
         }
         // Emptied now, not once it arrived: what is typed from here on is
         // the next message.
-        self.prompt.set_text("");
+        self.set_prompt("");
         self.send_text(&text);
     }
 
@@ -444,6 +487,13 @@ impl Chat {
         });
     }
 
+    fn set_prompt(&self, text: &str) {
+        #[cfg(target_os = "ios")]
+        crate::device::set_prompt(&self.prompt, self.number, text);
+        #[cfg(not(target_os = "ios"))]
+        self.prompt.set_text(text);
+    }
+
     /// Put `text`, which was not sent, and what was to follow it back in the
     /// composer, before what was typed since.
     fn take_back(&self, text: String) {
@@ -451,7 +501,7 @@ impl Chat {
         lines.extend(self.outbox.borrow_mut().drain(..).map(|(text, _)| text));
         lines.push(self.prompt.text());
         lines.retain(|line| !line.is_empty());
-        self.prompt.set_text(&lines.join("\n"));
+        self.set_prompt(&lines.join("\n"));
     }
 
     /// One message has come to its place. False when none was sent from
@@ -1350,9 +1400,18 @@ pub const DEFAULT_PRESET: &str = "default";
 
 /// The composer: the text area, in a row of its own across the width, and
 /// the send button, which goes at the end of the row under it.
-pub fn composer(app: &App) -> naui::Result<(TextArea, naui::Button, Stack)> {
+///
+/// A `carried` text area is not in the row yet: it stays in its view until
+/// [`Chat::take_carried`].
+pub fn composer(
+    app: &App,
+    carried: Option<&Carried>,
+) -> naui::Result<(TextArea, naui::Button, Stack)> {
     let ui = &app.ui;
-    let prompt = ui.text_area("")?;
+    let prompt = match carried {
+        Some(carried) => carried.prompt.clone(),
+        None => ui.text_area("")?,
+    };
     prompt.set_placeholder(if platform::IOS {
         "メッセージ"
     } else {
@@ -1371,8 +1430,18 @@ pub fn composer(app: &App) -> naui::Result<(TextArea, naui::Button, Stack)> {
         end: SIDE,
     });
     row.set_align(Align::Fill);
-    row.append(&prompt);
+    if carried.is_none() {
+        row.append(&prompt);
+    }
     Ok((prompt, send, row))
+}
+
+/// A composer's text area that goes on in the next view.
+pub struct Carried {
+    pub prompt: TextArea,
+    /// Its number: see [`crate::device::on_dictated`].
+    #[cfg(target_os = "ios")]
+    pub composer: u64,
 }
 
 /// The row under the composer that holds the preset, the folder, and the
