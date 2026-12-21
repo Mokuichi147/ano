@@ -21,8 +21,20 @@ pub struct Field {
     /// asked for every setting, or while the file sets it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub advanced: bool,
+    /// What the page calls each of the options of a choice; empty, by their
+    /// own names.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub option_labels: &'static [&'static str],
     #[serde(flatten)]
     pub kind: Kind,
+}
+
+impl Field {
+    /// A choice whose options the page shows as `labels`, in their order.
+    const fn labeled(mut self, labels: &'static [&'static str]) -> Self {
+        self.option_labels = labels;
+        self
+    }
 }
 
 /// What a key holds.
@@ -74,6 +86,7 @@ const fn field(key: &'static str, label: &'static str, help: &'static str, kind:
         label,
         help,
         advanced: false,
+        option_labels: &[],
         kind,
     }
 }
@@ -85,6 +98,7 @@ const fn detail(key: &'static str, label: &'static str, help: &'static str, kind
         label,
         help,
         advanced: true,
+        option_labels: &[],
         kind,
     }
 }
@@ -597,9 +611,9 @@ const AUTOMATION: &[Field] = &[
 
 const HISTORY: &[Field] = &[
     field("enabled", "使う", "履歴が保存先に溜まり続けるため、ほかの機能と違って既定は無効です。有効にすると記事の出来事も動きます", Kind::Bool),
-    field("mode", "chronotope の場所", "embedded は ano の中で chronotope を開き、store_dir に保存します（サーバーは要りません）。server は base_url の chronotope に送ります。空欄はサーバー（iOS アプリでは、base_url が既定のままなら内蔵）", Kind::Choice { options: &["embedded", "server"] }),
-    field("store_dir", "内蔵の保存先", "mode = embedded のときの chronotope のデータ。空欄は OS 標準のデータディレクトリ。ano のほかのコマンドやアプリ、chronotope serve と同じ場所を同時に使えます", Kind::Text),
-    field("base_url", "chronotope の URL", "mode = server のときの送り先", Kind::Text),
+    field("mode", "保存する場所", "内蔵はこの端末に保存します。サーバーの URL を入れると、つながるときにサーバーと自動で同期します。サーバーのみは、この端末には残さずサーバーに保存します（つながらない間は過去の会話を調べられません）", Kind::Choice { options: &["embedded", "server"] }).labeled(&["内蔵", "サーバーのみ"]),
+    field("base_url", "サーバーの URL", "内蔵の履歴を同期するサーバー。つながらない間は内蔵だけで動き、つながったときに互いの新しい会話を取り込みます。空欄なら同期しません（サーバーのみのときは http://127.0.0.1:7878）", Kind::Text),
+    field("store_dir", "内蔵の保存先", "空欄は OS 標準のデータディレクトリ（iOS ではアプリの中）。ano のほかのコマンドやアプリと同じ場所を同時に使えます", Kind::Text),
     detail("principal", "主体", "", Kind::Text),
     detail("token_env", "トークンの環境変数", "", Kind::Text),
     detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
@@ -632,7 +646,7 @@ pub const SCHEMA: &[Field] = &[
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
-    field("history", "会話の履歴（chronotope）", "会話の原文を chronotope に保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
+    field("history", "会話の履歴", "会話の原文を保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
     field("skills", "スキル", "", Kind::Table { fields: feature!("上手くいった手順をスキルとして保存し、以後の実行で参照します") }),
     field("character", "キャラクター", "", Kind::Table { fields: feature!("エージェントが名乗る名前・性格と口調を指示に加えます") }),
     field("memory", "記憶", "", Kind::Table { fields: feature!("会話で話した自分についての事実を記憶し、以後の実行に載せます（保存は承認が必要）") }),
@@ -701,7 +715,7 @@ pub fn defaults() -> Value {
         }},
         "history": {
             "enabled": history.enabled,
-            "base_url": history.base_url,
+            "mode": "embedded",
             "principal": history.principal,
             "timeout_secs": history.timeout_secs,
         },

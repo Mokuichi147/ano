@@ -30,7 +30,7 @@
 | `[[mcp_servers]]` | MCP server の接続方式・許可する tool・承認 | [docs/mcp.md](mcp.md) |
 | `[webhook]` | 待ち受けアドレス・署名・ジョブ数とタイムアウト・ジョブの権限（`[webhook.run]`） | [docs/webhook.md](webhook.md) |
 | `[automation]` | 自動化のソース（POST されたイベントの受け取り）・ルールとその権限（`run`）・通知先・状態ファイル | [docs/automation.md](automation.md) |
-| `[history]` | chronotope の場所（内蔵かサーバーか）・内蔵の保存先・接続先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
+| `[history]` | 保存する場所（内蔵か、サーバーだけか）・自動で同期するサーバー・内蔵の保存先・主体・ローカル未送信キュー・タイムアウト | [docs/chronotope-history.md](chronotope-history.md) |
 | `[skills]` | スキルの有効化と保存先 | [スキル](agent-runtime.md#スキルskill_read--skill_save) |
 | `[memory]` | 記憶（ユーザーについての事実）の有効化と保存先 | [記憶](agent-runtime.md#記憶memory_save--memory_forget) |
 | `[objectives]` | 目標（長期の目標と進捗）の有効化と保存先 | [目標](agent-runtime.md#目標objective_set--objective_log--objective_read) |

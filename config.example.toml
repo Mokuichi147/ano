@@ -46,6 +46,6 @@ model = "gpt-6-astra"            # 使うモデル（[models] の名前。登録
 #
 # [history]                      # 会話の履歴を chronotope に保存する（docs/chronotope-history.md）
 # enabled = true
-# mode = "embedded"
+# base_url = "http://192.168.1.10:7878"  # つながるときに自動で同期するサーバー。無ければこの端末だけに残す
 
 # ano serve の Webhook と自動化は docs/webhook.md と docs/automation.md を見てください。

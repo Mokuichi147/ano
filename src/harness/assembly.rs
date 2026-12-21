@@ -71,7 +71,7 @@ impl Harness {
     /// needs its token, so callers set it up only once the rest of a command
     /// has been checked.
     pub fn with_registry(registry: ToolRegistry, config: &AppConfig) -> Result<Self> {
-        let history = Chronotope::from_settings(&config.history, &registry)?;
+        let history = Chronotope::from_settings(&config.history, config.user_ids(), &registry)?;
         let skills = SkillLibrary::from_settings(&config.skills, &registry)?;
         let character = CharacterStore::from_settings(&config.character, &registry)?;
         let memory = MemoryBook::from_settings(&config.memory, &registry)?;
@@ -256,6 +256,7 @@ mod tests {
         let history = Chronotope::new(crate::infrastructure::chronotope::HistorySettings {
             enabled: true,
             data_dir: Some(root.path().join("history")),
+            store_dir: Some(root.path().join("chronotope")),
             ..Default::default()
         })
         .unwrap();

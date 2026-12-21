@@ -93,7 +93,8 @@ async fn serve(fake: Arc<Fake>) -> (String, tokio::task::JoinHandle<()>) {
 fn events(root: &std::path::Path, url: &str) -> Events {
     let chronotope = Chronotope::new(HistorySettings {
         enabled: true,
-        base_url: url.into(),
+        mode: Some(crate::infrastructure::chronotope::HistoryMode::Server),
+        base_url: Some(url.into()),
         data_dir: Some(root.join("history")),
         ..Default::default()
     })
@@ -193,6 +194,38 @@ async fn an_event_is_saved_once_and_found_by_period_with_its_article() {
     let upcoming = events.search("alice", &json!({}), later).await.unwrap();
     assert_eq!(upcoming["events"], json!([]));
     server.abort();
+}
+
+/// The events saved while the history was kept in another chronotope are
+/// still found: ano knows their names, places, and times.
+#[tokio::test(flavor = "multi_thread")]
+async fn events_saved_before_the_history_moved_are_still_found() {
+    let root = tempfile::tempdir().unwrap();
+    let kept_in = |store: &str| {
+        let chronotope = Chronotope::new(HistorySettings {
+            enabled: true,
+            data_dir: Some(root.path().join("history")),
+            store_dir: Some(root.path().join(store)),
+            ..Default::default()
+        })
+        .unwrap();
+        Events::new(root.path().join("events"), Arc::new(chronotope))
+    };
+    let now = at("2026-11-21T12:00:00+09:00").timestamp() as u64;
+    let before = kept_in("before");
+    before.save("alice", &fes(), now).await.unwrap();
+    for events in [before, kept_in("after")] {
+        for (arguments, count) in [
+            (json!({"text": "代々木"}), 1),
+            (json!({"text": "渋谷"}), 0),
+            (json!({"time": "2026年11月"}), 1),
+            (json!({"time": "2026年12月"}), 0),
+        ] {
+            let found = events.search("alice", &arguments, now).await.unwrap();
+            let list = found["events"].as_array().unwrap();
+            assert_eq!(list.len(), count, "{arguments}: {found}");
+        }
+    }
 }
 
 #[tokio::test]

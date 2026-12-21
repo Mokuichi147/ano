@@ -2,6 +2,7 @@
 
 mod embedded;
 mod journal;
+mod server;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -16,6 +17,7 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use reqwest::{
     header::{HeaderMap, HeaderValue, AUTHORIZATION},
     Client, Url,
@@ -30,14 +32,15 @@ use std::{
     time::Duration,
 };
 
-/// Where the history goes: a chronotope server, or chronotope opened in
-/// ano's own process.
+/// Where the history is kept: chronotope opened in ano's own process, or
+/// only on a chronotope server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HistoryMode {
-    /// chronotope opened in the process, keeping its data in `store_dir`.
+    /// chronotope opened in the process, keeping its data in `store_dir`,
+    /// and synchronized with the server at `base_url` when one is named.
     Embedded,
-    /// The chronotope server at `base_url`.
+    /// Only the chronotope server at `base_url`.
     Server,
 }
 
@@ -45,10 +48,12 @@ pub enum HistoryMode {
 #[serde(default, deny_unknown_fields)]
 pub struct HistorySettings {
     pub enabled: bool,
-    /// Omitted, ano sends to the server; the iOS app opens chronotope itself
-    /// while `base_url` is the default.
+    /// Omitted, embedded.
     pub mode: Option<HistoryMode>,
-    pub base_url: String,
+    /// The chronotope server: embedded, the one to synchronize with (none
+    /// when omitted); otherwise the one to keep the history on (omitted,
+    /// [`DEFAULT_SERVER`]).
+    pub base_url: Option<String>,
     /// Where the embedded chronotope keeps its data. Omitted, the OS's data
     /// directory (`default_store_dir`).
     pub store_dir: Option<PathBuf>,
@@ -60,14 +65,17 @@ pub struct HistorySettings {
     pub timeout_secs: u64,
 }
 
+/// Where `chronotope serve` listens by default.
+const DEFAULT_SERVER: &str = "http://127.0.0.1:7878";
+
 impl Default for HistorySettings {
     fn default() -> Self {
         Self {
-            // Off unless turned on: it needs a chronotope server, and
-            // without one the raw history piles up in the data directory.
+            // Off unless turned on: the raw history piles up in the data
+            // directory.
             enabled: false,
             mode: None,
-            base_url: "http://127.0.0.1:7878".into(),
+            base_url: None,
             store_dir: None,
             data_dir: None,
             principal: "ano".into(),
@@ -79,7 +87,7 @@ impl Default for HistorySettings {
 
 impl HistorySettings {
     pub fn validate(&self) -> Result<()> {
-        let url = Url::parse(&self.base_url).context("history.base_url が不正です")?;
+        let url = Url::parse(self.server_url()).context("history.base_url が不正です")?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
@@ -107,9 +115,17 @@ impl HistorySettings {
         Ok(())
     }
 
-    /// Whether chronotope is opened in the process rather than asked at `base_url`.
+    /// Whether chronotope is opened in the process rather than asked on a server.
     pub fn embedded(&self) -> bool {
-        self.mode == Some(HistoryMode::Embedded)
+        self.mode != Some(HistoryMode::Server)
+    }
+
+    /// The server at `base_url`, or the default when it is omitted.
+    pub fn server_url(&self) -> &str {
+        self.base_url
+            .as_deref()
+            .unwrap_or(DEFAULT_SERVER)
+            .trim_end_matches('/')
     }
 
     /// `store_dir`, or the default when it is omitted.
@@ -168,6 +184,8 @@ pub struct Chronotope {
     data_dir: PathBuf,
     /// The embedded chronotope's data, when it is opened in the process.
     store_dir: Option<PathBuf>,
+    /// The server the embedded chronotope is synchronized with.
+    server: Option<server::Server>,
     client: Client,
 }
 
@@ -186,16 +204,25 @@ impl Chronotope {
             HeaderValue::from_str(&settings.principal)?,
         );
         headers.insert("x-chronotope-kind", HeaderValue::from_static("agent"));
-        // 内蔵ではトークンを送らないので、環境変数が無くても止めない。
-        if let Some(name) = settings.token_env.as_ref().filter(|_| store_dir.is_none()) {
-            let token = std::env::var(name)
-                .with_context(|| format!("履歴用の認証環境変数 {name} がありません"))?;
-            if token.is_empty() {
-                bail!("履歴用の認証環境変数 {name} が空です");
+        // 内蔵をサーバーと同期するかは、サーバーの URL を書いたかで決まる。
+        let mut server =
+            (store_dir.is_some() && settings.base_url.is_some()).then(server::Server::default);
+        // 同期しない内蔵ではトークンを送らないので、環境変数が無くても止めない。
+        if let Some(name) = settings
+            .token_env
+            .as_ref()
+            .filter(|_| store_dir.is_none() || server.is_some())
+        {
+            match (server::token(name), &mut server) {
+                (Ok(token), _) => {
+                    let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
+                    value.set_sensitive(true);
+                    headers.insert(AUTHORIZATION, value);
+                }
+                // 同期できないだけで、内蔵の履歴は使える。
+                (Err(error), Some(server)) => server.problem = Some(format!("{error:#}")),
+                (Err(error), None) => return Err(error),
             }
-            let mut value = HeaderValue::from_str(&format!("Bearer {token}"))?;
-            value.set_sensitive(true);
-            headers.insert(AUTHORIZATION, value);
         }
         let client = Client::builder()
             .default_headers(headers)
@@ -208,12 +235,17 @@ impl Chronotope {
             settings,
             data_dir,
             store_dir,
+            server,
             client,
         })
     }
 
+    /// The history when it is enabled, with its tools registered. With a
+    /// server to synchronize with, the history of `users` is kept in step
+    /// with it for as long as the returned one is used.
     pub fn from_settings(
         settings: &HistorySettings,
+        users: Vec<String>,
         registry: &ToolRegistry,
     ) -> Result<Option<Arc<Self>>> {
         if !settings.enabled {
@@ -221,6 +253,7 @@ impl Chronotope {
         }
         let history = Arc::new(Self::new(settings.clone())?);
         history.register_tools(registry)?;
+        history.keep_synced(users);
         Ok(Some(history))
     }
 
@@ -234,11 +267,8 @@ impl Chronotope {
         }
         HeaderValue::from_str(user).context("履歴の所有者がヘッダーに使用できません")?;
         // 接続先や主体を変更しても、別の保存先へ履歴を誤送信しない。
-        let key = serde_json::to_vec(&(
-            self.settings.base_url.trim_end_matches('/'),
-            &self.settings.principal,
-            user,
-        ))?;
+        let key =
+            serde_json::to_vec(&(self.settings.server_url(), &self.settings.principal, user))?;
         Ok(self.data_dir.join(hex::encode(Sha256::digest(key))))
     }
 
@@ -248,62 +278,64 @@ impl Chronotope {
         self.post(user, path, body).await
     }
 
+    /// 履歴の保存先（内蔵の chronotope か、サーバーだけを使う設定ならサーバー）に送る。
     async fn post(&self, user: &str, path: &str, body: &Value) -> Result<Value> {
-        let user = HeaderValue::from_str(user)?;
-        let (status, bytes) = match &self.store_dir {
-            Some(dir) => {
-                let headers = [
-                    ("x-chronotope-principal", self.settings.principal.as_str()),
-                    ("x-chronotope-kind", "agent"),
-                    ("x-chronotope-on-behalf-of", user.to_str()?),
-                ];
-                embedded::post(dir, path, &headers, serde_json::to_vec(body)?).await?
-            }
-            None => {
-                let response = self
-                    .client
-                    .post(format!(
-                        "{}/v1/{path}",
-                        self.settings.base_url.trim_end_matches('/')
-                    ))
-                    .header("x-chronotope-on-behalf-of", user)
-                    .json(body)
-                    .send()
-                    .await
-                    .context("chronotope に接続できません")?;
-                let status = response.status().as_u16();
-                // 失敗した応答の本文は読まない。
-                let bytes = if response.status().is_success() {
-                    response
-                        .bytes()
-                        .await
-                        .context("chronotope の応答を読めません")?
-                        .to_vec()
-                } else {
-                    Vec::new()
-                };
-                (axum::http::StatusCode::from_u16(status)?, bytes)
-            }
+        let Some(dir) = &self.store_dir else {
+            return self.post_server(user, path, body, None).await;
         };
-        // エラー本文に履歴や認証情報が含まれていてもログへ流さない。
-        if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
-            return Err(Rejected(status.as_u16()).into());
+        delegate(user)?;
+        let headers = [
+            ("x-chronotope-principal", self.settings.principal.as_str()),
+            ("x-chronotope-kind", "agent"),
+            ("x-chronotope-on-behalf-of", user),
+        ];
+        let (status, bytes) =
+            embedded::post(dir, path, &headers, serde_json::to_vec(body)?).await?;
+        read_reply(status, &bytes)
+    }
+
+    /// サーバーに送る。`timeout` を省くと `timeout_secs` まで待つ。
+    async fn post_server(
+        &self,
+        user: &str,
+        path: &str,
+        body: &Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value> {
+        let mut request = self
+            .client
+            .post(format!("{}/v1/{path}", self.settings.server_url()))
+            .header("x-chronotope-on-behalf-of", delegate(user)?)
+            .json(body);
+        if let Some(timeout) = timeout {
+            request = request.timeout(timeout);
         }
-        if !status.is_success() {
-            bail!("chronotope が HTTP {} を返しました", status.as_u16());
-        }
-        let value: Value =
-            serde_json::from_slice(&bytes).context("chronotope の JSON 応答が不正です")?;
-        if value.get("error").is_some_and(|v| !v.is_null()) {
-            bail!("chronotope が操作エラーを返しました");
-        }
-        Ok(value)
+        let response = request
+            .send()
+            .await
+            .context("chronotope に接続できません")?;
+        let status = StatusCode::from_u16(response.status().as_u16())?;
+        // 失敗した応答の本文は読まない。
+        let bytes = if status.is_success() {
+            response
+                .bytes()
+                .await
+                .context("chronotope の応答を読めません")?
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        read_reply(status, &bytes)
     }
 
     pub fn status(&self, user: &str) -> Result<Value> {
         let root = self.owner_dir(user)?;
         let pending = pending_events(&root)?;
-        Ok(json!({"pending_events":pending.len(), "synchronized":pending.is_empty()}))
+        let mut status = json!({"pending_events":pending.len(), "synchronized":pending.is_empty()});
+        if let Some(server) = self.server_status(&root) {
+            status["server"] = server;
+        }
+        Ok(status)
     }
 
     /// 読み取り操作は固定し、所有者と委任元をモデルに指定させない。
@@ -313,8 +345,9 @@ impl Chronotope {
         let sync_error = if pending_events(&self.owner_dir(user)?)?.is_empty() {
             None
         } else {
-            self.sync(user).await.err()
+            self.sync_queue(user).await.err()
         };
+        let caught_up = self.refresh_from_server(user).await;
         let period_requested = args.contains_key("time");
         args.insert("op".into(), json!(op));
         args.insert("budget_ms".into(), json!(1000));
@@ -332,10 +365,45 @@ impl Chronotope {
             result["local_sync"]["warning"] =
                 json!("未送信の履歴があります。検索結果に存在しない発言があり得ます。");
         }
+        if !caught_up {
+            result["local_sync"]["server"]["warning"] =
+                json!("サーバーとまだ同期できていません。ほかの端末の新しい発言は、まだ検索結果に無いことがあります。");
+        }
         if let Some(error) = sync_error {
             result["local_sync"]["error"] = json!(format!("{error:#}"));
         }
         Ok(result)
+    }
+
+    /// 未送信のイベントを、すべて履歴の保存先に送る。
+    async fn sync_queue(&self, user: &str) -> Result<Value> {
+        let root = self.owner_dir(user)?;
+        private_dir(&root)?;
+        let lock = lock_file(&root.join("sync.lock"))?;
+        if lock.try_lock().is_err() {
+            return Ok(json!({"busy": true}));
+        }
+        let mut sent = 0;
+        let mut failures = Vec::new();
+        // 会話は互いに独立しているため、1 会話の失敗で他の会話の送信を止めない。
+        for dir in conversation_dirs(&root)? {
+            if let Err(error) = self.sync_conversation(user, &dir, &mut sent).await {
+                let rejected = error.is::<Rejected>();
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                failures.push(format!("会話 {name}: {error:#}"));
+                // 接続できない場合は他の会話も失敗するため、待ち時間を重ねない。
+                if !rejected {
+                    break;
+                }
+            }
+        }
+        if !failures.is_empty() {
+            bail!(
+                "{sent} 件を送信しましたが、未送信の履歴が残っています。{}",
+                failures.join("; ")
+            );
+        }
+        Ok(json!({"sent_events": sent}))
     }
 
     /// 1 会話分の未送信イベントを記録順に送り、受領を確認した位置まで送信済みにする。
@@ -442,44 +510,56 @@ impl HistoryBackend for Chronotope {
     }
 
     async fn sync_recorded(&self, user: &str) {
-        if let Err(error) = self.sync(user).await {
+        if let Err(error) = self.sync_queue(user).await {
             eprintln!("履歴の同期に失敗しました。原文はローカルに保持されています。ano history sync で再送できます: {error:#}");
         }
+        self.sync_server_briefly(user).await;
     }
 
     async fn sync(&self, user: &str) -> Result<Value> {
-        let root = self.owner_dir(user)?;
-        private_dir(&root)?;
-        let lock = lock_file(&root.join("sync.lock"))?;
-        if lock.try_lock().is_err() {
-            let mut status = self.status(user)?;
-            status["busy"] = json!(true);
-            return Ok(status);
-        }
-        let mut sent = 0;
-        let mut failures = Vec::new();
-        // 会話は互いに独立しているため、1 会話の失敗で他の会話の送信を止めない。
-        for dir in conversation_dirs(&root)? {
-            if let Err(error) = self.sync_conversation(user, &dir, &mut sent).await {
-                let rejected = error.is::<Rejected>();
-                let name = dir.file_name().unwrap_or_default().to_string_lossy();
-                failures.push(format!("会話 {name}: {error:#}"));
-                // 接続できない場合は他の会話も失敗するため、待ち時間を重ねない。
-                if !rejected {
-                    break;
-                }
-            }
-        }
-        if !failures.is_empty() {
-            bail!(
-                "{sent} 件を送信しましたが、未送信の履歴が残っています。{}",
-                failures.join("; ")
-            );
-        }
+        let sent = self.sync_queue(user).await?;
+        let exchanged = self
+            .sync_server(user)
+            .await
+            .context("内蔵の履歴をサーバーと同期できませんでした")?;
         let mut status = self.status(user)?;
-        status["sent_events"] = json!(sent);
+        for (key, value) in sent.as_object().into_iter().flatten() {
+            status[key] = value.clone();
+        }
+        for (key, value) in exchanged.as_object().into_iter().flatten() {
+            status["server"][key] = value.clone();
+        }
         Ok(status)
     }
+}
+
+/// `user` を委任元として伝えるヘッダーの値。chronotope は文字列として読めない値を無視し、ano の主体の
+/// 履歴として扱うので、ほかのユーザーの履歴と混ざらないよう、そのような名前では送らない。
+fn delegate(user: &str) -> Result<HeaderValue> {
+    let value = HeaderValue::from_str(user)?;
+    if value.to_str().is_err() {
+        bail!(
+            "ユーザー名 {user:?} に ASCII 以外の文字があるため、会話の履歴を保存・検索できません"
+        );
+    }
+    Ok(value)
+}
+
+/// chronotope の応答の JSON。失敗の応答はエラーにする。
+fn read_reply(status: StatusCode, bytes: &[u8]) -> Result<Value> {
+    // エラー本文に履歴や認証情報が含まれていてもログへ流さない。
+    if status.is_client_error() && !matches!(status.as_u16(), 408 | 429) {
+        return Err(Rejected(status.as_u16()).into());
+    }
+    if !status.is_success() {
+        bail!("chronotope が HTTP {} を返しました", status.as_u16());
+    }
+    let value: Value =
+        serde_json::from_slice(bytes).context("chronotope の JSON 応答が不正です")?;
+    if value.get("error").is_some_and(|v| !v.is_null()) {
+        bail!("chronotope が操作エラーを返しました");
+    }
+    Ok(value)
 }
 
 fn private_dir(path: &Path) -> Result<()> {
@@ -577,11 +657,12 @@ fn event_path(dir: &Path, sequence: u64) -> PathBuf {
     dir.join(format!("{sequence:020}.json"))
 }
 
-/// 会話内の記録順は連続するため、送信済み位置の次から順に調べる。
+/// 会話内の記録順は、[`RESUMED_FILE`] の位置を除いて連続するため、送信済み位置の次から順に調べる。
 /// 走査量は未送信件数に比例し、保存済みの履歴全体を読み直さない。
 fn pending_in(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let mut sequence = sent_through(dir)?;
+    let mut resumed = None;
     loop {
         sequence = sequence
             .checked_add(1)
@@ -590,17 +671,75 @@ fn pending_in(dir: &Path) -> Result<Vec<PathBuf>> {
         match std::fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => paths.push(path),
             Ok(_) => bail!("原文履歴が通常のファイルではありません: {}", path.display()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(paths),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if resumed.is_none() {
+                    resumed = Some(resumed_at(dir)?);
+                }
+                let next = resumed.iter().flatten().find(|at| **at > sequence);
+                match next {
+                    Some(at) => sequence = at - 1,
+                    None => return Ok(paths),
+                }
+            }
             Err(error) => return Err(error.into()),
         }
     }
 }
 
+/// 接続先を変えて、別の場所に記録していた会話の続きを始めた記録順（小さい順）。
+const RESUMED_FILE: &str = "resumed";
+
+fn resumed_at(dir: &Path) -> Result<Vec<u64>> {
+    match std::fs::read_to_string(dir.join(RESUMED_FILE)) {
+        Ok(text) => text
+            .lines()
+            .map(|line| line.trim().parse())
+            .collect::<Result<_, _>>()
+            .with_context(|| format!("記録を再開した位置が破損しています: {}", dir.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// 次に記録する順番。送信済みのファイルを消しても、同じ記録順を再利用しない。
 fn next_sequence(dir: &Path) -> Result<u64> {
-    (sent_through(dir)? + pending_in(dir)?.len() as u64)
-        .checked_add(1)
+    let last = match pending_in(dir)?.last() {
+        Some(path) => path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.parse().ok())
+            .context("履歴の記録順が読めません")?,
+        None => sent_through(dir)?,
+    };
+    last.checked_add(1)
         .context("履歴の記録順が上限に達しました")
+}
+
+/// `root` の会話 `id` に次に記録する順番。キューの場所は接続先ごとに分かれるので、接続先を変える前の
+/// 場所にある同じ会話の続きから始める。同じ記録順に別の発言があると、保存先が受け付けない。
+fn resume_sequence(root: &Path, id: &str) -> Result<u64> {
+    let dir = root.join(id);
+    let own = next_sequence(&dir)?;
+    let mut next = own;
+    if let Some(all) = root.parent() {
+        for other in conversation_dirs(all)? {
+            let there = other.join(id);
+            if other != root && there.is_dir() {
+                next = next.max(next_sequence(&there)?);
+            }
+        }
+    }
+    if next > own {
+        let mut resumed = resumed_at(&dir)?;
+        if !resumed.contains(&next) {
+            resumed.push(next);
+            resumed.sort_unstable();
+            let lines: String = resumed.iter().map(|at| format!("{at}\n")).collect();
+            atomic_write(&dir.join(RESUMED_FILE), lines.as_bytes(), None)?;
+            sync_dir(&dir)?;
+        }
+    }
+    Ok(next)
 }
 
 fn pending_events(root: &Path) -> Result<Vec<PathBuf>> {

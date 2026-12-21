@@ -818,12 +818,23 @@ impl Settings {
                     .filter_map(Value::as_str)
                     .map(str::to_string)
                     .collect();
+                let shown = |option: &str| {
+                    let index = options.iter().position(|name| name == option);
+                    index
+                        .and_then(|index| field["option_labels"][index].as_str())
+                        .unwrap_or(option)
+                        .to_string()
+                };
                 let first = match default.as_ref().and_then(Value::as_str) {
-                    Some(default) => format!("既定（{default}）"),
+                    Some(default) => format!("既定（{}）", shown(default)),
                     None => "指定なし".to_string(),
                 };
                 let mut choices = vec![Choice::unset(first)];
-                choices.extend(options.iter().map(|option| Choice::of(option, option)));
+                choices.extend(
+                    options
+                        .iter()
+                        .map(|option| Choice::of(option, &shown(option))),
+                );
                 let combo = this.choice(field, &path, choices, false)?;
                 append_capped(ui, row, &combo, 360.0)?;
             }

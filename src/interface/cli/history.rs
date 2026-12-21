@@ -18,9 +18,9 @@ pub(super) struct HistoryArgs {
 
 #[derive(Debug, Subcommand)]
 enum HistoryCommand {
-    /// 未送信件数を確認する。ネットワークへの接続は行わない。
+    /// 未送信件数と、サーバーとの同期の状態を確認する。ネットワークへの接続は行わない。
     Status,
-    /// 未送信の原文イベントを再送する。
+    /// 未送信の原文イベントを再送し、サーバーがあれば同期する。
     Sync,
     /// 会話本文を検索する。
     Search {
