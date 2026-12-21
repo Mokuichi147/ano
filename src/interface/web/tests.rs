@@ -1597,7 +1597,7 @@ fn embedded_options(container: &std::path::Path) -> super::EmbeddedOptions {
 
 async fn embedded(api_url: &str, container: &std::path::Path) -> super::EmbeddedWeb {
     let config = AppConfig::parse(&format!(
-        "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[character]\nenabled = false\n[memory]\nenabled = false\n[objectives]\nenabled = false\n[routines]\nenabled = false\n[feed]\nenabled = false\n[spaces]\nenabled = false\n[agenda]\nenabled = false\n[events]\nenabled = false\n[history]\nenabled = true\nbase_url = 'http://127.0.0.1:9'\ndata_dir = '{}'\n[skills]\nenabled = false",
+        "[agent]\nprovider = 'fake'\n[providers.fake]\nbase_url = '{api_url}'\nmodel = 'fake-model'\nstream = false\nmax_retries = 0\n[character]\nenabled = false\n[memory]\nenabled = false\n[objectives]\nenabled = false\n[routines]\nenabled = false\n[feed]\nenabled = false\n[spaces]\nenabled = false\n[agenda]\nenabled = false\n[events]\nenabled = false\n[history]\nenabled = true\nmode = 'server'\nbase_url = 'http://127.0.0.1:9'\ndata_dir = '{}'\n[skills]\nenabled = false",
         // Kept, and not sent: no chronotope listens there.
         container.join("Library/history").display()
     ))

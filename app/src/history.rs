@@ -1,8 +1,7 @@
-//! The history in the iOS app, where no chronotope server is at hand: it
-//! is on unless the settings say otherwise, and chronotope is opened in the
-//! app (`history.mode = "embedded"`) unless they name a server.
+//! The history in the iOS app: it is on unless the settings say otherwise,
+//! and chronotope keeps its data next to the app's config file.
 
-use ano::infrastructure::chronotope::{HistoryMode, HistorySettings};
+use ano::infrastructure::chronotope::HistorySettings;
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -34,13 +33,9 @@ pub fn turn_on(path: &Path) -> Result<()> {
         .with_context(|| format!("failed to write {}", path.display()))
 }
 
-/// Open chronotope in the app when the settings leave `mode` out and keep
-/// the default `base_url`, keeping its data in `store` unless they name a
-/// place. A `base_url` of their own is a chronotope server.
+/// Keep the data of the chronotope in the app in `store` unless the
+/// settings name a place.
 pub fn resolve(settings: &mut HistorySettings, store: &Path) {
-    if settings.mode.is_none() && settings.base_url == HistorySettings::default().base_url {
-        settings.mode = Some(HistoryMode::Embedded);
-    }
     if settings.embedded() && settings.store_dir.is_none() {
         settings.store_dir = Some(store.to_path_buf());
     }
@@ -89,34 +84,34 @@ mod tests {
     }
 
     #[test]
-    fn the_app_opens_chronotope_unless_the_settings_name_a_server() {
+    fn the_app_keeps_its_history_in_the_app_unless_the_settings_say_otherwise() {
+        use ano::infrastructure::chronotope::HistoryMode;
         let store = Path::new("/app/chronotope");
-        let mut settings = HistorySettings::default();
-        resolve(&mut settings, store);
-        assert_eq!(settings.mode, Some(HistoryMode::Embedded));
+        let resolved = |mut settings: HistorySettings| {
+            resolve(&mut settings, store);
+            settings
+        };
+        let settings = resolved(HistorySettings::default());
+        assert!(settings.embedded());
+        assert_eq!(settings.store_dir.as_deref(), Some(store));
+        // With a server too, which it is synchronized with.
+        let settings = resolved(HistorySettings {
+            base_url: Some("http://192.0.2.1:7878".into()),
+            ..Default::default()
+        });
+        assert!(settings.embedded());
         assert_eq!(settings.store_dir.as_deref(), Some(store));
         // A place of their own is kept.
-        let mut settings = HistorySettings {
+        let settings = resolved(HistorySettings {
             store_dir: Some("/mine".into()),
             ..Default::default()
-        };
-        resolve(&mut settings, store);
+        });
         assert_eq!(settings.store_dir.as_deref(), Some(Path::new("/mine")));
-        // A server of their own, or a mode they chose, is theirs.
-        let mut settings = HistorySettings {
-            base_url: "http://192.0.2.1:7878".into(),
-            ..Default::default()
-        };
-        resolve(&mut settings, store);
-        assert_eq!((settings.mode, settings.store_dir), (None, None));
-        let mut settings = HistorySettings {
+        // Only on the server, nothing is kept in the app.
+        let settings = resolved(HistorySettings {
             mode: Some(HistoryMode::Server),
             ..Default::default()
-        };
-        resolve(&mut settings, store);
-        assert_eq!(
-            (settings.mode, settings.store_dir),
-            (Some(HistoryMode::Server), None)
-        );
+        });
+        assert_eq!(settings.store_dir, None);
     }
 }
