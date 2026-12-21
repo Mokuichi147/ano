@@ -1016,6 +1016,100 @@ fn show_speak_button(button: &Button, speaking: bool) {
     }
 }
 
+/// A number that tells a composer from the others: see [`on_dictated`].
+pub fn next_composer() -> u64 {
+    thread_local!(static LAST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+    LAST.with(|last| {
+        last.set(last.get() + 1);
+        last.get()
+    })
+}
+
+/// Call `send` with what the user dictated into `prompt`, the text area of
+/// `composer`, with the keyboard's microphone once they pause, if the settings
+/// say so. It was already taken out of the prompt, which may hold what they
+/// said since.
+pub fn on_dictated(
+    prompt: &naui::TextArea,
+    composer: u64,
+    mut send: impl FnMut(&str) + 'static,
+) -> Subscription {
+    // Only composers send what is dictated, not the settings' text areas.
+    prompt.on_focus_change(move |focused| {
+        host::native(json!({
+            "op": "keyboard_dictation.composer",
+            "composer": composer,
+            "focused": focused,
+        }));
+    });
+    host::listen(move |event| {
+        if event["event"] == "dictated" && event["composer"] == composer {
+            send(event["text"].as_str().unwrap_or_default());
+        }
+    })
+}
+
+/// Set the text of `prompt`, the text area of `composer`, which the user may
+/// be dictating into. Dictation
+/// would write what it heard again over a text set under it, so it stops
+/// first, and starts again when what is dictated is sent by itself.
+pub fn set_prompt(prompt: &naui::TextArea, composer: u64, text: &str) {
+    host::native(json!({"op": "keyboard_dictation.replacing", "composer": composer}));
+    prompt.set_text(text);
+    host::native(json!({"op": "keyboard_dictation.replaced", "composer": composer}));
+}
+
+/// Whether what was dictated is sent without the send button, and after how
+/// long a pause. It takes effect at once, as reading aloud does.
+pub fn dictation(app: &App) -> naui::Result<Stack> {
+    let state = host::native(json!({"op": "keyboard_dictation.state"}));
+    let section = app.ui.stack(Orientation::Vertical)?;
+    section.set_spacing(4.0);
+    section.set_align(Align::Fill);
+    let sends = app.ui.checkbox("音声入力を自動で送信する")?;
+    sends.set_checked(state["sends"] == true);
+    section.append(&sends);
+    let label = app.ui.label("")?;
+    let pause = app.ui.slider(
+        state["shortest"].as_f64().unwrap_or(1.0),
+        state["longest"].as_f64().unwrap_or(10.0),
+    )?;
+    pause.set_sizing(Sizing::fill_width());
+    let seconds = state["pause"].as_f64().unwrap_or(2.0);
+    pause.set_value(seconds);
+    pause.set_enabled(state["sends"] == true);
+    let show = {
+        let label = label.clone();
+        move |seconds: f64| {
+            label.set_text(&format!(
+                "送るまでの時間: 最後の 1 文字から {seconds:.1} 秒"
+            ))
+        }
+    };
+    show(seconds);
+    sends.on_toggle({
+        let pause = pause.clone();
+        move |on| {
+            pause.set_enabled(on);
+            host::native(json!({"op": "keyboard_dictation.set", "sends": on}));
+        }
+    });
+    pause.on_change(move |seconds| {
+        let seconds = (seconds * 10.0).round() / 10.0;
+        show(seconds);
+        host::native(json!({"op": "keyboard_dictation.set", "pause": seconds}));
+    });
+    section.append(&label);
+    section.append(&pause);
+    let note = app.ui.label(
+        "キーボードのマイクで話した文を、この時間だけ次の文字が入らなければ送ります。返答の途中に話した分は、作業の区切りで伝わります。マイクを使わずに打った文は送りません。",
+    )?;
+    note.set_wrap(true);
+    note.set_color(TextColor::Secondary);
+    section.append(&note);
+    Ok(section)
+}
+
 /// Problems the Swift side reports, such as a microphone it may not use.
 pub fn show_problems(ui: &naui::Ui) -> Subscription {
     let ui = ui.clone();
