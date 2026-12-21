@@ -1528,12 +1528,23 @@ impl Settings {
         match finished {
             None => {}
             Some(Ok(finished)) => {
-                let tools = finished["tools"].as_u64().unwrap_or(0);
-                let mut status = format!("「{label}」にログインしました（ツール {tools} 個）");
+                let (mut status, color) = match finished["tools"].as_u64() {
+                    Some(tools) => (
+                        format!("「{label}」にログインしました（ツール {tools} 個）"),
+                        TextColor::Success,
+                    ),
+                    None => (
+                        format!(
+                            "「{label}」にログインしましたが、接続の確認に失敗しました（{}）。会話で使うときにもう一度接続します",
+                            finished["check_error"].as_str().unwrap_or_default()
+                        ),
+                        TextColor::Warning,
+                    ),
+                };
                 if finished["restart"] == true {
                     status.push_str("。このサーバーを使うには「再起動して反映」を押してください");
                 }
-                self.set_status(&status, TextColor::Success);
+                self.set_status(&status, color);
             }
             Some(Err(_)) if cancelled.get() => {
                 self.set_status("ログインをやめました", TextColor::Secondary);

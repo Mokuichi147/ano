@@ -28,8 +28,9 @@ pub(super) struct McpLogin {
     /// tools come only after a restart.
     restart: bool,
     abort: AbortHandle,
-    /// Taken by the request that waits for it.
-    done: Option<JoinHandle<Result<usize>>>,
+    /// Taken by the request that waits for it. Done when the credentials
+    /// are saved; then the number of tools, or why ano could not list them.
+    done: Option<JoinHandle<Result<Result<usize, String>>>>,
 }
 
 #[cfg(test)]
@@ -92,8 +93,12 @@ pub(super) async fn start_login(
             })
             .await?;
         // Connect once, so that a login the server does not accept is
-        // reported now rather than in the next conversation.
-        Ok(list_server_tools(&server, &store).await?.len())
+        // reported now rather than in the next conversation. The login
+        // stands even when this fails: the server may only be slow.
+        Ok(list_server_tools(&server, &store)
+            .await
+            .map(|tools| tools.len())
+            .map_err(|error| redact_urls(&format!("{error:#}")).into_owned()))
     });
     let Ok(url) = url_receiver.await else {
         // The login ended before it had a URL to show.
@@ -118,7 +123,8 @@ pub(super) async fn start_login(
 }
 
 /// Wait for the login in progress to finish: the server's label, how many
-/// tools it offers, and whether the tools come only after a restart.
+/// tools it offers (`null`, with `check_error`, when ano logged in but could
+/// not list them), and whether the tools come only after a restart.
 pub(super) async fn wait_login(State(state): State<Arc<WebState>>) -> Response {
     let (id, label, restart, done) = {
         let mut slot = state.mcp_login.lock().await;
@@ -138,11 +144,23 @@ pub(super) async fn wait_login(State(state): State<Arc<WebState>>) -> Response {
         }
     }
     match result {
-        Ok(Ok(tools)) => {
+        Ok(Ok(Ok(tools))) => {
             Json(json!({"label": label, "tools": tools, "restart": restart})).into_response()
         }
+        Ok(Ok(Err(check_error))) => {
+            eprintln!("warning: logged in to MCP server '{label}', but could not list its tools: {check_error}");
+            Json(json!({
+                "label": label,
+                "tools": null,
+                "check_error": check_error,
+                "restart": restart,
+            }))
+            .into_response()
+        }
         Ok(Err(error)) => {
-            error_response(StatusCode::BAD_GATEWAY, &redact_urls(&format!("{error:#}")))
+            let message = redact_urls(&format!("{error:#}")).into_owned();
+            eprintln!("warning: MCP login to '{label}' failed: {message}");
+            error_response(StatusCode::BAD_GATEWAY, &message)
         }
         Err(error) if error.is_cancelled() => {
             error_response(StatusCode::CONFLICT, "the MCP login was cancelled")

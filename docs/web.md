@@ -104,7 +104,7 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 | `GET /api/options` | セッションの選択肢（登録したモデル・承認モード・作業フォルダの初期値）と、この端末でコマンドを動かせるか（`can_run_commands`） |
 | `GET /api/models?provider=NAME` | 接続先 NAME（省略すると `[agent]` のモデルの接続先）のモデルの一覧（`models`。接続先の `models` に書いた候補も含む。一覧を返さず候補も無い接続先では `null`）と、その接続先（`provider`）。接続先は保存済みの設定ファイルから読むので、保存した直後の接続先も再起動なしで問い合わせられる。問い合わせに失敗すれば 502 |
 | `POST /api/mcp/login` | `{"label": "名前"}` で、`oauth = true` の MCP server への OAuth ログインを始め、認可のページの URL（`url`）を返す。server は保存済みの設定ファイルから読む。認可後のリダイレクトは ano が動く端末の `127.0.0.1` で受けるので、ページはその端末のブラウザで開く。同時に進むログインは 1 つで、新しく始めると前のものは取り消す。知らない名前は 404、`oauth` でない server は 400、認可サーバーが見つからなければ 502 |
-| `POST /api/mcp/login/wait` | 進行中のログインの終わりを待ち、接続を確かめて `label`・使えるツールの数（`tools`）・再起動しないと使えないか（`restart`。動いている ano がその server を設定に持たないとき）を返す。失敗すれば 502、取り消されたか進行中のログインが無ければ 409 |
+| `POST /api/mcp/login/wait` | 進行中のログインの終わりを待ち、接続を確かめて `label`・使えるツールの数（`tools`）・再起動しないと使えないか（`restart`。動いている ano がその server を設定に持たないとき）を返す。ログインはできたが接続の確認（30 秒まで）に失敗したときは、トークンを保存したまま `tools` を `null` にし、理由を `check_error` に入れる。ログインに失敗すれば 502、取り消されたか進行中のログインが無ければ 409 |
 | `DELETE /api/mcp/login` | 進行中のログインを取り消す |
 | `GET /api/sessions` | セッションの一覧（最近使った順。`title`・`updated_at_unix`・`saved` を含む） |
 | `POST /api/sessions` | セッションを作成（`workspace`・`preset`・`allow_writes`・`allow_exec`・`approval_mode`・`create_workspace`）。作業フォルダが存在せず作成できる場合は、`create_workspace: true` が無ければ 400 と `missing_workspace`（作成先）を返す。上限（50）に達していれば 409 |

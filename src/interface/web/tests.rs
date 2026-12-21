@@ -1770,8 +1770,8 @@ async fn a_provider_that_lists_no_models_offers_its_own() {
 
 /// An MCP server that requires OAuth, with its authorization server: it
 /// registers any client, authorizes at once, and offers one tool to the
-/// token it issues.
-async fn fake_oauth_mcp() -> String {
+/// token it issues, or when `broken`, fails to list it.
+async fn fake_oauth_mcp(broken: bool) -> String {
     use axum::{
         extract::{Form, Query},
         http::HeaderMap,
@@ -1834,7 +1834,7 @@ async fn fake_oauth_mcp() -> String {
         )
         .route(
             "/mcp",
-            post(|headers: HeaderMap, Json(message): Json<Value>| async move {
+            post(move |headers: HeaderMap, Json(message): Json<Value>| async move {
                 if headers.get("authorization").and_then(|value| value.to_str().ok())
                     != Some("Bearer fake-token")
                 {
@@ -1846,6 +1846,9 @@ async fn fake_oauth_mcp() -> String {
                         "capabilities": {"tools": {}},
                         "serverInfo": {"name": "fake", "version": "1"},
                     }),
+                    Some("tools/list") if broken => {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response()
+                    }
                     Some("tools/list") => json!({
                         "tools": [{"name": "look", "inputSchema": {"type": "object"}}],
                     }),
@@ -1870,7 +1873,7 @@ fn oauth_server_config(api_url: &str, mcp: &str) -> String {
 #[tokio::test]
 async fn the_settings_page_logs_in_to_an_oauth_mcp_server() {
     let api = fake_api(Arc::default()).await;
-    let mcp = fake_oauth_mcp().await;
+    let mcp = fake_oauth_mcp(false).await;
     let server = Server::start_configured(&oauth_server_config(&api, &mcp), None, |_| {}).await;
 
     let started = server
@@ -1906,7 +1909,7 @@ async fn the_settings_page_logs_in_to_an_oauth_mcp_server() {
 #[tokio::test]
 async fn an_mcp_login_can_be_cancelled_and_needs_an_oauth_server() {
     let api = fake_api(Arc::default()).await;
-    let mcp = fake_oauth_mcp().await;
+    let mcp = fake_oauth_mcp(false).await;
     let server = Server::start_configured(&oauth_server_config(&api, &mcp), None, |_| {}).await;
     let status = |response: reqwest::Response| response.status().as_u16();
 
@@ -1965,5 +1968,35 @@ async fn an_mcp_login_can_be_cancelled_and_needs_an_oauth_server() {
     assert!(
         error["error"].as_str().unwrap().contains("cancelled"),
         "{error}"
+    );
+}
+
+#[tokio::test]
+async fn an_mcp_login_stands_when_listing_the_tools_fails() {
+    let api = fake_api(Arc::default()).await;
+    let mcp = fake_oauth_mcp(true).await;
+    let server = Server::start_configured(&oauth_server_config(&api, &mcp), None, |_| {}).await;
+    let started = server
+        .post("/api/mcp/login", json!({"label": "docs"}))
+        .await;
+    let url = started.json::<Value>().await.unwrap()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let waiting = tokio::spawn({
+        let request = server.request(reqwest::Method::POST, "/api/mcp/login/wait");
+        async move { request.send().await.unwrap() }
+    });
+    reqwest::get(&url).await.unwrap();
+    let finished = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(finished.status(), 200);
+    let finished = finished.json::<Value>().await.unwrap();
+    assert_eq!(finished["tools"], Value::Null);
+    assert!(
+        finished["check_error"].as_str().unwrap().contains("docs"),
+        "{finished}"
     );
 }
