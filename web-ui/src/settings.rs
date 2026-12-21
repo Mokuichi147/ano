@@ -20,7 +20,7 @@
 
 use crate::{
     api,
-    app::{App, PAGE_WIDTH},
+    app::{append_capped, append_capped_centered, App, PAGE_WIDTH},
 };
 use naui::{
     Align, Button, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing, Stack,
@@ -299,10 +299,8 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let layout = ui.stack(Orientation::Vertical)?;
     layout.set_sizing(Sizing::fill());
     layout.set_align(Align::Center);
-    bar.set_sizing(Sizing::fill_width().max_width(PAGE_WIDTH));
-    layout.append(&bar);
-    status_row.set_sizing(Sizing::fill_width().max_width(PAGE_WIDTH));
-    layout.append(&status_row);
+    append_capped_centered(ui, &layout, &bar, PAGE_WIDTH)?;
+    append_capped_centered(ui, &layout, &status_row, PAGE_WIDTH)?;
     let divider = ui.separator(Orientation::Horizontal)?;
     layout.append(&divider);
     let scroll = app.page_scroll(&page, PAGE_WIDTH)?;
@@ -799,7 +797,6 @@ impl Settings {
                     .and_then(|value| options.iter().position(|option| option == value))
                     .map_or(0, |index| index + 1);
                 combo.set_selected(selected);
-                combo.set_sizing(Sizing::fill_width().max_width(360.0));
                 combo.set_accessible_label(field["label"].as_str());
                 combo.on_select(move |index| {
                     let value = index
@@ -808,7 +805,7 @@ impl Settings {
                         .map(|option| json!(option));
                     this.set(&path, value);
                 });
-                row.append(&combo);
+                append_capped(ui, row, &combo, 360.0)?;
             }
             "long_text" | "strings" | "pairs" => {
                 let text = match (kind, &value) {
@@ -866,7 +863,6 @@ impl Settings {
                     _ => String::new(),
                 };
                 let input = ui.text_input(&text)?;
-                input.set_sizing(Sizing::fill_width().max_width(560.0));
                 input.set_accessible_label(field["label"].as_str());
                 if let Some(default) = &default {
                     input.set_placeholder(&match default {
@@ -898,7 +894,7 @@ impl Settings {
                         }
                     }
                 });
-                row.append(&input);
+                append_capped(ui, row, &input, 560.0)?;
             }
         }
         Ok(())
@@ -1028,7 +1024,6 @@ impl Settings {
         let combo = ui.combo_box()?;
         let shown: Vec<&str> = names.iter().map(String::as_str).collect();
         combo.set_items(&shown);
-        combo.set_sizing(Sizing::fill_width().max_width(560.0));
         combo.set_accessible_label(Some("登録したモデル"));
         let current = self
             .value(model)
@@ -1045,7 +1040,7 @@ impl Settings {
                 this.render();
             }
         });
-        row.append(&combo);
+        append_capped(ui, &row, &combo, 560.0)?;
         Ok(row)
     }
 
@@ -1461,7 +1456,6 @@ impl Settings {
                 let combo = ui.combo_box()?;
                 let names: Vec<&str> = models.iter().map(String::as_str).collect();
                 combo.set_items(&names);
-                combo.set_sizing(Sizing::fill_width().max_width(560.0));
                 combo.set_accessible_label(Some("接続先のモデル"));
                 combo.clear_selection();
                 let this = Rc::clone(self);
@@ -1470,7 +1464,7 @@ impl Settings {
                         this.register(&chosen, name);
                     }
                 });
-                row.append(&combo);
+                append_capped(ui, &row, &combo, 560.0)?;
             }
             Some(None) => {
                 let typed = ui.stack(Orientation::Horizontal)?;
@@ -2063,7 +2057,6 @@ impl Settings {
         name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
         row.append(&name);
         let input = ui.password_input()?;
-        input.set_sizing(Sizing::fill_width().max_width(560.0));
         input.set_accessible_label(Some("API キー"));
         input.set_placeholder("必要な場合");
         let provider = key(provider);
@@ -2080,7 +2073,7 @@ impl Settings {
                 .insert(provider.clone(), text.trim().to_string());
             this.changed();
         });
-        row.append(&input);
+        append_capped(ui, &row, &input, 560.0)?;
         Ok(row)
     }
 
