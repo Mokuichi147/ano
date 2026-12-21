@@ -31,6 +31,19 @@ iPhone・iPad と macOS で動作を確かめています。Windows と Linux �
 cargo run -p ano-app --release
 ```
 
+macOS では、Dock や Launchpad から開ける `ano.app` にまとめられます。
+
+```sh
+app/bundle-macos.sh             # target/release/ano.app を作る
+app/bundle-macos.sh --install   # 作って /Applications/ano.app に入れる（同じ名前のアプリは置き換える）
+```
+
+- Xcode（またはコマンドラインツール）が要ります。アイコンは iOS 版のものを macOS の形（角丸と余白）にして使います。
+- 署名はこの Mac だけで使う ad-hoc 署名です。ほかの Mac に配るものではありません。
+- Bundle ID は `com.mokuichi147.ano.desktop` で、iOS 版（`com.mokuichi147.ano`）とは分けています。Apple シリコンの Mac では iOS 版も動くためです。
+- 初めて起動したときに、同じネットワークの機器への接続を許可するか聞かれます。LAN の AI サーバー（LM Studio など）を使うなら許可します。
+- 更新するときは、もう一度 `--install` を付けて実行します。設定・会話は `.app` の外に保存しているので、そのまま残ります。
+
 Linux では GTK4 と libadwaita の開発用パッケージ、Windows では Windows App SDK が要ります（[naui のドキュメント](https://github.com/Mokuichi147/naui)）。
 
 | オプション | 既定 |
