@@ -300,14 +300,7 @@ fn print_tools(
         }
     }
 
-    let unknown: Vec<&str> = server
-        .allowed_tools
-        .iter()
-        .flatten()
-        .chain(&server.disabled_tools)
-        .map(String::as_str)
-        .filter(|name| !tools.iter().any(|tool| tool.name == *name))
-        .collect();
+    let unknown = server.unknown_tools(tools);
     if !unknown.is_empty() {
         println!(
             "  Names in the config that the server does not offer: {}",

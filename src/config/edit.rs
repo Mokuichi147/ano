@@ -635,6 +635,39 @@ pub fn save_settings(path: &Path, revision_read: &str, values: &serde_json::Valu
     })
 }
 
+/// Enable and disable tools of the MCP server at `index` in `values` (in the
+/// shape [`read_settings`] returns), as `ano mcp edit` does in the file.
+pub fn choose_mcp_tools(
+    values: &mut serde_json::Value,
+    index: usize,
+    enable: &[String],
+    disable: &[String],
+) -> Result<()> {
+    let entry = values
+        .get_mut("mcp_servers")
+        .and_then(|servers| servers.get_mut(index))
+        .with_context(|| format!("mcp_servers has no item {index}"))?;
+    let mut server: McpServerConfig = serde_json::from_value(entry.clone())
+        .with_context(|| format!("mcp_servers.{index} is not a valid MCP server"))?;
+    // Enable first: disabling then only removes names from lists.
+    server.set_tools_enabled(enable.iter().map(String::as_str), true);
+    server.set_tools_enabled(disable.iter().map(String::as_str), false);
+    let entry = entry
+        .as_object_mut()
+        .with_context(|| format!("mcp_servers.{index} is not a table"))?;
+    // An empty `allowed_tools` stays: it allows no tool, no list allows all.
+    match server.allowed_tools {
+        Some(names) => entry.insert("allowed_tools".into(), names.into()),
+        None => entry.remove("allowed_tools"),
+    };
+    if server.disabled_tools.is_empty() {
+        entry.remove("disabled_tools");
+    } else {
+        entry.insert("disabled_tools".into(), server.disabled_tools.into());
+    }
+    Ok(())
+}
+
 fn revision(text: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
     match text {

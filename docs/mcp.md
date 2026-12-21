@@ -126,6 +126,8 @@ annict (streamable_http, OAuth): 11 tools, 9 enabled
 - `ano mcp enable` / `ano mcp disable` は指定した tool を切り替えます。書き間違いを防ぐため、保存前に server へ接続して tool 名を確認します。接続できない server（Secure MCP Tunnel など）では `--no-verify` を付けてください。
 - 保存先は読み込んだ設定ファイルの該当する `[[mcp_servers]]` です。`--config` を省略すると `./.ano/config.toml`、OS 標準の設定ディレクトリの `config.toml` の順に探し、どちらも無ければ組み込みの既定値を使います（`ano mcp` は設定済みの MCP server が必要です）。`./config.toml` は自動では読みませんが、`--config config.toml` で明示すれば使えます。コメントや他の設定はそのまま残し、変更後の設定が不正になる場合は保存しません。
 
+`ano web` とアプリでは、設定の「MCP サーバー」の各 server にある「使うツールを選ぶ」で同じことができます。設定を保存してから server に接続し、ツールをチェックの付いた一覧で表示します。チェックを変えて「保存」を押すと設定ファイルに書き、「再起動して反映」で使い始めます。一覧を出している間は、名前を直接書く「使ってよい tool」「使わない tool」の欄を隠します。
+
 保存の方式は server の設定によって変わります。
 
 | server の設定 | 無効化 | 有効化 | server が後から追加した tool |

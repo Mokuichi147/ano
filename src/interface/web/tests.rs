@@ -1906,6 +1906,112 @@ async fn the_settings_page_logs_in_to_an_oauth_mcp_server() {
     assert!(server.state.mcp_login.lock().await.is_none());
 }
 
+/// The settings page lists the tools of an MCP server and saves which of
+/// them are on, with the other settings.
+#[tokio::test]
+async fn the_settings_page_chooses_the_tools_of_an_mcp_server() {
+    let script = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"fake","version":"1"}}}\n' "$id" ;;
+    *'"tools/list"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"tools":[{"name":"read","description":"Read a file","inputSchema":{"type":"object"}},{"name":"write","inputSchema":{"type":"object"}}]}}\n' "$id" ;;
+  esac
+done"#;
+    let server = Server::start("http://127.0.0.1:9/v1").await;
+    let path = &server.state.config_path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(
+            "[[mcp_servers]]\nlabel = 'files'\ntransport = 'stdio'\ncommand = 'sh'\nargs = ['-c', '''{script}''']\ndisabled_tools = ['gone'] # old\n\n[users.default]\ndisabled_tools = ['files:write']\n"
+        ),
+    )
+    .unwrap();
+    let list = || async {
+        let response = server
+            .post("/api/mcp/tools", json!({"label": "files"}))
+            .await;
+        assert_eq!(response.status(), 200);
+        response.json::<Value>().await.unwrap()
+    };
+    // The config saved after the server started is the one that counts.
+    assert_eq!(
+        list().await,
+        json!({
+            "label": "files",
+            "tools": [
+                {"name": "read", "description": "Read a file", "enabled": true, "available": true, "allowed": true},
+                {"name": "write", "description": null, "enabled": true, "available": true, "allowed": false},
+            ],
+            "unknown": ["gone"],
+        })
+    );
+    let missing = server
+        .post("/api/mcp/tools", json!({"label": "none"}))
+        .await;
+    assert_eq!(missing.status(), 404);
+
+    let save = |allowed: Option<Value>, choice: Value| {
+        let server = &server;
+        async move {
+            let read = server
+                .request(reqwest::Method::GET, "/api/settings")
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            let mut values = read["values"].clone();
+            if let Some(allowed) = allowed {
+                values["mcp_servers"][0]["allowed_tools"] = allowed;
+            }
+            let body =
+                json!({"revision": read["revision"], "values": values, "mcp_tools": [choice]});
+            server
+                .request(reqwest::Method::PUT, "/api/settings")
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    assert_eq!(
+        save(None, json!({"server": 0, "disable": ["read"]})).await,
+        200
+    );
+    let saved = AppConfig::load(path).unwrap();
+    assert_eq!(saved.mcp_servers[0].disabled_tools, ["gone", "read"]);
+    assert_eq!(saved.mcp_servers[0].allowed_tools, None);
+    assert!(std::fs::read_to_string(path).unwrap().contains("# old"));
+    assert_eq!(list().await["tools"][0]["enabled"], false);
+
+    // On top of an allowlist changed in the same save. Turning the last one
+    // off leaves an empty list, which allows none, not a missing one.
+    let choice = json!({"server": 0, "enable": ["read"], "disable": ["write"]});
+    assert_eq!(save(Some(json!(["write"])), choice).await, 200);
+    let saved = AppConfig::load(path).unwrap();
+    assert_eq!(
+        saved.mcp_servers[0].allowed_tools,
+        Some(vec!["read".into()])
+    );
+    assert_eq!(
+        save(None, json!({"server": 0, "disable": ["read"]})).await,
+        200
+    );
+    let saved = AppConfig::load(path).unwrap();
+    assert_eq!(saved.mcp_servers[0].allowed_tools, Some(Vec::new()));
+
+    let before = std::fs::read_to_string(path).unwrap();
+    assert_eq!(
+        save(None, json!({"server": 3, "disable": ["read"]})).await,
+        400
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), before);
+}
+
 #[tokio::test]
 async fn an_mcp_login_can_be_cancelled_and_needs_an_oauth_server() {
     let api = fake_api(Arc::default()).await;
