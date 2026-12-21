@@ -249,7 +249,8 @@ fn server_heading(server: &McpServerConfig) -> String {
         McpTransport::StreamableHttp if server.oauth => "streamable_http, OAuth",
         McpTransport::StreamableHttp => "streamable_http",
     };
-    format!("{} ({transport})", server.label)
+    let state = if server.enabled { "" } else { ", disabled" };
+    format!("{} ({transport}{state})", server.label)
 }
 
 fn print_tools(
