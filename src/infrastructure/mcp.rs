@@ -111,7 +111,10 @@ pub struct McpPool {
 }
 
 impl McpPool {
-    pub fn new(configs: Vec<McpServerConfig>) -> Self {
+    /// The servers among `configs` that are enabled: the others are left out
+    /// here, so that no run connects to them or offers their tools.
+    pub fn new(mut configs: Vec<McpServerConfig>) -> Self {
+        configs.retain(|config| config.enabled);
         let slots = configs.iter().map(|_| Mutex::new(None)).collect();
         let (shutdown_signal, _) = watch::channel(false);
         Self {
@@ -630,6 +633,7 @@ mod tests {
     fn stdio_server(label: &str) -> McpServerConfig {
         McpServerConfig {
             label: label.into(),
+            enabled: true,
             transport: McpTransport::Stdio,
             url: None,
             tunnel_id: None,
@@ -696,6 +700,27 @@ mod tests {
 
         pool.shutdown().await;
         assert!(pool.connect_available_for(&policy).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn servers_turned_off_are_neither_connected_nor_reported() {
+        let mut direct = stdio_server("files");
+        direct.enabled = false;
+        let mut responses = stdio_server("github");
+        responses.enabled = false;
+        responses.transport = McpTransport::Responses;
+        responses.unavailable = Some("invalid url".into());
+        let pool = McpPool::new(vec![direct, responses, stdio_server("docs")]);
+
+        let labels: Vec<_> = pool.configs().iter().map(|config| &config.label).collect();
+        assert_eq!(labels, ["docs"]);
+        let (servers, failures) = pool
+            .connect_available_for(&UserPolicy::default())
+            .await
+            .unwrap();
+        assert!(servers.is_empty());
+        let failed: Vec<_> = failures.iter().map(|failure| &failure.label).collect();
+        assert_eq!(failed, ["docs"]);
     }
 
     #[tokio::test]

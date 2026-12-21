@@ -49,6 +49,10 @@ impl McpApprovalMode {
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
     pub label: String,
+    /// Whether runs use this server. `false` keeps its settings; its tools can
+    /// still be listed and chosen.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
     #[serde(default)]
     pub transport: McpTransport,
     pub url: Option<String>,
@@ -99,6 +103,10 @@ pub struct McpServerConfig {
 pub struct GivenValues {
     pub env: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
+}
+
+fn default_enabled() -> bool {
+    true
 }
 
 fn default_reuse_connection() -> bool {

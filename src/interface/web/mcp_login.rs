@@ -77,11 +77,9 @@ pub(super) async fn start_login(
             &format!("MCP server '{label}' does not use OAuth"),
         );
     }
-    let restart = !state
-        .config
-        .mcp_servers
-        .iter()
-        .any(|running| running.label == label && running.url == server.url && running.oauth);
+    let restart = !state.config.mcp_servers.iter().any(|running| {
+        running.enabled && running.label == label && running.url == server.url && running.oauth
+    });
     cancel(&state).await;
 
     let (url_sender, url_receiver) = oneshot::channel::<String>();

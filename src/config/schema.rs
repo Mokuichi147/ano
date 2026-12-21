@@ -292,6 +292,12 @@ const TOOL_CATALOG: &[Field] = &[
 ];
 
 const MCP_SERVER: &[Field] = &[
+    field(
+        "enabled",
+        "使う",
+        "オフにすると設定を残したまま使えなくします",
+        Kind::Bool,
+    ),
     field("label", "名前", "", Kind::Text),
     field(
         "transport",
@@ -666,6 +672,7 @@ pub fn defaults() -> Value {
         },
         "checks": {"*": {"timeout_secs": 90}},
         "mcp_servers": {"*": {
+            "enabled": true,
             "transport": "responses",
             "require_approval": "always",
             "oauth": false,
