@@ -791,6 +791,40 @@ async fn saved_sessions_survive_a_restart() {
     assert!(!saved.path().join("default").join(&id).exists());
 }
 
+/// A provider that is off takes the models on it from the choice, not the
+/// sessions on other models.
+#[tokio::test]
+async fn a_role_on_a_provider_that_is_off_does_not_stop_sessions() {
+    let config = "[agent]\nmodel = 'main'\n[agent.roles]\nreview = 'gone'\n[providers.on]\nbase_url = 'http://127.0.0.1:9/v1'\n[providers.off]\nbase_url = 'http://127.0.0.1:9/v1'\nenabled = false\n[models.main]\nprovider = 'on'\n[models.gone]\nprovider = 'off'\n";
+    let server = Server::start_configured(config, None, |_| {}).await;
+    let options: Value = server
+        .request(reqwest::Method::GET, "/api/options")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let enabled = |name: &str| {
+        let presets = options["presets"].as_array().unwrap();
+        let preset = presets.iter().find(|preset| preset["name"] == name);
+        preset.unwrap()["enabled"].clone()
+    };
+    assert_eq!(enabled("main"), true);
+    assert_eq!(enabled("gone"), false);
+
+    let folder = tempfile::tempdir().unwrap();
+    let created = |preset: &str| {
+        server.post(
+            "/api/sessions",
+            json!({"workspace": folder.path(), "preset": preset}),
+        )
+    };
+    let main = created("default").await;
+    assert!(main.status().is_success(), "{}", main.text().await.unwrap());
+    assert!(created("gone").await.status().is_client_error());
+}
+
 /// Settings whose `default` preset uses `default_api` and whose `other`
 /// preset uses `other_api`, when there is one.
 fn two_endpoints(default_api: &str, other_api: Option<&str>) -> String {

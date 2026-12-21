@@ -703,8 +703,10 @@ impl Settings {
                             &at,
                             &with(defaults, Step::Key(name)),
                         )?);
-                        if key(&at) == "agent/model" {
-                            container.append(&self.registered_row(&at)?);
+                        if inner["kind"] == "model" {
+                            if let Some(note) = self.model_note(inner, &at)? {
+                                container.append(&note);
+                            }
                         }
                     }
                 }
@@ -752,7 +754,10 @@ impl Settings {
                 name.set_visible(kind != "bool");
                 row.append(&name);
                 if kind == "bool" {
-                    row.append(&self.checkbox(label, path, defaults, false)?);
+                    // The models to choose say when their provider is off.
+                    let provider =
+                        matches!(path.as_slice(), [Step::Key(table), ..] if table == "providers");
+                    row.append(&self.checkbox(label, path, defaults, provider)?);
                 } else {
                     self.input(&row, kind, field, path, value, default)?;
                 }
@@ -787,24 +792,30 @@ impl Settings {
                     Some(default) => format!("既定（{default}）"),
                     None => "指定なし".to_string(),
                 };
-                let mut items = vec![first];
-                items.extend(options.iter().cloned());
-                let combo = ui.combo_box()?;
-                combo.set_items(&items);
-                let selected = value
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .and_then(|value| options.iter().position(|option| option == value))
-                    .map_or(0, |index| index + 1);
-                combo.set_selected(selected);
-                combo.set_accessible_label(field["label"].as_str());
-                combo.on_select(move |index| {
-                    let value = index
-                        .checked_sub(1)
-                        .and_then(|index| options.get(index))
-                        .map(|option| json!(option));
-                    this.set(&path, value);
-                });
+                let mut choices = vec![Choice::unset(first)];
+                choices.extend(options.iter().map(|option| Choice::of(option, option)));
+                let combo = this.choice(field, &path, choices, false)?;
+                append_capped(ui, row, &combo, 360.0)?;
+            }
+            "model" => {
+                let default = default.as_ref().and_then(Value::as_str);
+                let choices = model_choices(&self.values.borrow(), field, text(&value), default);
+                // Chosen again, the note under it may no longer hold.
+                let combo = this.choice(field, &path, choices, true)?;
+                append_capped(ui, row, &combo, 560.0)?;
+            }
+            "provider" => {
+                let (names, labels) = self.listing_providers();
+                let mut choices = vec![Choice::unset("指定なし".into())];
+                choices.extend(
+                    names
+                        .iter()
+                        .zip(&labels)
+                        .map(|(name, label)| Choice::of(name, label)),
+                );
+                Choice::keep(&mut choices, text(&value), "見つかりません");
+                // Whether a model can be used goes by its provider.
+                let combo = this.choice(field, &path, choices, true)?;
                 append_capped(ui, row, &combo, 360.0)?;
             }
             "long_text" | "strings" | "pairs" => {
@@ -898,6 +909,75 @@ impl Settings {
             }
         }
         Ok(())
+    }
+
+    /// A combo box of `choices` for the key at `path`, on the one it holds;
+    /// with `render`, choosing builds the sections again.
+    fn choice(
+        self: &Rc<Self>,
+        field: &Value,
+        path: &Path,
+        choices: Vec<Choice>,
+        render: bool,
+    ) -> naui::Result<naui::ComboBox> {
+        let combo = self.app.ui.combo_box()?;
+        let labels: Vec<&str> = choices.iter().map(|choice| choice.label.as_str()).collect();
+        combo.set_items(&labels);
+        let value = self.value(path);
+        let current = text(&value);
+        combo.set_selected(
+            choices
+                .iter()
+                .position(|choice| choice.value.as_deref() == current)
+                .unwrap_or(0),
+        );
+        combo.set_accessible_label(field["label"].as_str());
+        let this = Rc::clone(self);
+        let path = path.clone();
+        combo.on_select(move |index| {
+            let Some(choice) = choices.get(index) else {
+                return;
+            };
+            this.set(&path, choice.value.as_ref().map(|value| json!(value)));
+            if render {
+                this.render();
+            }
+        });
+        Ok(combo)
+    }
+
+    /// Under a choice of a model: that the chosen one cannot be used, and
+    /// what happens then, or that there is none to choose yet.
+    fn model_note(&self, field: &Value, path: &Path) -> naui::Result<Option<Label>> {
+        let values = self.values.borrow();
+        let value = lookup(&values, path);
+        let off = value
+            .and_then(Value::as_str)
+            .and_then(|name| model_off(&values, name));
+        let role = matches!(path.as_slice(), [_, Step::Key(table), _] if table == "roles");
+        let (note, color) = match off {
+            Some(off) if role => {
+                let unset = field["unset"].as_str().unwrap_or_default();
+                (
+                    format!("{off}のため使えません。「{unset}」として動きます"),
+                    TextColor::Warning,
+                )
+            }
+            Some(off) => (
+                format!("{off}のため使えません。ほかのモデルを選んでください"),
+                TextColor::Danger,
+            ),
+            None if field["unregistered"] == true && registered_models(&values).is_empty() => (
+                "「モデル」に登録すると、ここから選べます".to_string(),
+                TextColor::Secondary,
+            ),
+            None => return Ok(None),
+        };
+        let label = self.app.ui.label(&note)?;
+        label.set_style(TextStyle::Caption);
+        label.set_color(color);
+        label.set_wrap(true);
+        Ok(Some(label))
     }
 
     /// Tables by name: one folded part per entry, and a row to add one.
@@ -1000,48 +1080,6 @@ impl Settings {
         });
         container.append(&add);
         Ok(())
-    }
-
-    /// Under the model of `[agent]`: the names registered under `[models]`
-    /// (and the presets) to choose from, since the name brings the provider
-    /// and the effort.
-    fn registered_row(self: &Rc<Self>, model: &Path) -> naui::Result<Stack> {
-        let ui = &self.app.ui;
-        let row = ui.stack(Orientation::Vertical)?;
-        row.set_align(Align::Fill);
-        let mut names: Vec<String> = Vec::new();
-        for table in ["models", "presets"] {
-            if let Some(Value::Object(entries)) = self.value(&vec![Step::Key(table.into())]) {
-                names.extend(entries.keys().cloned());
-            }
-        }
-        if names.is_empty() {
-            let hint = ui.label("「モデル」に登録すると、ここから選べます")?;
-            hint.set_style(TextStyle::Caption);
-            row.append(&hint);
-            return Ok(row);
-        }
-        let combo = ui.combo_box()?;
-        let shown: Vec<&str> = names.iter().map(String::as_str).collect();
-        combo.set_items(&shown);
-        combo.set_accessible_label(Some("登録したモデル"));
-        let current = self
-            .value(model)
-            .and_then(|value| value.as_str().map(str::to_string));
-        match names.iter().position(|name| Some(name) == current.as_ref()) {
-            Some(index) => combo.set_selected(index),
-            None => combo.clear_selection(),
-        }
-        let this = Rc::clone(self);
-        let model = model.clone();
-        combo.on_select(move |index| {
-            if let Some(name) = names.get(index) {
-                this.set(&model, Some(json!(name)));
-                this.render();
-            }
-        });
-        append_capped(ui, &row, &combo, 560.0)?;
-        Ok(row)
     }
 
     /// An array of tables: one folded part per item, and a button to add one.
@@ -1618,7 +1656,10 @@ impl Settings {
         let status = match &models {
             None => "この接続先は一覧を返しません。モデル名を入力してください".to_string(),
             Some(models) => {
-                format!("{} 件のモデルがあります。選ぶと「モデル」に登録します", models.len())
+                format!(
+                    "{} 件のモデルがあります。選ぶと「モデル」に登録します",
+                    models.len()
+                )
             }
         };
         *self.models.borrow_mut() = (provider.to_string(), Some(models));
@@ -1768,7 +1809,10 @@ impl Settings {
         let mut entry = None;
         let listed = if self.store().await {
             entry = self.value(&server);
-            self.set_status(&format!("「{label}」に接続しています…"), TextColor::Secondary);
+            self.set_status(
+                &format!("「{label}」に接続しています…"),
+                TextColor::Secondary,
+            );
             Some(api::post("/api/mcp/tools", &json!({"label": label})).await)
         } else {
             None
@@ -2159,7 +2203,6 @@ impl Settings {
         }
         Ok(())
     }
-
 }
 
 /// The variable the API key of the provider `name` is kept under:
@@ -2231,6 +2274,126 @@ const GROUPS: &[(&str, &[&str])] = &[
     ("ano serve", &["webhook", "automation"]),
 ];
 
+/// An item of a combo box, and what choosing it sets; `None` leaves the key
+/// out of the file.
+#[derive(Debug, PartialEq)]
+struct Choice {
+    label: String,
+    value: Option<String>,
+}
+
+impl Choice {
+    fn unset(label: String) -> Self {
+        Self { label, value: None }
+    }
+
+    fn of(value: &str, label: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            value: Some(value.to_string()),
+        }
+    }
+
+    /// Add `current`, what the file has, when it is not one of `choices`, so
+    /// that the page shows it; `note` says why it is not.
+    fn keep(choices: &mut Vec<Self>, current: Option<&str>, note: &str) {
+        let Some(current) = current else { return };
+        if !choices
+            .iter()
+            .any(|choice| choice.value.as_deref() == Some(current))
+        {
+            choices.push(Self::of(current, &format!("{current}（{note}）")));
+        }
+    }
+}
+
+fn text(value: &Option<Value>) -> Option<&str> {
+    value.as_ref().and_then(Value::as_str)
+}
+
+/// The names a model is chosen by: those of `[models]`, and the presets of
+/// earlier files.
+fn registered_models(values: &Value) -> Vec<String> {
+    ["models", "presets"]
+        .iter()
+        .filter_map(|table| values[*table].as_object())
+        .flat_map(|entries| entries.keys().cloned())
+        .collect()
+}
+
+/// The choices of `field`, a key that names a model: leaving it out first,
+/// then the registered ones, and `current` when it is none of them.
+fn model_choices(
+    values: &Value,
+    field: &Value,
+    current: Option<&str>,
+    default: Option<&str>,
+) -> Vec<Choice> {
+    let mut choices = vec![Choice::unset(match (field["unset"].as_str(), default) {
+        (Some(unset), _) => unset.to_string(),
+        (None, Some(default)) => format!("既定（{default}）"),
+        (None, None) => "指定なし".to_string(),
+    })];
+    let names = registered_models(values);
+    let labels = crate::chat::preset_labels(&names);
+    choices.extend(
+        names
+            .iter()
+            .zip(labels)
+            .map(|(name, label)| match model_off(values, name) {
+                Some(off) => Choice::of(name, &format!("{label}（{off}）")),
+                None => Choice::of(name, &label),
+            }),
+    );
+    let note = if field["unregistered"] == true {
+        "未登録。接続先は api"
+    } else if current == Some(crate::chat::DEFAULT_PRESET) {
+        "エージェントのモデル"
+    } else {
+        "見つかりません"
+    };
+    Choice::keep(&mut choices, current, note);
+    choices
+}
+
+/// Why the registered model `name` cannot be used, if it is turned off: its
+/// provider is, or the provider's list of models leaves it out.
+fn model_off(values: &Value, name: &str) -> Option<&'static str> {
+    let providers = &values["providers"];
+    let known = |provider: &str| provider == API || providers.get(provider).is_some();
+    let (model, provider) = if let Some(entry) = values["models"].get(name) {
+        match name.rsplit_once('@') {
+            Some((model, provider)) if known(provider) => (model, Some(provider)),
+            _ => (name, entry["provider"].as_str()),
+        }
+    } else {
+        let entry = values["presets"].get(name)?;
+        (
+            entry["model"].as_str().unwrap_or_default(),
+            entry["provider"].as_str(),
+        )
+    };
+    // Without one it runs on the provider in use, which is on.
+    let provider = &providers[provider?];
+    if provider["enabled"] == false {
+        return Some("接続先がオフ");
+    }
+    let listed = |rules: &Value| {
+        rules
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|rule| match rule.strip_suffix('*') {
+                Some(start) => model.starts_with(start),
+                None => model == rule,
+            })
+    };
+    let left_out = provider["allowed_models"].is_array() && !listed(&provider["allowed_models"]);
+    (!model.is_empty() && (left_out || listed(&provider["disabled_models"])))
+        .then_some("使わないモデル")
+}
+
 /// `value`, a list of strings, one per line.
 fn lines(value: &Value) -> String {
     value
@@ -2251,13 +2414,11 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 
 #[cfg(test)]
 mod tests {
-    use super::ServerTools;
+    use super::{model_choices, model_off, ServerTools};
     use serde_json::json;
 
     fn listed(server: serde_json::Value) -> ServerTools {
-        let tool = |name: &str, enabled: bool, available: bool| {
-            json!({"name": name, "enabled": enabled, "available": available, "allowed": true})
-        };
+        let tool = |name: &str, enabled: bool, available: bool| json!({"name": name, "enabled": enabled, "available": available, "allowed": true});
         ServerTools::from_listed(
             &json!({
                 "tools": [tool("read", true, true), tool("write", false, true), tool("odd", false, false)],
@@ -2296,5 +2457,55 @@ mod tests {
         assert!(tools.holds_for(&with("require_approval", "never")));
         assert!(!tools.holds_for(&with("url", "https://b.test/mcp")));
         assert!(!tools.holds_for(&with("transport", "streamable_http")));
+    }
+
+    #[test]
+    fn models_are_chosen_from_the_registered_ones() {
+        let values = json!({
+            "providers": {
+                "lan": {"disabled_models": ["old*"]},
+                "sub": {"enabled": false},
+            },
+            "models": {
+                "free": {},
+                "old-1": {"provider": "lan"},
+                "qwen/q3@lan": {},
+                "qwen/q3@sub": {},
+            },
+            "presets": {"luna": {"provider": "sub", "model": "gpt"}},
+        });
+        assert_eq!(model_off(&values, "qwen/q3@lan"), None);
+        assert_eq!(model_off(&values, "qwen/q3@sub"), Some("接続先がオフ"));
+        assert_eq!(model_off(&values, "old-1"), Some("使わないモデル"));
+        assert_eq!(model_off(&values, "free"), None);
+        assert_eq!(model_off(&values, "luna"), Some("接続先がオフ"));
+
+        let role = json!({"unset": "メインのモデルと同じ", "unregistered": false});
+        let labels = |field, current| -> Vec<String> {
+            model_choices(&values, field, current, Some("gpt-main"))
+                .into_iter()
+                .map(|choice| choice.label)
+                .collect()
+        };
+        let names = [
+            "free",
+            "old-1（使わないモデル）",
+            "q3（lan）",
+            "q3（sub）（接続先がオフ）",
+            "luna（接続先がオフ）",
+        ];
+        let shown = labels(&role, Some("luna"));
+        assert_eq!(shown[0], "メインのモデルと同じ");
+        assert_eq!(shown[1..], names);
+        // What the file has stays, though it is not registered.
+        assert_eq!(labels(&role, Some("lost"))[6], "lost（見つかりません）");
+        assert_eq!(
+            labels(&role, Some("default"))[6],
+            "default（エージェントのモデル）"
+        );
+        let agent = json!({"unregistered": true});
+        let shown = labels(&agent, Some("gpt-x"));
+        assert_eq!(shown[0], "既定（gpt-main）");
+        assert_eq!(shown[6], "gpt-x（未登録。接続先は api）");
     }
 }

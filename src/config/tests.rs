@@ -1454,6 +1454,33 @@ fn presets_of_earlier_files_are_read_and_left_alone() {
     );
 }
 
+/// The settings page chooses the models of the roles, and the provider of a
+/// model, by name.
+#[test]
+fn the_models_of_roles_are_saved_and_removed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(
+        &path,
+        "[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[models.small]\n",
+    )
+    .unwrap();
+    let save = |roles: serde_json::Value| {
+        let read = super::read_settings(&path).unwrap();
+        let mut values = read.values.clone();
+        values["models"]["small"]["provider"] = "lan".into();
+        values["agent"]["roles"] = roles;
+        super::save_settings(&path, &read.revision, &values).unwrap();
+        AppConfig::load(&path).unwrap()
+    };
+    let config = save(serde_json::json!({"review": "small", "delegate": "default"}));
+    assert_eq!(config.agent.roles.review.as_deref(), Some("small"));
+    assert_eq!(config.agent.roles.delegate.as_deref(), Some("default"));
+    assert_eq!(config.models["small"].provider.as_deref(), Some("lan"));
+    let config = save(serde_json::json!({"delegate": "default"}));
+    assert_eq!(config.agent.roles.review, None);
+}
+
 /// The page reads the provider under `providers.api` whichever way the
 /// file spells it, and a save keeps the file's spelling.
 #[test]

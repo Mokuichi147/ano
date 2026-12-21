@@ -471,7 +471,7 @@ fn model_choice(
     current: &str,
 ) -> naui::Result<(ComboBox, Vec<String>)> {
     let mut names = crate::chat::preset_names(options);
-    let mut labels = crate::chat::preset_labels(&names);
+    let mut labels = crate::chat::choice_labels(options);
     let default = options["default_preset"]["summary"]
         .as_str()
         .unwrap_or_default();

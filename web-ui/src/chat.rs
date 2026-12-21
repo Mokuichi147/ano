@@ -314,7 +314,7 @@ impl Chat {
                 return;
             };
             let names = preset_names(&options);
-            chat.preset.set_items(&preset_labels(&names));
+            chat.preset.set_items(&choice_labels(&options));
             if let Some(index) = names.iter().position(|name| *name == current) {
                 chat.preset.set_selected(index);
             }
@@ -1339,6 +1339,30 @@ pub fn preset_labels(names: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// What the choice shows for the presets of `options` (`preset_names`),
+/// marking those that are off.
+pub fn choice_labels(options: &Value) -> Vec<String> {
+    let names = preset_names(options);
+    let off = |name: &str| {
+        options["presets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|preset| preset["name"] == name && preset["enabled"] == false)
+    };
+    preset_labels(&names)
+        .into_iter()
+        .zip(&names)
+        .map(|(label, name)| {
+            if off(name) {
+                format!("{label}（オフ）")
+            } else {
+                label
+            }
+        })
+        .collect()
+}
+
 /// The name of the preset at `index` of the choice, `default` when none.
 pub fn preset_name(options: &Value, index: Option<usize>) -> String {
     index
@@ -1349,7 +1373,7 @@ pub fn preset_name(options: &Value, index: Option<usize>) -> String {
 /// The preset choice of a conversation not started yet, selecting `current`.
 pub fn preset_box(app: &App, options: &Value, current: &str) -> naui::Result<naui::ComboBox> {
     let preset = app.ui.combo_box()?;
-    preset.set_items(&preset_labels(&preset_names(options)));
+    preset.set_items(&choice_labels(options));
     let index = preset_names(options)
         .iter()
         .position(|name| name == current)
@@ -1410,4 +1434,23 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         grid.attach(&value, GridCell::new(1, row));
     }
     Ok(grid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::choice_labels;
+    use serde_json::json;
+
+    #[test]
+    fn models_that_are_off_say_so_in_the_choice() {
+        let options = json!({"presets": [
+            {"name": "qwen/q3", "enabled": true},
+            {"name": "luna", "enabled": false},
+            {"name": "older-server"},
+        ]});
+        assert_eq!(
+            choice_labels(&options),
+            ["default", "q3", "luna（オフ）", "older-server"]
+        );
+    }
 }
