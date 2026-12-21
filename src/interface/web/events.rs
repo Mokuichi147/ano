@@ -33,6 +33,21 @@ const MAX_EVENT_FIELD_CHARS: usize = 4000;
 pub(super) enum UiEvent {
     UserMessage {
         text: String,
+        /// The id of the `MessageQueued` it was, when it waited.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        queued: Option<String>,
+    },
+    /// What the user said while a turn runs: it waits until the agent takes
+    /// it (`UserMessage`) or it is dropped.
+    MessageQueued {
+        id: String,
+        text: String,
+    },
+    /// A waiting message that is not sent after all, because the user
+    /// stopped the turn or the session ended.
+    MessageDropped {
+        id: String,
+        text: String,
     },
     TurnStarted,
     /// What the model thought before it went on (its reasoning text, when
@@ -76,6 +91,11 @@ pub(super) enum UiEvent {
 }
 
 impl UiEvent {
+    /// What the user said, sent without waiting.
+    pub(super) fn said(text: String) -> Self {
+        Self::UserMessage { text, queued: None }
+    }
+
     pub(super) fn message(text: String) -> Self {
         let html = markdown::render(&text);
         Self::Message { text, html }
@@ -232,11 +252,14 @@ impl EventLog {
         self.push_locked(&mut state, &event);
     }
 
-    pub(super) fn start_turn(&self, text: String) {
+    /// Start a turn with what the user said (`UserMessage`s).
+    pub(super) fn start_turn(&self, said: &[UiEvent]) {
         let mut state = self.lock();
         state.progress.running = true;
         state.reasoning_streamed = false;
-        self.push_locked(&mut state, &UiEvent::UserMessage { text });
+        for message in said {
+            self.push_locked(&mut state, message);
+        }
         self.push_locked(&mut state, &UiEvent::TurnStarted);
     }
 
@@ -340,7 +363,7 @@ mod tests {
     #[test]
     fn reconnecting_pages_resume_after_their_last_event_and_see_the_partial_message() {
         let log = EventLog::default();
-        log.start_turn("hello".into());
+        log.start_turn(&[UiEvent::said("hello".into())]);
         log.text_delta(ResponseDelta::Text("Hi"));
         let (backlog, _) = log.subscribe(0);
         assert_eq!(types(&backlog), ["user_message", "turn_started", "partial"]);
@@ -411,7 +434,7 @@ mod tests {
     #[test]
     fn streamed_reasoning_is_kept_before_what_follows_it() {
         let log = EventLog::default();
-        log.start_turn("hello".into());
+        log.start_turn(&[UiEvent::said("hello".into())]);
         log.text_delta(ResponseDelta::Reasoning("Let me "));
         log.text_delta(ResponseDelta::Reasoning("check."));
         // A page that connects now gets the reasoning so far.

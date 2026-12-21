@@ -199,7 +199,7 @@ impl SavedSessions {
             .filter_map(|line| {
                 let text = line["text"].as_str()?.to_string();
                 match line["role"].as_str()? {
-                    "user" => Some(UiEvent::UserMessage { text }),
+                    "user" => Some(UiEvent::said(text)),
                     "assistant" => Some(UiEvent::message(text)),
                     _ => None,
                 }

@@ -11,7 +11,7 @@ mod response;
 mod tests;
 
 pub use discovery::task_plan_definition;
-pub use events::{AgentEvent, EventListener, TextListener};
+pub use events::{AgentEvent, EventListener, Interjection, Interjections, TextListener};
 pub use extension::{AgentExtension, ExtensionCall, RunInfo, SubagentSpec};
 
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     },
     domain::{
         compaction::{
-            cleared_tool_results, compacted_history, compaction_due, recent_user_requests,
+            cleared_tool_results, compacted_history, compaction_due, recent_user_requests, shorten,
             summarized_history, summary_split, summary_transcript, CompactionMethod,
             CompactionRecord,
         },
@@ -222,6 +222,7 @@ pub struct Agent {
     approval_lock: tokio::sync::Mutex<()>,
     event_listener: Option<EventListener>,
     text_listener: Option<TextListener>,
+    interjections: Option<Interjections>,
     history: Option<Arc<dyn HistoryBackend>>,
     extensions: Vec<Arc<dyn AgentExtension>>,
     subagent_models: SubagentModels,
@@ -251,6 +252,7 @@ impl Agent {
             approval_lock: tokio::sync::Mutex::new(()),
             event_listener: None,
             text_listener: None,
+            interjections: None,
             history: None,
             extensions: Vec::new(),
             subagent_models: SubagentModels::default(),
@@ -377,6 +379,15 @@ impl Agent {
     /// that the final answer has already been shown.
     pub fn with_text_listener(mut self, listener: TextListener) -> Self {
         self.text_listener = Some(listener);
+        self
+    }
+
+    /// Let the user say more while a turn runs: what `interjections` returns
+    /// is given to the model along with the next tool results, so it can
+    /// change what it is doing. It is not asked when the turn has no further
+    /// step in which to act on it; the caller then sends it as the next turn.
+    pub fn with_interjections(mut self, interjections: Interjections) -> Self {
+        self.interjections = Some(interjections);
         self
     }
 
@@ -706,7 +717,7 @@ impl Agent {
             None => build_user_input(&input).await?,
         };
         // Shown to approval handlers to judge whether a call fits the request.
-        let user_request = origin
+        let mut user_request = origin
             .user_request
             .clone()
             .or_else(|| request.approval_request.clone())
@@ -1133,6 +1144,38 @@ impl Agent {
                     text: format!("{name} was called in {count} consecutive steps; asking for a different approach."),
                 });
             }
+            // Only between tool results and the next request: added to a final
+            // answer it would discard the answer. The final response offers no
+            // tools to act with, so it is left for the next turn.
+            let acts_again = round + 2 < self.settings.max_tool_rounds && !stuck;
+            if let Some(interjections) = self
+                .interjections
+                .as_ref()
+                .filter(|_| origin.depth == 0 && acts_again && !continuation.is_empty())
+            {
+                let Interjection { said, notice } = interjections();
+                if !said.is_empty() {
+                    // The earlier requests are shortened, so that they do not
+                    // grow past what a reviewer reads.
+                    user_request = approval_context(
+                        &said.join("\n"),
+                        &[shorten(&user_request, REQUEST_CHARS_BEFORE_INTERJECTION)],
+                    );
+                    let mut parts = said.into_iter().map(InputPart::Text).collect::<Vec<_>>();
+                    let original = build_user_input(&parts).await?;
+                    let mut runtime = json!([]);
+                    if let Some(notice) = notice {
+                        let notice = InputPart::Text(format!("Runtime notice: {notice}"));
+                        runtime = build_user_input(std::slice::from_ref(&notice)).await?;
+                        parts.push(notice);
+                    }
+                    let message = build_user_input(&parts).await?;
+                    if let Some(session) = session.as_deref_mut() {
+                        session.record_interjection(&message, &original, &runtime)?;
+                    }
+                    continuation.extend(message.as_array().unwrap().iter().cloned());
+                }
+            }
             if let Some(history) = local_history.as_mut() {
                 history.extend_from_slice(&continuation);
             }
@@ -1358,6 +1401,9 @@ fn goal_notice(goal: &TaskGoal) -> String {
 /// characters each is shortened to.
 const EARLIER_REQUESTS: usize = 5;
 const EARLIER_REQUEST_CHARS: usize = 600;
+/// How much approval handlers see of what was asked before the user said more
+/// while the turn ran.
+const REQUEST_CHARS_BEFORE_INTERJECTION: usize = 4000;
 
 /// The request that approval handlers judge calls against: the latest
 /// request, then the user's `earlier` requests of the conversation, newest

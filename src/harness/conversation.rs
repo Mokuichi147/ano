@@ -151,7 +151,8 @@ impl std::fmt::Display for TurnRefused {
 
 impl std::error::Error for TurnRefused {}
 
-/// A conversation with the turns that run in it.
+/// A conversation with the turns that run in it. Clones share it.
+#[derive(Clone)]
 pub struct Turns {
     conversation: Arc<tokio::sync::Mutex<Conversation>>,
     control: Arc<Mutex<TurnControl>>,
@@ -221,13 +222,30 @@ impl Turns {
         let conversation = Arc::clone(&self.conversation)
             .try_lock_owned()
             .map_err(|_| TurnRefused::Busy)?;
+        Ok(self.turn(&mut control, conversation))
+    }
+
+    /// Start the next turn with the conversation the last one returned, so
+    /// nothing comes in between.
+    pub fn start_next(
+        &self,
+        conversation: OwnedMutexGuard<Conversation>,
+    ) -> Result<Turn, TurnRefused> {
+        let mut control = lock_control(&self.control);
+        if control.closed {
+            return Err(TurnRefused::Closed);
+        }
+        Ok(self.turn(&mut control, conversation))
+    }
+
+    fn turn(&self, control: &mut TurnControl, conversation: OwnedMutexGuard<Conversation>) -> Turn {
         let (cancel, cancelled) = oneshot::channel();
         control.cancel = Some(cancel);
-        Ok(Turn {
+        Turn {
             conversation,
             cancelled,
             _slot: CancelSlot(Arc::clone(&self.control)),
-        })
+        }
     }
 
     /// The conversation, while no turn runs and the session has not ended.
@@ -273,6 +291,11 @@ fn lock_control(control: &Mutex<TurnControl>) -> std::sync::MutexGuard<'_, TurnC
 }
 
 impl Turn {
+    /// Give the conversation back without running the turn.
+    pub fn release(self) -> OwnedMutexGuard<Conversation> {
+        self.conversation
+    }
+
     /// Run the turn with `input` until it ends or is cancelled. A cancelled
     /// turn is recorded as interrupted. Returns the conversation, which stays
     /// taken until it is dropped, with how the turn ended.

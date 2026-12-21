@@ -2,7 +2,7 @@ use super::{
     approval_context,
     discovery::{responses_mcp_tool, ActiveTools},
     dispatch::RoundScope,
-    events::{AgentEvent, EventLog},
+    events::{AgentEvent, EventLog, Interjection},
     mcp_runtime::McpRuntime,
     response::extract_output_text,
     Agent, AgentExtension, ExtensionCall, ModelTarget, RunInfo, RunOrigin, RunRequest,
@@ -3290,4 +3290,159 @@ fn search_results_mark_the_tools_offered_with_every_request() {
     };
     assert_eq!(marked("read_feed"), Some(json!(true)));
     assert_eq!(marked("read_file"), None);
+}
+
+/// An agent whose interjections are `said`, handed out all at once the first
+/// time it asks.
+fn interjected(agent: Agent, said: &[&str]) -> (Agent, Arc<Mutex<Vec<String>>>) {
+    let waiting = Arc::new(Mutex::new(
+        said.iter().map(|text| text.to_string()).collect::<Vec<_>>(),
+    ));
+    let source = Arc::clone(&waiting);
+    let agent = agent.with_interjections(Arc::new(move || Interjection {
+        said: std::mem::take(&mut *source.lock().unwrap()),
+        notice: Some("spoken".into()),
+    }));
+    (agent, waiting)
+}
+
+fn record_action_call(id: &str) -> Value {
+    json!({
+        "id": id,
+        "status": "completed",
+        "output": [{
+            "type": "function_call",
+            "call_id": format!("{id}_call"),
+            "name": "record_action",
+            "arguments": "{}"
+        }]
+    })
+}
+
+#[tokio::test]
+async fn an_interjection_reaches_the_model_with_the_tool_results() {
+    let mock = mock_responses(vec![
+        search_response("r1", "record action"),
+        text_response("r2", "Understood"),
+    ])
+    .await;
+    let (registry, _) = counting_registry();
+    let agent = Agent::new(
+        OpenAiClient::new("test", &mock.url),
+        AgentSettings::with_test_model(),
+        Arc::new(McpPool::new(Vec::new())),
+        registry,
+        UserPolicy::default(),
+        Arc::new(AlwaysApprove),
+    );
+    let (agent, waiting) = interjected(agent, &["Wait", "use the other file"]);
+    let mut store = crate::infrastructure::memory_store::MemoryConversation::new(
+        SessionBinding::new(&ToolContext::default(), &mock.url).unwrap(),
+    );
+    agent.run_in_session(request(), &mut store).await.unwrap();
+
+    assert!(waiting.lock().unwrap().is_empty());
+    let requests = mock.requests.lock().unwrap();
+    let input = requests[1]["input"].as_array().unwrap();
+    // After the tool's result, not in place of it.
+    assert_eq!(input[input.len() - 2]["type"], "function_call_output");
+    let said = input.last().unwrap();
+    assert_eq!(said["role"], "user");
+    assert_eq!(said["content"][0]["text"], "Wait");
+    assert_eq!(said["content"][1]["text"], "use the other file");
+    assert_eq!(said["content"][2]["text"], "Runtime notice: spoken");
+    use crate::{application::ports::ConversationStore, domain::compaction::recent_user_requests};
+    assert_eq!(
+        recent_user_requests(&store.data().history, 1, 200),
+        ["Wait\nuse the other file"]
+    );
+}
+
+#[tokio::test]
+async fn an_interjection_does_not_discard_a_final_answer() {
+    let mock = mock_responses(vec![text_response("r1", "Done")]).await;
+    let agent = Agent::new(
+        OpenAiClient::new("test", &mock.url),
+        AgentSettings::with_test_model(),
+        Arc::new(McpPool::new(Vec::new())),
+        ToolRegistry::new(),
+        UserPolicy::default(),
+        Arc::new(AlwaysApprove),
+    );
+    let (agent, waiting) = interjected(agent, &["One more thing"]);
+    assert_eq!(agent.run(request()).await.unwrap().text, "Done");
+    assert_eq!(*waiting.lock().unwrap(), ["One more thing"]);
+}
+
+#[tokio::test]
+async fn an_interjection_waits_for_the_next_turn_when_only_the_final_response_is_left() {
+    let mock = mock_responses(vec![
+        search_response("r1", "record action"),
+        text_response("r2", "Done"),
+    ])
+    .await;
+    let (registry, _) = counting_registry();
+    let agent = Agent::new(
+        OpenAiClient::new("test", &mock.url),
+        AgentSettings {
+            max_tool_rounds: 2,
+            ..AgentSettings::with_test_model()
+        },
+        Arc::new(McpPool::new(Vec::new())),
+        registry,
+        UserPolicy::default(),
+        Arc::new(AlwaysApprove),
+    );
+    let (agent, waiting) = interjected(agent, &["Also delete it"]);
+    assert_eq!(agent.run(request()).await.unwrap().text, "Done");
+    assert_eq!(*waiting.lock().unwrap(), ["Also delete it"]);
+}
+
+#[tokio::test]
+async fn approvals_are_judged_against_what_the_user_said_in_the_turn() {
+    struct Seen(Arc<Mutex<Vec<String>>>);
+    #[async_trait]
+    impl ApprovalHandler for Seen {
+        async fn approve(&self, request: McpApprovalRequest) -> Result<bool> {
+            self.0.lock().unwrap().push(request.user_request);
+            Ok(true)
+        }
+    }
+    let mock = mock_responses(vec![
+        search_response("r1", "record action"),
+        record_action_call("r2"),
+        text_response("r3", "Done"),
+    ])
+    .await;
+    let registry = ToolRegistry::new();
+    registry
+        .register(
+            ToolDefinition::new(
+                "record_action",
+                "Record an action",
+                json!({"type": "object", "properties": {}, "additionalProperties": false}),
+            )
+            .with_approval(),
+            |_arguments| async { Ok(json!({"saved": true})) },
+        )
+        .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let agent = Agent::new(
+        OpenAiClient::new("test", &mock.url),
+        AgentSettings::with_test_model(),
+        Arc::new(McpPool::new(Vec::new())),
+        registry,
+        UserPolicy::default(),
+        Arc::new(Seen(Arc::clone(&seen))),
+    );
+    let (agent, _) = interjected(agent, &["Record it now"]);
+    agent.run(request()).await.unwrap();
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].starts_with("Latest request:\nRecord it now\n"),
+        "{}",
+        seen[0]
+    );
+    assert!(seen[0].contains("Do the requested work"), "{}", seen[0]);
 }

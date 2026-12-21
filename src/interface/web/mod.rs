@@ -16,6 +16,7 @@ mod markdown;
 mod mcp_login;
 mod mcp_tools;
 mod models;
+mod queue;
 mod saved;
 mod session;
 mod settings;
@@ -44,10 +45,11 @@ use axum::{
 };
 use events::Outgoing;
 use futures::StreamExt;
+use queue::Said;
 use saved::SavedSessions;
 use serde::Deserialize;
 use serde_json::json;
-use session::{MissingWorkspace, NewSession, TurnRefused, WebSession, Workbench};
+use session::{MissingWorkspace, NewSession, SendRefused, TurnRefused, WebSession, Workbench};
 use std::{
     collections::BTreeMap,
     convert::Infallible,
@@ -1067,6 +1069,9 @@ async fn update_feed_item(
 /// Added to the instructions of a turn whose reply is read aloud.
 const SPOKEN_REPLY: &str = "The reply to this message will be read aloud by text-to-speech, not shown as text. Write it the way you would say it: short, plain sentences in the language the user wrote in. Do not use Markdown, headings, bullet or numbered lists, tables, code blocks, emoji, or URLs. Do not read out file paths, commands or code; say briefly what they are for instead, and offer to show the details as text if they matter. Spell out symbols and abbreviations the way they are spoken. Keep it brief: give the answer first, and leave out what the listener does not need.";
 
+/// The same, for what the user says while a turn runs.
+const SPOKEN_FROM_HERE: &str = "the user now listens to your replies read aloud by text-to-speech. Write what follows the way you would say it: short, plain sentences, without Markdown, lists, tables, code, or URLs.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MessageRequest {
@@ -1111,16 +1116,20 @@ async fn send_message(
     if request.text.len() > MAX_MESSAGE_BYTES {
         return error_response(StatusCode::BAD_REQUEST, "the message is too long");
     }
-    let instructions = request.spoken.then(|| SPOKEN_REPLY.to_string());
-    let turn = match session.start_turn(request.text, instructions) {
-        Ok(turn) => turn,
-        Err(TurnRefused::Busy) => {
+    let turn = match session.send_message(Said::new(request.text, request.spoken)) {
+        Ok(Some(turn)) => turn,
+        // It waits for the running turn, which takes it.
+        Ok(None) => return StatusCode::ACCEPTED.into_response(),
+        Err(SendRefused::Full) => {
+            return error_response(StatusCode::CONFLICT, "too many messages are waiting")
+        }
+        Err(SendRefused::Turn(TurnRefused::Busy)) => {
             return error_response(
                 StatusCode::CONFLICT,
-                "a turn is already running in this session",
+                "the session is busy; send the message again",
             )
         }
-        Err(TurnRefused::Closed) => return session_not_found(),
+        Err(SendRefused::Turn(TurnRefused::Closed)) => return session_not_found(),
     };
     let mut turns = state
         .turns

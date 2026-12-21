@@ -203,7 +203,8 @@ struct Entry {
 /// when the transcript is still too long, the oldest unpinned entries are
 /// left out.
 pub fn summary_transcript(history: &[Value], limit: usize) -> String {
-    let last_request = last_user_request(history).map(|(index, _)| index);
+    let requests = current_requests(history);
+    let is_request = |index| requests.iter().any(|(request, _)| *request == index);
     let mut entries = Vec::new();
     for (index, item) in history.iter().enumerate() {
         let role = item["role"].as_str().unwrap_or_default();
@@ -233,7 +234,7 @@ pub fn summary_transcript(history: &[Value], limit: usize) -> String {
                         "## {heading}\n{}",
                         shorten(&texts.join("\n"), TRANSCRIPT_TEXT_CHARS)
                     ),
-                    pinned: Some(index) == last_request,
+                    pinned: is_request(index),
                 }
             }
             "function_call" => Entry {
@@ -359,14 +360,28 @@ pub fn summarized_history(
     }
     let split = split.min(previous.len());
     // The request is repeated only when the summary replaces it.
-    let mut content = match last_user_request(previous).filter(|(index, _)| *index < split) {
-        Some((_, parts)) if history_bytes(&parts)? <= MAX_RETAINED_REQUEST_BYTES => parts,
-        Some((index, _)) => vec![json!({
-            "type": "input_text",
-            "text": shorten(&message_parts(&previous[index]).join("\n"), TRANSCRIPT_TEXT_CHARS),
-        })],
-        None => Vec::new(),
-    };
+    let replaced = current_requests(previous)
+        .into_iter()
+        .filter(|(index, _)| *index < split)
+        .collect::<Vec<_>>();
+    let mut content = replaced
+        .iter()
+        .flat_map(|(_, parts)| parts.clone())
+        .collect::<Vec<_>>();
+    if history_bytes(&content)? > MAX_RETAINED_REQUEST_BYTES {
+        content = replaced
+            .iter()
+            .map(|(index, _)| {
+                json!({
+                    "type": "input_text",
+                    "text": shorten(
+                        &message_parts(&previous[*index]).join("\n"),
+                        TRANSCRIPT_TEXT_CHARS / replaced.len(),
+                    ),
+                })
+            })
+            .collect();
+    }
     let kept = &previous[split..];
     let recent = if kept.is_empty() {
         ""
@@ -388,6 +403,40 @@ pub fn summarized_history(
         archive_file: None,
     };
     Ok((history, record))
+}
+
+/// The index and content parts of the user's own messages of the latest
+/// turn, oldest first, without runtime notices and earlier summaries: the
+/// request that started it, and what the user said while it ran.
+fn current_requests(history: &[Value]) -> Vec<(usize, Vec<Value>)> {
+    let mut requests = Vec::new();
+    let mut end = history.len();
+    while let Some((index, parts)) = last_user_request(&history[..end]) {
+        requests.push((index, parts));
+        end = index;
+        if !is_interjection(history, index) {
+            break;
+        }
+    }
+    requests.reverse();
+    requests
+}
+
+/// Whether the user message at `index` came while a turn ran: it follows
+/// tool results, apart from runtime notices. A request that starts a turn
+/// follows the answer, or the report of how the last turn stopped.
+fn is_interjection(history: &[Value], index: usize) -> bool {
+    history[..index]
+        .iter()
+        .rev()
+        .find(|item| {
+            item["role"] != "user"
+                || !message_parts(item)
+                    .iter()
+                    .all(|part| part.starts_with("Runtime notice"))
+        })
+        .and_then(|item| item["type"].as_str())
+        .is_some_and(|kind| kind.ends_with("_output") || kind == "mcp_approval_response")
 }
 
 /// The index and content parts of the user's latest own message, without
@@ -473,7 +522,7 @@ fn value_text(value: &Value) -> String {
 }
 
 /// `text` cut to its first and last characters when longer than `limit`.
-fn shorten(text: &str, limit: usize) -> String {
+pub fn shorten(text: &str, limit: usize) -> String {
     let count = text.chars().count();
     if count <= limit {
         return text.to_string();
@@ -675,6 +724,7 @@ mod tests {
 
         // A request among the kept steps is not repeated in the summary.
         let mut later = history.clone();
+        later.push(json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"直しました"}]}));
         later.push(user("続けて CHANGELOG も"));
         later.extend(read("c4", 100));
         let split = summary_split(&later, 3000);
@@ -696,6 +746,26 @@ mod tests {
         assert!(transcript.contains("earlier item(s) omitted"));
         assert!(transcript.contains("result 49"));
         assert!(!transcript.contains("result 0 "));
+    }
+
+    #[test]
+    fn what_the_user_said_while_the_turn_ran_does_not_replace_the_request() {
+        let history = vec![
+            user("前の依頼"),
+            json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"了解"}]}),
+            user("条件の細かい依頼"),
+            json!({"type":"function_call","call_id":"a","name":"x","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"a","output":"1"}),
+            user("Runtime notice: try another approach"),
+            user("急がなくていいよ"),
+            json!({"type":"function_call","call_id":"b","name":"x","arguments":"{}"}),
+            json!({"type":"function_call_output","call_id":"b","output":"2"}),
+        ];
+        let (compacted, _) = summarized_history(&history, 7, "要約", "id".into()).unwrap();
+        let content = compacted[0]["content"].as_array().unwrap();
+        assert_eq!(content[0]["text"], "条件の細かい依頼");
+        assert_eq!(content[1]["text"], "急がなくていいよ");
+        assert_eq!(content.len(), 3);
     }
 
     #[test]
@@ -723,6 +793,7 @@ mod tests {
         assert_eq!(recent_user_requests(&history, 1, 20), ["続けて"]);
 
         // The report of a failed turn is not taken for the latest request.
+        assert_eq!(current_requests(&history[..6]).len(), 1);
         let (index, _) = last_user_request(&history[..6]).unwrap();
         assert_eq!(index, 1);
     }

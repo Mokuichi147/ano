@@ -1,6 +1,12 @@
 use super::{
-    access::Access, close_sessions, restore_sessions, router, saved::SavedSessions, serve,
-    session::TurnRefused, startup_message, WebOptions, WebState, MAX_SESSIONS, TOKEN_ENV,
+    access::Access,
+    close_sessions,
+    queue::Said,
+    restore_sessions, router,
+    saved::SavedSessions,
+    serve,
+    session::{SendRefused, TurnRefused},
+    startup_message, WebOptions, WebState, MAX_SESSIONS, TOKEN_ENV,
 };
 use crate::{
     application::registry::ToolRegistry,
@@ -301,6 +307,180 @@ async fn this_machine_needs_no_token_but_other_machines_and_sites_do() {
     }
 }
 
+/// The events of a session that tell where its messages went, in order.
+fn messages_in(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let kind = event["type"].as_str().unwrap();
+            let text = event["text"].as_str().unwrap_or_default();
+            match kind {
+                "user_message" | "message_queued" | "message_dropped" | "message" => {
+                    Some(format!("{kind}: {text}"))
+                }
+                "turn_started" | "turn_finished" => Some(kind.to_string()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn what_is_said_while_a_turn_runs_joins_it_or_starts_the_next() {
+    let hanging = Arc::new(Notify::new());
+    let server = Server::start(&fake_api(Arc::clone(&hanging)).await).await;
+    let created: Value = server
+        .post("/api/sessions", json!({"approval_mode": "ask"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let say = async |text: &str| {
+        let sent = server
+            .post(
+                &format!("/api/sessions/{id}/messages"),
+                json!({ "text": text }),
+            )
+            .await;
+        assert_eq!(sent.status(), StatusCode::ACCEPTED);
+    };
+
+    // Said while a tool waits for approval: the model gets it with the
+    // tool's result, in the same turn.
+    say("approve").await;
+    let events = server.wait_for(&id, "approval_requested", 1).await;
+    say("and this").await;
+    let approval = events.last().unwrap()["id"].as_str().unwrap().to_string();
+    server
+        .post(
+            &format!("/api/sessions/{id}/approvals/{approval}"),
+            json!({"approved": true}),
+        )
+        .await;
+    let events = server.wait_for(&id, "turn_finished", 1).await;
+    assert_eq!(
+        messages_in(&events),
+        [
+            "user_message: approve",
+            "turn_started",
+            "message_queued: and this",
+            "user_message: and this",
+            "message: **done**",
+            "turn_finished",
+        ]
+    );
+    let queued = |kind: &str, field: &str| {
+        events
+            .iter()
+            .filter(|event| event["type"] == kind)
+            .find_map(|event| event[field].as_str().map(str::to_string))
+    };
+    assert_eq!(
+        queued("message_queued", "id"),
+        queued("user_message", "queued")
+    );
+
+    // Stopping a turn drops what waited for it; the next message starts a
+    // turn as usual.
+    say("hang").await;
+    tokio::time::timeout(Duration::from_secs(5), hanging.notified())
+        .await
+        .unwrap();
+    say("never sent").await;
+    server
+        .post(&format!("/api/sessions/{id}/cancel"), json!(null))
+        .await;
+    let before = server.wait_for(&id, "turn_finished", 2).await.len();
+    say("hello").await;
+    let events = server.wait_for(&id, "turn_finished", 3).await;
+    assert_eq!(
+        messages_in(&events)[6..11],
+        [
+            "user_message: hang",
+            "turn_started",
+            "message_queued: never sent",
+            "message_dropped: never sent",
+            "turn_finished",
+        ]
+    );
+    assert!(messages_in(&events[before..]).contains(&"user_message: hello".to_string()));
+}
+
+/// A Responses API that answers once `release` lets it.
+async fn slow_api(asked: Arc<Notify>, release: Arc<Notify>) -> String {
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(payload): Json<Value>| {
+            let (asked, release) = (Arc::clone(&asked), Arc::clone(&release));
+            async move {
+                asked.notify_one();
+                release.notified().await;
+                let last = payload["input"].as_array().unwrap().last().unwrap().clone();
+                let heard = last["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|part| part["text"].as_str())
+                    .filter(|text| !text.starts_with("Runtime notice"))
+                    .collect::<Vec<_>>()
+                    .join("+");
+                Json(json!({"id": "response", "status": "completed", "output": [
+                    {"type": "message", "content": [{"type": "output_text", "text": heard}]}
+                ]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+#[tokio::test]
+async fn what_waits_when_the_answer_comes_starts_one_next_turn() {
+    let (asked, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let server = Server::start(&slow_api(Arc::clone(&asked), Arc::clone(&release)).await).await;
+    let created: Value = server
+        .post("/api/sessions", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let path = format!("/api/sessions/{id}/messages");
+    server.post(&path, json!({"text": "one"})).await;
+    tokio::time::timeout(Duration::from_secs(5), asked.notified())
+        .await
+        .unwrap();
+    for text in ["two", "three"] {
+        let sent = server.post(&path, json!({ "text": text })).await;
+        assert_eq!(sent.status(), StatusCode::ACCEPTED);
+    }
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), asked.notified())
+        .await
+        .unwrap();
+    release.notify_one();
+    let events = server.wait_for(&id, "turn_finished", 2).await;
+    assert_eq!(
+        messages_in(&events),
+        [
+            "user_message: one",
+            "turn_started",
+            "message_queued: two",
+            "message_queued: three",
+            "message: one",
+            "turn_finished",
+            "user_message: two",
+            "user_message: three",
+            "turn_started",
+            "message: two+three",
+            "turn_finished",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_session_works_in_its_folder_and_asks_the_page_for_approval() {
     let hanging = Arc::new(Notify::new());
@@ -428,13 +608,6 @@ async fn a_session_works_in_its_folder_and_asks_the_page_for_approval() {
         .unwrap();
     assert_eq!(request["target"], "guarded_tool");
     assert_eq!(request["mcp"], false);
-    let busy = server
-        .post(
-            &format!("/api/sessions/{id}/messages"),
-            json!({"text": "again"}),
-        )
-        .await;
-    assert_eq!(busy.status(), StatusCode::CONFLICT);
     let status: Value = server
         .request(reqwest::Method::GET, &format!("/api/sessions/{id}"))
         .send()
@@ -606,7 +779,10 @@ async fn ending_a_running_session_stops_its_turn_before_it_reports_the_end() {
         types[types.len() - 2..],
         [json!("turn_finished"), json!("closed")]
     );
-    assert!(session.start_turn("again".into(), None).err() == Some(TurnRefused::Closed));
+    assert!(
+        session.send_message(Said::new("again".into(), false)).err()
+            == Some(SendRefused::Turn(TurnRefused::Closed))
+    );
     let sent = server
         .post(
             &format!("/api/sessions/{id}/messages"),

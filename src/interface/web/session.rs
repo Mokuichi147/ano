@@ -4,11 +4,14 @@
 use super::{
     approval::{PendingApprovals, WebApproval},
     events::{EventLog, Progress, UiEvent},
+    queue::{Admission, Queue, Said},
     saved::{title_from, SavedMeta, SavedSessions},
+    SPOKEN_FROM_HERE, SPOKEN_REPLY,
 };
 pub(super) use crate::harness::conversation::TurnRefused;
 use crate::{
     application::{
+        agent::Interjection,
         clock::unix_now,
         input::InputPart,
         ports::{ConversationStore, McpGateway},
@@ -128,6 +131,8 @@ pub(super) struct WebSession {
     pub(super) log: Arc<EventLog>,
     pub(super) approvals: Arc<PendingApprovals>,
     turns: Turns,
+    /// What the user says while a turn runs.
+    queue: Queue,
     /// Builds the approval handler again when the preset changes the
     /// reviewer model.
     approval: ApprovalFactory,
@@ -291,6 +296,13 @@ impl WebSession {
                 pending: Arc::clone(&approvals),
             }),
         };
+        let queue = Queue::new(Arc::clone(&log));
+        let record = Record {
+            log: Arc::clone(&log),
+            saved: saved.clone(),
+            meta: Arc::new(Mutex::new(meta.clone())),
+        };
+        let (heard, waiting) = (record.clone(), queue.clone());
         let events = Arc::clone(&log);
         let text = Arc::clone(&log);
         let conversation = opening.open_in(
@@ -302,6 +314,7 @@ impl WebSession {
                 agent
                     .with_event_listener(Arc::new(move |event| events.record(event)))
                     .with_text_listener(Arc::new(move |delta| text.text_delta(delta)))
+                    .with_interjections(Arc::new(move || heard.interject(waiting.take())))
             },
         );
 
@@ -342,35 +355,13 @@ impl WebSession {
             log,
             approvals,
             turns: Turns::new(conversation),
+            queue,
             approval,
             chosen: Mutex::new(chosen),
             saved,
-            meta: Arc::new(Mutex::new(meta)),
+            meta: record.meta,
             recorded,
         }))
-    }
-
-    /// Note that the session was used now, taking its title from `text`
-    /// when it has none, and keep that.
-    fn touch(saved: Option<&SavedSessions>, meta: &Mutex<SavedMeta>, text: Option<&str>) {
-        let mut meta = meta.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        meta.updated_at_unix = unix_now();
-        if let Some(text) = text.filter(|_| meta.title.is_empty()) {
-            meta.title = title_from(text);
-        }
-        if let Some(saved) = saved {
-            if let Err(error) = saved.write_meta(&meta) {
-                eprintln!("warning: cannot save session {}: {error:#}", meta.id);
-            }
-        }
-    }
-
-    fn keep_said(&self, role: &str, text: &str) {
-        if let Some(saved) = &self.saved {
-            if let Err(error) = saved.append_said(self.id(), role, text) {
-                eprintln!("warning: cannot save session {}: {error:#}", self.id());
-            }
-        }
     }
 
     /// Delete the raw history kept here of the session's conversation, after
@@ -438,52 +429,69 @@ impl WebSession {
         }
     }
 
-    /// Start a turn with the user's `text`. The returned future runs it to
-    /// the end; the caller spawns it.
-    /// `instructions` are added to the agent's for this turn only.
-    pub(super) fn start_turn(
+    /// Send what the user said. While a turn runs it waits: the agent takes
+    /// it between two of its steps, or it starts the next turn. Otherwise it
+    /// starts a turn, and the caller spawns the returned future, which runs
+    /// that turn and those that follow from what waited.
+    pub(super) fn send_message(
         &self,
-        text: String,
-        instructions: Option<String>,
-    ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
-        let turn = self.turns.start()?;
-        self.log.start_turn(text.clone());
-        Self::touch(self.saved.as_deref(), &self.meta, Some(&text));
-        self.keep_said("user", &text);
-        let log = Arc::clone(&self.log);
-        let (saved, meta) = (self.saved.clone(), Arc::clone(&self.meta));
-        let id = self.id().to_string();
-        Ok(async move {
-            let (conversation, outcome) = turn
-                .run(vec![InputPart::Text(text)], None, instructions)
-                .await;
-            let store = conversation.store.as_ref();
-            let finished = match outcome {
-                TurnOutcome::Completed(result) => {
-                    if let Some(saved) = &saved {
-                        if !result.text.trim().is_empty() {
-                            if let Err(error) = saved.append_said(&id, "assistant", &result.text) {
-                                eprintln!("warning: cannot save session {id}: {error:#}");
-                            }
-                        }
+        said: Said,
+    ) -> Result<Option<impl Future<Output = ()> + Send + 'static>, SendRefused> {
+        let (said, mut working) = match self.queue.admit(said) {
+            Admission::Start(said, working) => (said, working),
+            Admission::Waits => return Ok(None),
+            Admission::Full => return Err(SendRefused::Full),
+        };
+        let mut turn = self.turns.start().map_err(SendRefused::Turn)?;
+        let mut said = vec![said];
+        let (turns, queue) = (self.turns.clone(), self.queue.clone());
+        let record = self.record();
+        record.start_turn(&said);
+        Ok(Some(async move {
+            loop {
+                let instructions = said
+                    .iter()
+                    .any(|said| said.spoken)
+                    .then(|| SPOKEN_REPLY.to_string());
+                let input = said
+                    .into_iter()
+                    .map(|said| InputPart::Text(said.text))
+                    .collect();
+                let (conversation, outcome) = turn.run(input, None, instructions).await;
+                // What the user said for the turn they stopped must not start
+                // another. What they say from here on does.
+                queue.drop_if_stopped();
+                record.finish_turn(conversation.store.as_ref(), outcome);
+                let mut held = conversation;
+                loop {
+                    let Some((waiting, still, conversation)) = working.next(held) else {
+                        return;
+                    };
+                    // Fails only when the session has ended.
+                    let Ok(next) = turns.start_next(conversation) else {
+                        return;
+                    };
+                    working = still;
+                    // From here on stopping cancels the next turn; before, it
+                    // had no turn to cancel.
+                    if !queue.drop_if_stopped() {
+                        record.start_turn(&waiting);
+                        (turn, said) = (next, waiting);
+                        break;
                     }
-                    let finished = turn_finished(store, Some(&result), None, false);
-                    if !result.streamed && !result.text.trim().is_empty() {
-                        log.flush_partial();
-                        log.push(UiEvent::message(result.text));
-                    }
-                    finished
+                    queue.show_dropped(&waiting);
+                    held = next.release();
                 }
-                TurnOutcome::Failed(error) => {
-                    turn_finished(store, None, Some(format!("{error:#}")), false)
-                }
-                TurnOutcome::Cancelled(error) => {
-                    turn_finished(store, None, error.map(|error| format!("{error:#}")), true)
-                }
-            };
-            log.finish_turn(finished, &store.data().plan, &store.data().usage);
-            Self::touch(saved.as_deref(), &meta, None);
-        })
+            }
+        }))
+    }
+
+    fn record(&self) -> Record {
+        Record {
+            log: Arc::clone(&self.log),
+            saved: self.saved.clone(),
+            meta: Arc::clone(&self.meta),
+        }
     }
 
     /// Continue the conversation with `preset`'s model, and keep that for
@@ -536,7 +544,10 @@ impl WebSession {
     /// Cancel the running turn. Completed actions are not undone. False
     /// when no turn runs.
     pub(super) fn cancel(&self) -> bool {
-        self.turns.cancel()
+        // Noted first, so it also stops a turn about to start from what
+        // waits.
+        let working = self.queue.stop();
+        self.turns.cancel() || working
     }
 
     /// Refuse further turns and cancel the running one.
@@ -549,6 +560,107 @@ impl WebSession {
     pub(super) async fn end(&self) {
         self.turns.end().await;
         self.log.push(UiEvent::Closed);
+    }
+}
+
+/// Why a message was not taken.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum SendRefused {
+    Turn(TurnRefused),
+    /// Too many messages wait.
+    Full,
+}
+
+/// Where a session records what happens in its turns: for the pages that
+/// show it, and in its files when it is kept. Clones share it.
+#[derive(Clone)]
+struct Record {
+    log: Arc<EventLog>,
+    saved: Option<Arc<SavedSessions>>,
+    meta: Arc<Mutex<SavedMeta>>,
+}
+
+impl Record {
+    fn start_turn(&self, said: &[Said]) {
+        self.log
+            .start_turn(&said.iter().map(Said::event).collect::<Vec<_>>());
+        self.touch(said.first().map(|said| said.text.as_str()));
+        for said in said {
+            self.keep_said("user", &said.text);
+        }
+    }
+
+    /// The agent takes `said` while a turn runs.
+    fn interject(&self, said: Vec<Said>) -> Interjection {
+        for said in &said {
+            self.log.push(said.event());
+            self.keep_said("user", &said.text);
+        }
+        Interjection {
+            // The turn may have started without being asked to speak.
+            notice: said
+                .iter()
+                .any(|said| said.spoken)
+                .then(|| SPOKEN_FROM_HERE.to_string()),
+            said: said.into_iter().map(|said| said.text).collect(),
+        }
+    }
+
+    fn finish_turn(&self, store: &dyn ConversationStore, outcome: TurnOutcome) {
+        let finished = match outcome {
+            TurnOutcome::Completed(result) => {
+                if !result.text.trim().is_empty() {
+                    self.keep_said("assistant", &result.text);
+                }
+                let finished = turn_finished(store, Some(&result), None, false);
+                if !result.streamed && !result.text.trim().is_empty() {
+                    self.log.flush_partial();
+                    self.log.push(UiEvent::message(result.text));
+                }
+                finished
+            }
+            TurnOutcome::Failed(error) => {
+                turn_finished(store, None, Some(format!("{error:#}")), false)
+            }
+            TurnOutcome::Cancelled(error) => {
+                turn_finished(store, None, error.map(|error| format!("{error:#}")), true)
+            }
+        };
+        self.log
+            .finish_turn(finished, &store.data().plan, &store.data().usage);
+        self.touch(None);
+    }
+
+    /// Note that the session was used now, taking its title from `text`
+    /// when it has none, and keep that.
+    fn touch(&self, text: Option<&str>) {
+        let mut meta = self
+            .meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        meta.updated_at_unix = unix_now();
+        if let Some(text) = text.filter(|_| meta.title.is_empty()) {
+            meta.title = title_from(text);
+        }
+        if let Some(saved) = &self.saved {
+            if let Err(error) = saved.write_meta(&meta) {
+                eprintln!("warning: cannot save session {}: {error:#}", meta.id);
+            }
+        }
+    }
+
+    fn keep_said(&self, role: &str, text: &str) {
+        if let Some(saved) = &self.saved {
+            let id = self
+                .meta
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .id
+                .clone();
+            if let Err(error) = saved.append_said(&id, role, text) {
+                eprintln!("warning: cannot save session {id}: {error:#}");
+            }
+        }
     }
 }
 

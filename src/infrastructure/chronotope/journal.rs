@@ -383,6 +383,16 @@ impl ConversationStore for RecordedConversation<'_> {
         self.items(input, "runtime", None)?;
         self.inner.record_runtime_input(input)
     }
+    fn record_interjection(
+        &mut self,
+        input: &Value,
+        original: &Value,
+        runtime: &Value,
+    ) -> Result<()> {
+        self.items(original, "human", None)?;
+        self.items(runtime, "runtime", None)?;
+        self.inner.record_interjection(input, original, runtime)
+    }
     fn record_usage(&mut self, delta: &UsageSummary) -> Result<()> {
         self.inner.record_usage(delta)
     }
