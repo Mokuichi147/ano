@@ -13,7 +13,7 @@ use crate::{
         openai::create_client,
     },
 };
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::{collections::HashMap, sync::Arc};
 
 /// The client of the provider `name`. When the provider lists `fallback`
@@ -102,7 +102,9 @@ pub struct RunModels {
 impl RunModels {
     /// Resolve the models of a run whose main agent uses `selection`. Roles
     /// in `[agent.roles]` apply their preset over it; `base` is what the
-    /// `default` preset stands for (such as the run's environment).
+    /// `default` preset stands for (such as the run's environment). A role
+    /// whose model cannot be used is left without one, with a warning; only
+    /// the main agent's model fails the run.
     pub fn resolve(
         config: &AppConfig,
         base: &[ModelRequest],
@@ -115,32 +117,26 @@ impl RunModels {
             reasoning_effort: selection.choice.reasoning_effort.clone(),
             context_window: selection.api.context_window,
         };
-        let mut role = |role: &str, preset: Option<&String>| -> Result<Option<ModelTarget>> {
-            let Some(preset) = preset else {
-                return Ok(None);
-            };
-            let chosen = config
-                .select_role(base, &selection.choice, preset)
-                .map_err(|error| error.context(format!("invalid preset of agent.roles.{role}")))?;
-            let provider = &chosen.choice.provider;
-            Ok(Some(ModelTarget {
-                client: connections.get(config, provider).map_err(|error| {
-                    error.context(format!(
-                        "failed to connect provider '{provider}' of agent.roles.{role}"
-                    ))
-                })?,
-                model: chosen.choice.model,
-                reasoning_effort: chosen.choice.reasoning_effort,
-                context_window: chosen.api.context_window,
-            }))
+        // One role's model must not stop every run: a role whose model cannot
+        // be used (its provider is off, or has no login) is as one without a
+        // model of its own.
+        let mut role = |role: &str, preset: Option<&String>| -> Option<ModelTarget> {
+            let preset = preset?;
+            connect_role(config, base, selection, connections, preset)
+                .inspect_err(|error| {
+                    eprintln!(
+                        "warning: ignored the model '{preset}' of agent.roles.{role}: {error:#}"
+                    )
+                })
+                .ok()
         };
         let roles = &config.agent.roles;
         let mut subagents = SubagentModels::default();
-        subagents.set(DELEGATE_ROLE, role("delegate", roles.delegate.as_ref())?);
-        subagents.set(REVIEW_ROLE, role("review", roles.review.as_ref())?);
+        subagents.set(DELEGATE_ROLE, role("delegate", roles.delegate.as_ref()));
+        subagents.set(REVIEW_ROLE, role("review", roles.review.as_ref()));
         // Without a model of its own, the reviewer is the main model, with
         // the model's default effort.
-        let approval = match role("approval", roles.approval.as_ref())? {
+        let approval = match role("approval", roles.approval.as_ref()) {
             Some(target) => target,
             None => ModelTarget {
                 client: Arc::clone(&main.client),
@@ -150,7 +146,7 @@ impl RunModels {
             },
         };
         // Without a preset, triage uses the approval reviewer's model.
-        let triage = match role("triage", roles.triage.as_ref())? {
+        let triage = match role("triage", roles.triage.as_ref()) {
             Some(target) => target,
             None => approval.clone(),
         };
@@ -161,6 +157,26 @@ impl RunModels {
             subagents,
         })
     }
+}
+
+/// The model of a role that uses `preset`, applied over `selection`.
+fn connect_role(
+    config: &AppConfig,
+    base: &[ModelRequest],
+    selection: &ModelSelection,
+    connections: &mut Connections,
+    preset: &str,
+) -> Result<ModelTarget> {
+    let chosen = config.select_role(base, &selection.choice, preset)?;
+    let provider = &chosen.choice.provider;
+    Ok(ModelTarget {
+        client: connections
+            .get(config, provider)
+            .with_context(|| format!("failed to connect provider '{provider}'"))?,
+        model: chosen.choice.model,
+        reasoning_effort: chosen.choice.reasoning_effort,
+        context_window: chosen.api.context_window,
+    })
 }
 
 /// Continue the conversation of `agent` in `store` with the model `layers`
@@ -181,4 +197,36 @@ pub fn switch_model(
     store.switch_model(&next.choice, models.main.client.base_url())?;
     agent.replace_model(models.main, approval(models.approval), models.subagents);
     Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CONFIG: &str = "[agent]\nmodel = 'main'\n[providers.lan]\nbase_url = 'http://127.0.0.1:9/v1'\n[providers.off]\nbase_url = 'http://127.0.0.1:8/v1'\nenabled = false\n[models.main]\nprovider = 'lan'\n[models.small]\nprovider = 'lan'\n[models.gone]\nprovider = 'off'\n";
+
+    fn resolve(roles: &str) -> Result<RunModels> {
+        let config = AppConfig::parse(&format!("{CONFIG}[agent.roles]\n{roles}")).unwrap();
+        let selection = config.select_model(&[]).unwrap();
+        RunModels::resolve(&config, &[], &selection, &mut Connections::default())
+    }
+
+    #[test]
+    fn a_role_whose_provider_is_off_runs_on_the_main_model() {
+        let models =
+            resolve("review = 'gone'\ndelegate = 'small'\napproval = 'gone'\ntriage = 'gone'")
+                .unwrap();
+        assert_eq!(models.main.model, "main");
+        assert!(models.subagents.get(REVIEW_ROLE).is_none());
+        assert_eq!(models.approval.model, "main");
+        assert_eq!(models.triage.model, "main");
+        // The other roles keep theirs.
+        assert_eq!(models.subagents.get(DELEGATE_ROLE).unwrap().model, "small");
+    }
+
+    #[test]
+    fn triage_falls_back_to_the_model_of_approval() {
+        let models = resolve("approval = 'small'\ntriage = 'gone'").unwrap();
+        assert_eq!(models.triage.model, "small");
+    }
 }

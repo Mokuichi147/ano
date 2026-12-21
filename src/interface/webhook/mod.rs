@@ -196,9 +196,10 @@ pub async fn serve(
         eprintln!("warning: webhook authentication is disabled (loopback only)");
     }
 
-    // Connect to every provider a run or a role uses up front, so a missing
-    // login or API key fails at startup instead of in a job. A run whose
-    // provider or model is disabled fails in its jobs.
+    // Connect to every provider a run uses up front, so a missing login or
+    // API key fails at startup instead of in a job. A run whose provider or
+    // model is disabled fails in its jobs; a role whose model cannot be used
+    // is warned about and goes without it.
     let client: Arc<dyn ResponsesApi> = Arc::new(client);
     let mut connections = Connections::default();
     connections.insert(config.default_provider(), Arc::clone(&client));
