@@ -15,7 +15,7 @@ use naui::{
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     rc::{Rc, Weak},
     time::Duration,
 };
@@ -39,7 +39,6 @@ pub struct Chat {
     scroll: Scroll,
     timeline: Stack,
     prompt: TextArea,
-    send: Button,
     plan: Stack,
     usage: Label,
     /// The message being generated.
@@ -52,6 +51,14 @@ pub struct Chat {
     /// Approval requests that wait for an answer, by id.
     approvals: RefCell<HashMap<String, Approval>>,
     running: Cell<bool>,
+    /// What the user sent that the server has not taken yet, oldest first,
+    /// each with whether its reply is read aloud.
+    outbox: RefCell<VecDeque<(String, bool)>>,
+    /// Messages sent from here whose turn or place in one has not come.
+    awaited: Cell<usize>,
+    /// Messages that wait for the running turn, by id, below the timeline.
+    waiting: RefCell<Vec<(String, Label)>>,
+    waiting_box: Stack,
     /// A message was sent and its turn has not started yet.
     sending: Cell<bool>,
     /// Stopping the turn was asked and it has not finished yet.
@@ -110,7 +117,19 @@ impl Chat {
         let scroll = ui.scroll()?;
         scroll.set_policy(ScrollPolicy::Never, ScrollPolicy::Auto);
         scroll.set_sizing(Sizing::fill());
-        scroll.set_child(&timeline);
+        let waiting_box = ui.stack(Orientation::Vertical)?;
+        waiting_box.set_spacing(4.0);
+        waiting_box.set_padding(Padding::symmetric(0.0, 24.0));
+        waiting_box.set_sizing(Sizing::fill_width());
+        waiting_box.set_align(Align::Fill);
+        waiting_box.set_visible(false);
+        // What waits stays below what is said, whatever joins that meanwhile.
+        let conversation = ui.stack(Orientation::Vertical)?;
+        conversation.set_sizing(Sizing::fill_width());
+        conversation.set_align(Align::Fill);
+        conversation.append(&timeline);
+        conversation.append(&waiting_box);
+        scroll.set_child(&conversation);
 
         let (prompt, send, composer) = composer(app)?;
         // The preset changes between turns; the folder stays.
@@ -173,7 +192,6 @@ impl Chat {
             scroll,
             timeline,
             prompt: prompt.clone(),
-            send: send.clone(),
             preset: preset.clone(),
             info_box,
             options: RefCell::new(None),
@@ -185,6 +203,10 @@ impl Chat {
             thought: RefCell::new(None),
             approvals: RefCell::new(HashMap::new()),
             running: Cell::new(false),
+            outbox: RefCell::new(VecDeque::new()),
+            awaited: Cell::new(0),
+            waiting: RefCell::new(Vec::new()),
+            waiting_box: waiting_box.clone(),
             sending: Cell::new(false),
             cancelling: Cell::new(false),
             speaking: Cell::new(false),
@@ -280,22 +302,14 @@ impl Chat {
 
     fn set_running(&self, running: bool) {
         self.running.set(running);
-        self.sending.set(false);
         if !running {
             self.cancelling.set(false);
         }
-        self.send.set_enabled(!running);
         self.preset
             .set_enabled(!running && !self.choosing.get() && self.options.borrow().is_some());
         if let Some(app) = self.app.upgrade() {
             app.set_running(running);
         }
-    }
-
-    /// Send `text` as the next turn, as if it was typed in the composer.
-    pub fn send_text(self: &Rc<Self>, text: &str) {
-        self.prompt.set_text(text);
-        self.submit();
     }
 
     /// Fill the preset choice with what the server offers, selecting
@@ -376,39 +390,110 @@ impl Chat {
         });
     }
 
-    /// Send the composer's text as the next turn.
+    /// Send the composer's text. While a turn runs the server gives it to
+    /// the agent between two of its steps, or starts the next turn with it.
     fn submit(self: &Rc<Self>) {
         let text = self.prompt.text();
-        if text.trim().is_empty() || self.running.get() || self.sending.get() {
+        if text.trim().is_empty() {
             return;
         }
+        // Emptied now, not once it arrived: what is typed from here on is
+        // the next message.
+        self.prompt.set_text("");
+        self.send_text(&text);
+    }
+
+    /// Send `text`, leaving the composer as it is.
+    pub fn send_text(self: &Rc<Self>, text: &str) {
+        self.stop_speaking();
+        // When replies are read aloud, ask for one that sounds right spoken.
+        #[cfg(target_os = "ios")]
+        let spoken = crate::device::reads_replies();
+        #[cfg(not(target_os = "ios"))]
+        let spoken = false;
+        self.outbox
+            .borrow_mut()
+            .push_back((text.to_string(), spoken));
+        self.post_messages();
+    }
+
+    /// Post the outbox, one message at a time, so they arrive in order.
+    fn post_messages(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
-        // Until the turn starts (`turn_started`) or the request fails.
-        self.sending.set(true);
-        self.stop_speaking();
-        self.send.set_enabled(false);
+        if self.sending.replace(true) {
+            return;
+        }
         let chat = Rc::clone(self);
         app.spawn(async move {
             let path = format!("/api/sessions/{}/messages", chat.id);
-            // When replies are read aloud, ask for one that sounds right spoken.
-            #[cfg(target_os = "ios")]
-            let spoken = crate::device::reads_replies();
-            #[cfg(not(target_os = "ios"))]
-            let spoken = false;
-            let body = json!({ "text": text, "spoken": spoken });
-            match api::post(&path, &body).await {
-                // Keep what was typed while the message was being sent.
-                Ok(_) if chat.prompt.text() == text => chat.prompt.set_text(""),
-                Ok(_) => {}
-                Err(error) => {
+            loop {
+                let next = chat.outbox.borrow_mut().pop_front();
+                let Some((text, spoken)) = next else { break };
+                chat.awaited.set(chat.awaited.get() + 1);
+                let body = json!({ "text": text, "spoken": spoken });
+                if let Err(error) = api::post(&path, &body).await {
+                    chat.settle();
                     chat.notice(&format!("送信できませんでした: {error}"), TextColor::Danger);
-                    chat.sending.set(false);
-                    chat.send.set_enabled(!chat.running.get());
+                    chat.take_back(text);
+                    break;
                 }
             }
+            chat.sending.set(false);
         });
+    }
+
+    /// Put `text`, which was not sent, and what was to follow it back in the
+    /// composer, before what was typed since.
+    fn take_back(&self, text: String) {
+        let mut lines = vec![text];
+        lines.extend(self.outbox.borrow_mut().drain(..).map(|(text, _)| text));
+        lines.push(self.prompt.text());
+        lines.retain(|line| !line.is_empty());
+        self.prompt.set_text(&lines.join("\n"));
+    }
+
+    /// One message has come to its place. False when none was sent from
+    /// here.
+    fn settle(&self) -> bool {
+        let awaited = self.awaited.get();
+        self.awaited.set(awaited.saturating_sub(1));
+        awaited > 0
+    }
+
+    /// Show that `text` waits for the running turn.
+    fn show_waiting(&self, app: &App, id: &str, text: &str) {
+        const SHOWN: usize = 80;
+        let mut shown = text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(SHOWN + 1)
+            .collect::<String>();
+        if shown.chars().count() > SHOWN {
+            shown.pop();
+            shown.push('…');
+        }
+        let following = self.following();
+        if let Ok(label) = line(app, &format!("送信待ち: {shown}"), TextColor::Secondary) {
+            self.waiting_box.append(&label);
+            self.waiting_box.set_visible(true);
+            self.waiting.borrow_mut().push((id.to_string(), label));
+        }
+        if following {
+            self.scroll.scroll_to_end();
+        }
+    }
+
+    fn stop_waiting(&self, id: &str) {
+        let mut waiting = self.waiting.borrow_mut();
+        if let Some(index) = waiting.iter().position(|(waits, _)| waits == id) {
+            self.waiting_box.remove(index);
+            waiting.remove(index);
+        }
+        self.waiting_box.set_visible(!waiting.is_empty());
     }
 
     /// Stop the running turn, unless it is not running or already stopping.
@@ -571,15 +656,31 @@ impl Chat {
             "user_message" => {
                 self.live.borrow_mut().take();
                 self.end_work();
+                if let Some(id) = event["queued"].as_str() {
+                    self.stop_waiting(id);
+                }
                 // The message sent from here: read its reply aloud.
-                #[cfg(target_os = "ios")]
-                if self.sending.get() {
-                    self.speaking.set(true);
-                    crate::device::begin_reply();
+                if self.settle() {
+                    #[cfg(target_os = "ios")]
+                    {
+                        self.speaking.set(true);
+                        crate::device::begin_reply();
+                    }
                 }
                 if let Ok(message) = user_message(&app, text) {
                     self.append(&message);
                 }
+            }
+            "message_queued" => {
+                self.show_waiting(&app, event["id"].as_str().unwrap_or_default(), text)
+            }
+            "message_dropped" => {
+                self.stop_waiting(event["id"].as_str().unwrap_or_default());
+                self.settle();
+                self.notice(
+                    &format!("送らずに取り消しました: {text}"),
+                    TextColor::Secondary,
+                );
             }
             "turn_started" => self.set_running(true),
             // The events that follow are all those the server kept.
@@ -590,9 +691,11 @@ impl Chat {
                 self.approvals.borrow_mut().clear();
                 // The events that would settle a sent message or a stop
                 // may be among those dropped.
-                self.sending.set(false);
+                self.awaited.set(0);
                 self.cancelling.set(false);
-                self.send.set_enabled(!self.running.get());
+                self.waiting.borrow_mut().clear();
+                self.waiting_box.clear();
+                self.waiting_box.set_visible(false);
                 if event["truncated"] == true {
                     self.notice(
                         "古いイベントは保持の上限を超えたため表示されません。",

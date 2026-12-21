@@ -26,7 +26,7 @@ registry.register(
 )?;
 ```
 
-- `Agent::with_event_listener` で tool 呼び出しなどのイベントを、`Agent::with_text_listener` で生成中の回答の差分を受け取れます。
+- `Agent::with_event_listener` で tool 呼び出しなどのイベントを、`Agent::with_text_listener` で生成中の回答の差分を受け取れます。`Agent::with_interjections` を使うと、[実行中に利用者が言ったことを会話に差し込めます](agent-runtime.md#実行ループと上限)。
 - 実行の文脈（user・入口の名前 `environment`（`cli`・`web` など）・workspace・書き込み許可・検証コマンド）を受け取る tool は `register_contextual` で登録し、`ToolContext` から参照します。
 - tool 名は Responses API の関数名規則に合わせて ASCII 英数字・`_`・`-` の64文字以内です。`tool_search`・`task_plan`・`delegate_task` と `mcp__` で始まる名前は予約されています。
 - `register_builtin_tools` の `git_commit_push` は、レビューを受けた状態のファイルだけをコミットします。その照合と `review_changes` は拡張 `ReviewGate` が担うため、組み込みの tool を使う `Agent` には `.with_extension(Arc::new(ReviewGate::new()))` を付けてください（`Agent` ごとに1つ）。付けない場合、コミットは常に `review_required` で拒否されます。

@@ -162,6 +162,22 @@ pub type TextListener = Arc<dyn Fn(ResponseDelta<'_>) + Send + Sync>;
 /// long run and is not lost when the run fails.
 pub type EventListener = Arc<dyn Fn(&AgentEvent) + Send + Sync>;
 
+/// What the user said while a turn runs.
+#[derive(Debug, Clone, Default)]
+pub struct Interjection {
+    /// The user's words, oldest first. Nothing joins the conversation when
+    /// there are none.
+    pub said: Vec<String>,
+    /// What the model should know about them that the user did not say. It
+    /// is given as a runtime notice, not as the user's words.
+    pub notice: Option<String>,
+}
+
+/// Returns what the user said since it was last called. The run loop asks
+/// before it sends tool results back to the model, and what is returned
+/// joins the conversation there.
+pub type Interjections = Arc<dyn Fn() -> Interjection + Send + Sync>;
+
 /// Collects events from concurrently running tool calls. The listener is
 /// called under the same lock, so it sees events one at a time and in the
 /// same order as `AgentResult::events`.

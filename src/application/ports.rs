@@ -201,6 +201,17 @@ pub trait ConversationStore: Send + Sync {
     /// Replace the task plan, e.g. when the user sets or clears a goal.
     fn replace_plan(&mut self, plan: &TaskPlan) -> Result<()>;
     fn record_runtime_input(&mut self, input: &Value) -> Result<()>;
+    /// ターンの途中で利用者が言ったこと。モデル用の履歴では内部の入力と同じ
+    /// 扱いで、原文履歴は利用者の発言（`original`）と内部の知らせ（`runtime`）を
+    /// 分けて残す。
+    fn record_interjection(
+        &mut self,
+        input: &Value,
+        _original: &Value,
+        _runtime: &Value,
+    ) -> Result<()> {
+        self.record_runtime_input(input)
+    }
     fn record_usage(&mut self, delta: &UsageSummary) -> Result<()>;
     /// Replace the history with a compacted window. Returns the record as
     /// stored, e.g. with the name of an archive of the previous history.
