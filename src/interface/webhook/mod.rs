@@ -20,6 +20,7 @@ pub use settings::WebhookSettings;
 
 use crate::{
     application::{
+        agent::ModelTarget,
         agent::{AgentResult, RunRequest},
         approval::DenyApproval,
         automation::{Admission, AutomationRegistry, PostAuthentication, PostedRequest, Rejection},
@@ -131,9 +132,7 @@ struct WebhookState {
     /// The tools and stores every job's agent shares.
     harness: Harness,
     config: AppConfig,
-    /// The client of the default provider (`AppConfig::default_provider`).
-    client: Arc<dyn ResponsesApi>,
-    /// Clients of the other providers that runs and roles use.
+    /// Clients of the providers that runs and roles use.
     connections: Connections,
     /// MCP connections shared by every job.
     mcp: Arc<dyn McpGateway>,
@@ -159,10 +158,11 @@ struct WebhookState {
 ///
 /// Every job shares `mcp`. The caller owns it and shuts it down after this
 /// returns. `[automation]` can use the kinds of sources and notifiers in
-/// `automation`.
+/// `automation`. `client`, when given, is used for the provider of `[agent]`
+/// in place of one connected from the config.
 pub async fn serve(
     config: AppConfig,
-    client: impl ResponsesApi + 'static,
+    client: Option<Arc<dyn ResponsesApi>>,
     mcp: Arc<dyn McpGateway>,
     registry: ToolRegistry,
     automation: AutomationRegistry,
@@ -197,16 +197,22 @@ pub async fn serve(
     }
 
     // Connect to every provider a run uses up front, so a missing login or
-    // API key fails at startup instead of in a job. A run whose provider or
-    // model is disabled fails in its jobs; a role whose model cannot be used
-    // is warned about and goes without it.
-    let client: Arc<dyn ResponsesApi> = Arc::new(client);
+    // API key fails at startup instead of in a job. A run without a usable
+    // choice (its provider or model is disabled, or none is chosen) fails in
+    // its jobs, and says so here; a role whose model cannot be used is warned
+    // about and goes without it.
     let mut connections = Connections::default();
-    connections.insert(config.default_provider(), Arc::clone(&client));
+    if let (Some(client), Some(provider)) = (client, config.default_provider()) {
+        connections.insert(provider, client);
+    }
     for (label, run) in config.runs() {
         let base = [ModelRequest::from(run)];
-        let Ok(selection) = config.select_model(&base) else {
-            continue;
+        let selection = match config.select_model(&base) {
+            Ok(selection) => selection,
+            Err(error) => {
+                eprintln!("warning: jobs of {label} will fail: {error:#}");
+                continue;
+            }
         };
         RunModels::resolve(&config, &base, &selection, &mut connections)
             .with_context(|| format!("failed to connect the providers of {label}"))?;
@@ -221,10 +227,8 @@ pub async fn serve(
         );
     }
     let automation = if config.automation.is_enabled() {
-        let selection = config.select_model(&[])?;
-        let models = RunModels::resolve(&config, &[], &selection, &mut connections)
-            .context("failed to connect the provider of the triage model")?;
-        let automation = Automation::from_config(&config, &automation_registry, models.triage)?;
+        let triage = triage_model(&config, &mut connections)?;
+        let automation = Automation::from_config(&config, &automation_registry, triage)?;
         println!(
             "ano automation: {} sources, {} rules; state in {}",
             automation.settings.sources.len(),
@@ -240,7 +244,6 @@ pub async fn serve(
         job_slots: Arc::new(Semaphore::new(webhook.max_concurrent_jobs)),
         mcp,
         config,
-        client,
         connections,
         jobs: RwLock::new(HashMap::new()),
         shutdown: watch::channel(false).0,
@@ -267,6 +270,42 @@ pub async fn serve(
         .context("webhook server stopped unexpectedly");
     shutdown_jobs(&state).await;
     served
+}
+
+/// The model that triages events: that of `[agent.roles]`, over the model of
+/// `[agent]` where it names one. Only rules that leave the action to the
+/// triage need it: without any, one that cannot be used is no reason not to
+/// start.
+fn triage_model(config: &AppConfig, connections: &mut Connections) -> Result<ModelTarget> {
+    let needed = config
+        .automation
+        .rules
+        .iter()
+        .any(|rule| rule.choices().len() > 1);
+    match connect_triage_model(config, connections) {
+        Err(error) if !needed => Ok(ModelTarget::unusable(format!("{error:#}"))),
+        connected => connected,
+    }
+}
+
+fn connect_triage_model(config: &AppConfig, connections: &mut Connections) -> Result<ModelTarget> {
+    let roles = &config.agent.roles;
+    let role = roles.triage.as_ref().or(roles.approval.as_ref());
+    if let Some(preset) = role.filter(|_| config.agent.settings.model.is_empty()) {
+        let base = [ModelRequest::preset(preset)];
+        let selection = config
+            .select_model(&base)
+            .context("invalid preset of the triage model")?;
+        return Ok(RunModels::resolve(config, &base, &selection, connections)
+            .context("failed to connect the provider of the triage model")?
+            .main);
+    }
+    let selection = config
+        .select_model(&[])
+        .context("the triage of events needs a model")?;
+    Ok(RunModels::resolve(config, &[], &selection, connections)
+        .context("failed to connect the provider of the triage model")?
+        .triage)
 }
 
 fn router(state: Arc<WebhookState>) -> Router {
@@ -749,8 +788,6 @@ async fn execute_job(
     let base = [ModelRequest::from(&spec.run)];
     let selection = profile.choose_model(&state.config, &base)?;
     let mut connections = state.connections.clone();
-    // The default provider's client, which `serve` was given.
-    connections.insert(state.config.default_provider(), Arc::clone(&state.client));
     let models = RunModels::resolve(&state.config, &base, &selection, &mut connections)?;
     let harness = state.harness.clone();
     let profile = tokio::task::spawn_blocking(move || {

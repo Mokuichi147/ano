@@ -62,6 +62,9 @@ async fn main() -> Result<()> {
         OpenAiClient::from_env()?,
         // The instructions of the built-in tools, as `ano` uses by default.
         AgentSettings {
+            // There is no default: name one your endpoint offers.
+            model: std::env::var("OPENAI_MODEL")
+                .map_err(|_| anyhow::anyhow!("set OPENAI_MODEL to the model to use"))?,
             instructions: DEFAULT_INSTRUCTIONS.to_string(),
             ..AgentSettings::default()
         },

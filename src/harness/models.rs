@@ -13,7 +13,9 @@ use crate::{
         openai::create_client,
     },
 };
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
+use async_trait::async_trait;
+use serde_json::Value;
 use std::{collections::HashMap, sync::Arc};
 
 /// The client of the provider `name`. When the provider lists `fallback`
@@ -86,6 +88,37 @@ impl Connections {
         let client = connect_provider(config, name)?;
         self.insert(name, Arc::clone(&client));
         Ok(client)
+    }
+}
+
+/// Stands for a model that was not chosen, where nothing is known to need
+/// it: a request fails, saying why.
+struct Unusable(String);
+
+#[async_trait]
+impl ResponsesApi for Unusable {
+    fn base_url(&self) -> &str {
+        ""
+    }
+
+    async fn create_response(&self, _payload: &Value) -> Result<Value> {
+        Err(anyhow!("{}", self.0))
+    }
+
+    async fn compact_response(&self, _payload: &Value) -> Result<Value> {
+        Err(anyhow!("{}", self.0))
+    }
+}
+
+impl ModelTarget {
+    /// A model whose every request fails with `problem`.
+    pub(crate) fn unusable(problem: String) -> Self {
+        Self {
+            client: Arc::new(Unusable(problem)),
+            model: String::new(),
+            reasoning_effort: None,
+            context_window: None,
+        }
     }
 }
 

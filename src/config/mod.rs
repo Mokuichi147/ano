@@ -128,9 +128,8 @@ fn config_path_is_missing(path: &Path) -> bool {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AppConfig {
-    pub api: ApiSettings,
-    /// `api`（`[providers.api]`、旧表記は `[api]`）以外の名前付き接続先。`--provider`・自動化のルールの `run` の
-    /// `provider`・`ano chat` の `/provider` で選ぶ。
+    /// 名前付きの接続先。名前は自由で、特別な名前は無い。`[models]` の
+    /// `provider`・`--provider`・自動化のルールの `run` などで選ぶ。
     pub providers: BTreeMap<String, ProviderSettings>,
     /// 接続先・モデル・推論の強さの名前付きの組。`--preset`・自動化のルールの
     /// `run` の `preset`・`ano chat` の `/preset`・`[agent.roles]` で選ぶ。
@@ -179,7 +178,6 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         let mut config = Self {
-            api: Default::default(),
             providers: Default::default(),
             presets: Default::default(),
             models: Default::default(),
@@ -254,9 +252,6 @@ impl AppConfig {
     /// the config file's `directory`. A stdio `command` is only expanded:
     /// bare names such as `node` are still looked up on `PATH`.
     fn resolve_paths(&mut self, directory: &Path, home: Option<&Path>) -> Result<()> {
-        if let Some(path) = &mut self.api.chatgpt_auth_file {
-            *path = resolve_path(path, directory, home).context("invalid api.chatgpt_auth_file")?;
-        }
         for (name, provider) in &mut self.providers {
             if let Some(path) = &mut provider.chatgpt_auth_file {
                 *path = resolve_path(path, directory, home)
@@ -341,10 +336,9 @@ impl AppConfig {
     }
 
     pub fn parse(text: &str) -> Result<Self> {
-        let text = migrate::settle_model_choice_text(text)?;
-        let mut table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
+        let text = migrate::settle_text(text)?;
+        let table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
         reject_environments(&table)?;
-        settle_api_provider(&mut table)?;
         let mut config: Self = table.clone().try_into().context("failed to parse TOML")?;
         config.settle_features(|section| {
             table
@@ -353,7 +347,6 @@ impl AppConfig {
                 .and_then(toml::Value::as_bool)
                 == Some(true)
         })?;
-        config.api.apply_wire_api_defaults();
         config.settle_models()?;
         config.validate()?;
         Ok(config)
@@ -379,11 +372,12 @@ impl AppConfig {
         Ok(())
     }
 
-    /// The defaults with every optional feature off, for tests that must not
+    /// The defaults with a model and every optional feature off, for tests that must not
     /// read or write the user's data directory.
     #[cfg(test)]
     pub(crate) fn without_features() -> Self {
         let mut config = Self::default();
+        config.agent.settings.model = "test-model".into();
         config.history.enabled = false;
         config.skills.enabled = false;
         config.character.enabled = false;
@@ -406,12 +400,6 @@ impl AppConfig {
         }
         if self.events.enabled && !self.history.enabled {
             bail!("[events] keeps events in chronotope; set [history] enabled = true");
-        }
-        if self.api.timeout_secs == 0 {
-            bail!("api.timeout_secs must be greater than zero");
-        }
-        if self.api.context_window == Some(0) {
-            bail!("api.context_window must be greater than zero");
         }
         for (name, provider) in &self.providers {
             validate_provider(name, provider)
@@ -444,10 +432,7 @@ impl AppConfig {
         }
         for name in self.provider_names() {
             let settings = self.provider_settings(name)?;
-            let table = match name {
-                API_PROVIDER => API_PROVIDER.to_string(),
-                _ => format!("providers.{name}"),
-            };
+            let table = format!("providers.{name}");
             for rule in settings
                 .disabled_models
                 .iter()
@@ -550,46 +535,30 @@ impl AppConfig {
         )
     }
 
-    /// Names of every provider, `api` (`[api]`) first.
+    /// Names of the providers in the file.
     pub fn provider_names(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(API_PROVIDER).chain(self.providers.keys().map(String::as_str))
+        self.providers.keys().map(String::as_str)
     }
 
-    /// Names of the providers to show: `api` only while it is the default
-    /// provider or something refers to it, so an unused `[api]` never
-    /// appears beside the configured providers.
-    pub fn listed_provider_names(&self) -> impl Iterator<Item = &str> {
-        let api_in_use = self.default_provider() == API_PROVIDER
-            || self
-                .presets
-                .values()
-                .any(|preset| preset.provider.as_deref() == Some(API_PROVIDER))
-            || self
-                .runs()
-                .any(|(_, run)| run.provider.as_deref() == Some(API_PROVIDER))
-            || self
-                .providers
-                .values()
-                .any(|provider| provider.fallback.iter().any(|name| name == API_PROVIDER));
-        self.provider_names()
-            .filter(move |name| api_in_use || *name != API_PROVIDER)
-    }
-
-    /// The connection settings of the provider `name`; `api` is `[api]`.
+    /// The connection settings of the provider `name`: one of the file, or
+    /// [`ENV_PROVIDER`] while the file has none.
     pub fn provider_settings(&self, name: &str) -> Result<ApiSettings> {
-        if name == API_PROVIDER {
-            return Ok(self.api.clone());
+        if let Some(provider) = self.providers.get(name) {
+            return Ok(provider.api_settings());
         }
-        match self.providers.get(name) {
-            Some(provider) => Ok(provider.api_settings(&self.api)),
-            None => bail!(
-                "unknown provider '{name}'; choose one of: {}",
-                self.provider_names().collect::<Vec<_>>().join(", ")
-            ),
+        if self.providers.is_empty() {
+            if name == ENV_PROVIDER {
+                return Ok(ApiSettings::default());
+            }
+            bail!("unknown provider '{name}'; add it with `ano provider add {name}`");
         }
+        bail!(
+            "unknown provider '{name}'; choose one of: {}",
+            self.provider_names().collect::<Vec<_>>().join(", ")
+        )
     }
 
-    /// Whether the provider `name` may be used. `api` always may.
+    /// Whether the provider `name` may be used.
     pub fn provider_enabled(&self, name: &str) -> bool {
         self.providers
             .get(name)
@@ -598,12 +567,12 @@ impl AppConfig {
 
     /// The model of `[agent]` when it runs on the provider `name`.
     fn agent_model_on(&self, name: &str) -> Option<&str> {
+        if self.default_provider() != Some(name) {
+            return None;
+        }
         match self.agent_preset() {
-            Some(preset) => preset
-                .model
-                .as_deref()
-                .filter(|_| preset.provider.as_deref().unwrap_or(API_PROVIDER) == name),
-            None => (name == API_PROVIDER).then_some(self.agent.settings.model.as_str()),
+            Some(preset) => preset.model.as_deref(),
+            None => Some(&self.agent.settings.model),
         }
     }
 
@@ -692,34 +661,11 @@ fn reject_environments(table: &toml::Table) -> Result<()> {
     Ok(())
 }
 
-/// The name of the provider runs use unless another is chosen. It is
-/// `[providers.api]` in the file, or `[api]`, its earlier spelling.
-pub const API_PROVIDER: &str = "api";
-
-/// Keys of other providers that `api` does not take: it cannot be turned off.
-pub(crate) const NOT_OF_API: &[&str] = &["enabled"];
-
-/// Read `[providers.api]` as `[api]`, the table the settings are parsed
-/// from. A file may use either spelling, not both.
-fn settle_api_provider(table: &mut toml::Table) -> Result<()> {
-    let Some(api) = table
-        .get_mut("providers")
-        .and_then(toml::Value::as_table_mut)
-        .and_then(|providers| providers.remove(API_PROVIDER))
-    else {
-        return Ok(());
-    };
-    if table.contains_key("api") {
-        bail!("[api] and [providers.{API_PROVIDER}] are the same provider; keep one of them");
-    }
-    for key in NOT_OF_API {
-        if api.get(key).is_some() {
-            bail!("providers.{API_PROVIDER}.{key} is not a setting: the '{API_PROVIDER}' provider cannot be disabled");
-        }
-    }
-    table.insert("api".into(), api);
-    Ok(())
-}
+/// The provider there is while the file has none: the OpenAI API, or the
+/// server of `OPENAI_BASE_URL`, with the key of `OPENAI_API_KEY`. It lets
+/// `ano run --model NAME` work without a config file, is not listed, and is
+/// gone once a provider is added.
+pub const ENV_PROVIDER: &str = "openai";
 
 /// Names of providers and presets: ASCII letters, digits, '-', '_', and '.'.
 fn validate_name(name: &str) -> Result<()> {
@@ -734,9 +680,6 @@ fn validate_name(name: &str) -> Result<()> {
 }
 
 fn validate_provider(name: &str, provider: &ProviderSettings) -> Result<()> {
-    if name == API_PROVIDER {
-        bail!("'{API_PROVIDER}' is the provider that is always there");
-    }
     validate_name(name).context("invalid provider name")?;
     if provider.timeout_secs == Some(0) {
         bail!("timeout_secs must be greater than zero");

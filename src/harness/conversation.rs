@@ -336,7 +336,9 @@ mod tests {
     /// A conversation whose model is never reached: the turns of these
     /// tests are cancelled before they run.
     fn turns() -> Turns {
-        let config = AppConfig::parse("[api]\nbase_url = 'http://127.0.0.1:9/v1'").unwrap();
+        let config =
+            AppConfig::parse("[agent]\nmodel = 'm'\n[api]\nbase_url = 'http://127.0.0.1:9/v1'")
+                .unwrap();
         let agent = Agent::new(
             OpenAiClient::new("", "http://127.0.0.1:9/v1"),
             Default::default(),

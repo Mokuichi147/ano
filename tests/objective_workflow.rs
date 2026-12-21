@@ -62,7 +62,7 @@ async fn runs_see_objectives_and_track_progress() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[objectives]\nenabled = true\ndir = 'objectives'\n",
+        "[agent]\nmodel = 'test-model'\n[objectives]\nenabled = true\ndir = 'objectives'\n",
     )
     .unwrap();
     let added = ano(directory.path())
@@ -189,7 +189,7 @@ async fn disabled_objectives_stay_out_of_runs() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[objectives]\ndir = 'objectives'\n",
+        "[agent]\nmodel = 'test-model'\n[objectives]\ndir = 'objectives'\n",
     )
     .unwrap();
     let added = ano(directory.path())
@@ -200,7 +200,7 @@ async fn disabled_objectives_stay_out_of_runs() {
     assert!(added.status.success());
     std::fs::write(
         directory.path().join("config.toml"),
-        "[objectives]\nenabled = false\ndir = 'objectives'\n",
+        "[agent]\nmodel = 'test-model'\n[objectives]\nenabled = false\ndir = 'objectives'\n",
     )
     .unwrap();
     let output = tokio::time::timeout(

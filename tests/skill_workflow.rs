@@ -76,7 +76,7 @@ async fn runs_read_listed_skills_and_save_approved_improvements() {
     );
     std::fs::write(
         directory.path().join("config.toml"),
-        "[skills]\nenabled = true\ndir = 'skills'\n",
+        "[agent]\nmodel = 'test-model'\n[skills]\nenabled = true\ndir = 'skills'\n",
     )
     .unwrap();
 
@@ -176,7 +176,7 @@ async fn chat_skill_command_asks_the_model_to_save_what_worked() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[skills]\nenabled = true\ndir = 'skills'\n",
+        "[agent]\nmodel = 'test-model'\n[skills]\nenabled = true\ndir = 'skills'\n",
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ano"))

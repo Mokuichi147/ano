@@ -138,7 +138,7 @@ async fn pushes_need_a_review_of_the_files_as_they_are() {
     git(&work, &["config", "user.email", "test@example.com"]).await;
     std::fs::write(
         root.join("agent.toml"),
-        "[api]\nmax_retries = 0\n[agent]\nmax_tool_rounds = 12\n",
+        "[api]\nmax_retries = 0\n[agent]\nmodel = 'test-model'\nmax_tool_rounds = 12\n",
     )
     .unwrap();
 

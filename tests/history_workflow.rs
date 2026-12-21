@@ -164,7 +164,7 @@ async fn real_history_cli_round_trip_compaction_restart_and_offline_retry() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    std::fs::write(root.path().join("config.toml"),format!("[api]\nmax_retries=0\n[history]\nenabled=true\nmode='server'\nbase_url='{endpoint}'\ndata_dir='history'\ntimeout_secs=1\n")).unwrap();
+    std::fs::write(root.path().join("config.toml"),format!("[agent]\nmodel = 'test-model'\n[api]\nmax_retries=0\n[history]\nenabled=true\nmode='server'\nbase_url='{endpoint}'\ndata_dir='history'\ntimeout_secs=1\n")).unwrap();
     let output = cli(
         root.path(),
         &model,

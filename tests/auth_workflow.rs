@@ -25,7 +25,7 @@ fn auth_status_and_logout_use_config_relative_path_without_api_credentials() {
     std::fs::create_dir(root.join("settings")).unwrap();
     std::fs::write(
         root.join("settings/ano.toml"),
-        "[api]\nauth = 'chatgpt'\nchatgpt_auth_file = 'auth.json'\n",
+        "[agent]\nmodel = 'm'\n[api]\nauth = 'chatgpt'\nchatgpt_auth_file = 'auth.json'\n",
     )
     .unwrap();
     let missing = run(root, &["auth", "status", "--json"]);
@@ -66,7 +66,7 @@ fn auth_status_and_logout_use_config_relative_path_without_api_credentials() {
 #[test]
 fn config_keeps_api_key_auth_as_the_default_and_rejects_unknown_modes() {
     let settings = ano::AppConfig::parse("[api]\nstream = false").unwrap();
-    assert_eq!(settings.api.auth, ano::ApiAuth::ApiKey);
-    assert!(!settings.api.stream);
+    assert_eq!(settings.providers["api"].auth, ano::ApiAuth::ApiKey);
+    assert_eq!(settings.providers["api"].stream, Some(false));
     assert!(ano::AppConfig::parse("[api]\nauth = 'unknown'").is_err());
 }

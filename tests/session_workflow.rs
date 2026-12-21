@@ -96,7 +96,7 @@ async fn workflow(fail_after_check: bool) {
             .into_owned(),
     );
     std::fs::write(directory.path().join("agent.toml"), format!(
-        "[api]\nmax_retries = 0\n[agent]\nmax_tool_rounds = 8\n[users.default]\nallowed_tools = ['workspace_*']\n[checks.validate]\nprogram = {executable}\nargs = ['--exact','check_edited_file_fixture','--ignored','--nocapture']\ntimeout_secs = 5\n"
+        "[api]\nmax_retries = 0\n[agent]\nmodel = 'test-model'\nmax_tool_rounds = 8\n[users.default]\nallowed_tools = ['workspace_*']\n[checks.validate]\nprogram = {executable}\nargs = ['--exact','check_edited_file_fixture','--ignored','--nocapture']\ntimeout_secs = 5\n"
     )).unwrap();
     let first = run_cli(directory.path(), &endpoint, "read, edit, and verify", false).await;
     assert_eq!(

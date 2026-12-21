@@ -62,7 +62,7 @@ async fn runs_build_spaces_and_load_the_tool_that_refreshes_them() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[spaces]\nenabled = true\ndir = 'spaces'\n",
+        "[agent]\nmodel = 'test-model'\n[spaces]\nenabled = true\ndir = 'spaces'\n",
     )
     .unwrap();
     let output = tokio::time::timeout(

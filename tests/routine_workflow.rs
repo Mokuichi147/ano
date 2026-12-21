@@ -57,7 +57,7 @@ async fn runs_set_up_routines_that_later_runs_see() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[routines]\nenabled = true\ndir = 'routines'\n",
+        "[agent]\nmodel = 'test-model'\n[routines]\nenabled = true\ndir = 'routines'\n",
     )
     .unwrap();
     let run = |prompt: &'static str| {
@@ -138,7 +138,7 @@ async fn the_command_line_refuses_times_it_cannot_read() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[routines]\ndir = 'routines'\n",
+        "[agent]\nmodel = 'test-model'\n[routines]\ndir = 'routines'\n",
     )
     .unwrap();
     for args in [

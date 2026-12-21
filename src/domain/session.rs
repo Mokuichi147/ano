@@ -75,7 +75,7 @@ pub enum SessionStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelChoice {
-    /// `[providers]` の名前。`api` は `[providers.api]`。
+    /// `[providers]` の名前。
     pub provider: String,
     pub model: String,
     /// 推論の強さ。`None` はモデルの既定値。

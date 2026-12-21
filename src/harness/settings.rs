@@ -165,7 +165,7 @@ impl From<AgentTable> for AgentConfig {
 
 impl AgentConfig {
     pub fn validate(&self) -> Result<()> {
-        self.settings.validate()?;
+        self.settings.validate_limits()?;
         for name in &self.project_instructions {
             let path = Path::new(name);
             if name.is_empty()

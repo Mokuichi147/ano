@@ -15,11 +15,14 @@ ano auth login
 `config.toml` の該当セクションを設定します。
 
 ```toml
-[providers.api]
+[providers.chatgpt]
 auth = "chatgpt"
 
-[agent]
 # 契約プランで利用できるモデルを指定してください。
+[models."gpt-6-sol"]
+provider = "chatgpt"
+
+[agent]
 model = "gpt-6-sol"
 ```
 
@@ -50,10 +53,10 @@ ano --config ./my-config.toml auth status --json
 
 以前の版の保存先 `~/.ano/auth/chatgpt.json` にだけ認証情報がある場合は、初回の利用時に新しい保存先へ移し、古いファイルを削除します（再ログインは不要です）。`ano auth logout` は古い保存先に残ったコピーも削除します。`chatgpt_auth_file` を指定した場合は移行しません。
 
-必要なら `[providers.api]` の `chatgpt_auth_file` で変更できます。相対パスは設定ファイルがあるディレクトリを基準に解決し、先頭の `~` はホームディレクトリへ展開します。
+必要なら 接続先の `chatgpt_auth_file` で変更できます。相対パスは設定ファイルがあるディレクトリを基準に解決し、先頭の `~` はホームディレクトリへ展開します。
 
 ```toml
-[providers.api]
+[providers.chatgpt]
 auth = "chatgpt"
 chatgpt_auth_file = "~/secrets/work-chatgpt.json"
 ```
@@ -75,7 +78,7 @@ ano auth logout
 | 項目 | ChatGPT 接続での動作 |
 | --- | --- |
 | API キー | 使用しません。`OPENAI_API_KEY` があっても選択されません |
-| 接続先 | Codex 専用 URL に固定。`base_url` / `OPENAI_BASE_URL` のカスタム指定はエラーにします |
+| 接続先 | Codex 専用 URL に固定。`base_url` の指定はエラーにし、`OPENAI_BASE_URL` には従いません |
 | 会話履歴 | 毎回履歴全体を送信。`store = false`、暗号化された推論情報も再送 |
 | ストリーミング | 通信では常に有効。`api.stream = false` は画面への逐次表示のみを無効化 |
 | 出力設定 | `max_output_tokens`、`temperature`、`top_p` は送信しません |

@@ -58,7 +58,7 @@ async fn auto_mode_reviews_mcp_calls_and_denies_uncertain_ones_without_asking() 
     std::fs::create_dir(directory.path().join(".ano")).unwrap();
     std::fs::write(
         directory.path().join(".ano/config.toml"),
-        "[agent]\napproval_model = 'reviewer-model'\n[[mcp_servers]]\nlabel = 'github'\nurl = 'https://mcp.example.test/mcp'\n[[mcp_servers.tool_catalog]]\nname = 'list_issues'\ndescription = 'List issues'\n[[mcp_servers.tool_catalog]]\nname = 'delete_issue'\ndescription = 'Delete an issue'\n",
+        "[agent]\nmodel = 'test-model'\napproval_model = 'reviewer-model'\n[[mcp_servers]]\nlabel = 'github'\nurl = 'https://mcp.example.test/mcp'\n[[mcp_servers.tool_catalog]]\nname = 'list_issues'\ndescription = 'List issues'\n[[mcp_servers.tool_catalog]]\nname = 'delete_issue'\ndescription = 'Delete an issue'\n",
     )
     .unwrap();
     let output = tokio::time::timeout(
@@ -165,8 +165,9 @@ async fn exec_commands_run_in_the_workspace_after_approval() {
 
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("note.txt"), "from the workspace").unwrap();
-    // The built-in defaults, never the user's config in the OS config directory.
+    // The built-in defaults but for the model, never the user's config in the OS config directory.
     let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), "[agent]\nmodel = 'test-model'\n").unwrap();
     let run = |extra: &'static [&'static str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ano"));
         command.envs(common::isolated_env());

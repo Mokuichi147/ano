@@ -69,8 +69,7 @@ fn default_api_key_env() -> String {
     WireApi::Responses.default_api_key_env().to_string()
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone)]
 pub struct ApiSettings {
     pub auth: ApiAuth,
     /// ChatGPT の認証情報。省略時は OS のデータディレクトリの auth/chatgpt.json。
@@ -86,9 +85,8 @@ pub struct ApiSettings {
     /// Request server-sent events so answers appear while they are generated.
     /// An endpoint that ignores the request and returns JSON still works.
     pub stream: bool,
-    /// `OPENAI_BASE_URL` で `base_url` を上書きするか。`api`（`[providers.api]`、旧表記 `[api]`）だけが従い、
-    /// `[providers.*]` の接続先は環境変数に左右されない。
-    #[serde(skip, default = "yes")]
+    /// `OPENAI_BASE_URL` を `base_url` の代わりに使うか。設定が `base_url` を
+    /// 省略した接続先だけが従う。
     pub use_base_url_env: bool,
     /// Models registered for this provider, for one that does not list its
     /// models (such as a ChatGPT subscription), or to add to its list.
@@ -103,10 +101,6 @@ pub struct ApiSettings {
     /// history is compacted before it grows near this; LM Studio reports it
     /// by itself.
     pub context_window: Option<u64>,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for ApiSettings {
@@ -136,23 +130,9 @@ impl ApiSettings {
     pub fn effective_base_url(&self) -> String {
         std::env::var("OPENAI_BASE_URL")
             .ok()
+            .filter(|url| !url.trim().is_empty())
             .filter(|_| self.use_base_url_env && self.wire_api != WireApi::Anthropic)
             .unwrap_or_else(|| self.base_url.clone())
-    }
-
-    /// `[api]` で `wire_api = "anthropic"` としたとき、省略された接続先と
-    /// API キーの環境変数を Anthropic のものにする。`[api]` の既定値は
-    /// OpenAI のものなので、既定値のままなら省略されたとみなす。
-    pub fn apply_wire_api_defaults(&mut self) {
-        if self.wire_api != WireApi::Anthropic {
-            return;
-        }
-        if self.base_url == OPENAI_BASE_URL {
-            self.base_url = ANTHROPIC_BASE_URL.to_string();
-        }
-        if self.api_key_env == default_api_key_env() {
-            self.api_key_env = WireApi::Anthropic.default_api_key_env().to_string();
-        }
     }
 
     /// The models of this provider that may be used.
@@ -164,8 +144,8 @@ impl ApiSettings {
     }
 }
 
-/// `[providers.NAME]`：`api` 以外の名前付き接続先。省略した通信設定は
-/// `api` から引き継ぎ、接続先そのもの（URL・認証）は引き継がない。
+/// `[providers.NAME]`：名前付きの接続先。省略した項目は組み込みの既定値で、
+/// ほかの接続先からは引き継がない。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderSettings {
@@ -173,11 +153,12 @@ pub struct ProviderSettings {
     pub enabled: bool,
     pub auth: ApiAuth,
     pub chatgpt_auth_file: Option<PathBuf>,
-    /// 省略時は `wire_api` の公式 endpoint（OpenAI か Anthropic）。
+    /// 省略時は `wire_api` の公式 endpoint（OpenAI か Anthropic）。OpenAI の
+    /// 形式で環境変数 `OPENAI_BASE_URL` があれば、その URL。
     pub base_url: Option<String>,
     /// 省略時は `OPENAI_API_KEY`（`wire_api = "anthropic"` なら `ANTHROPIC_API_KEY`）。
     pub api_key_env: Option<String>,
-    /// 省略時は `responses`。接続先ごとの設定で、`[api]` からは引き継がない。
+    /// 省略時は `responses`。
     pub wire_api: WireApi,
     pub timeout_secs: Option<u64>,
     pub max_retries: Option<u32>,
@@ -211,8 +192,9 @@ impl Default for ProviderSettings {
 }
 
 impl ProviderSettings {
-    /// `[api]` の通信設定を引き継いだ、この接続先の設定。
-    pub fn api_settings(&self, base: &ApiSettings) -> ApiSettings {
+    /// 省略した項目を既定値で埋めた、この接続先の設定。
+    pub fn api_settings(&self) -> ApiSettings {
+        let base = ApiSettings::default();
         ApiSettings {
             auth: self.auth,
             chatgpt_auth_file: self.chatgpt_auth_file.clone(),
@@ -228,7 +210,7 @@ impl ProviderSettings {
             timeout_secs: self.timeout_secs.unwrap_or(base.timeout_secs),
             max_retries: self.max_retries.unwrap_or(base.max_retries),
             stream: self.stream.unwrap_or(base.stream),
-            use_base_url_env: false,
+            use_base_url_env: self.base_url.is_none() && self.auth == ApiAuth::ApiKey,
             models: self.models.clone(),
             allowed_models: self.allowed_models.clone(),
             disabled_models: self.disabled_models.clone(),
@@ -713,7 +695,7 @@ fn resolve_api_key(base_url: &str, key_env: &str, value: Option<String>) -> Resu
             "{key_env} is not set; it is required for {base_url}. Create an API key in the Claude Console and set it in the environment or in .env, or set api_key_env to the variable that holds it"
         ),
         None if is_openai_endpoint(base_url) => bail!(
-            "{key_env} is not set; it is required for {base_url}. To use a local or self-hosted model instead, set base_url in the [providers.api] section of config.toml (for example http://127.0.0.1:1234/v1) or the OPENAI_BASE_URL environment variable; .ano/config.toml is read from the current directory, otherwise config.toml from the OS config directory, unless --config is given"
+            "{key_env} is not set; it is required for {base_url}. To use a local or self-hosted model instead, add it with `ano provider add NAME --base-url URL` (for example http://127.0.0.1:1234/v1) or set the OPENAI_BASE_URL environment variable; .ano/config.toml is read from the current directory, otherwise config.toml from the OS config directory, unless --config is given"
         ),
         None => Ok(None),
     }
@@ -762,7 +744,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("OPENAI_API_KEY is not set"));
-        assert!(error.contains("base_url"));
+        assert!(error.contains("--base-url"));
         assert!(resolve_api_key(
             "https://API.OPENAI.COM/v1",
             "OPENAI_API_KEY",

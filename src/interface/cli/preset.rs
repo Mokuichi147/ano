@@ -72,7 +72,7 @@ enum PresetCommand {
 
 #[derive(Debug, Default, Args)]
 struct PresetOptions {
-    /// Provider from [providers] ('api' is the one used unless another is chosen).
+    /// Provider from [providers].
     #[arg(long, value_name = "NAME")]
     provider: Option<String>,
     /// Model on the provider.
@@ -221,7 +221,10 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: PresetArgs
                         bail!("'{DEFAULT_PRESET}' is the model of [agent] itself; name a model of [models]");
                     }
                     config.preset(preset)?;
-                    config.select_model(&[ModelRequest::preset(preset)])?;
+                    // On its own, as `[agent].model` will be.
+                    let mut chosen = config.clone();
+                    chosen.agent.settings.model = preset.clone();
+                    chosen.select_model(&[])?;
                 } else {
                     config.check_preset(preset)?;
                 }
@@ -233,7 +236,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: PresetArgs
                 }
                 (Some(preset), _) => println!("The {key} role now uses '{preset}'."),
                 (None, Role::Default) => {
-                    println!("Runs now use the built-in model unless one is chosen.")
+                    println!("No model is chosen for [agent] now; each run has to choose one.")
                 }
                 (None, _) => println!("The {key} role now uses the main agent's model."),
             }
@@ -304,13 +307,11 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
         bail!("preset '{name}' is not in the config file; add it with `ano preset add {name}`");
     };
 
-    // Those `ano provider list` shows (`api` only while in use), and the current one.
+    // The enabled ones, and the current one.
     let providers: Vec<String> = config
         .provider_names()
         .filter(|provider| {
-            let listed = config.listed_provider_names().any(|name| name == *provider)
-                && config.provider_enabled(provider);
-            listed || current.provider.as_deref() == Some(*provider)
+            config.provider_enabled(provider) || current.provider.as_deref() == Some(*provider)
         })
         .map(str::to_string)
         .collect();
@@ -326,27 +327,31 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
 
     // The models the chosen provider offers and enables, and the current one.
     // Without a provider of its own, the preset usually runs on that of
-    // [agent], so its models are offered.
-    let listed = provider
-        .clone()
-        .unwrap_or_else(|| config.default_provider().to_string());
-    let unset_model = match config
-        .provider_model(&listed)
-        .filter(|_| provider.is_some())
+    // [agent], so its models are offered; there may be none.
+    let listed = config
+        .provider_or_default(provider.as_deref())
+        .ok()
+        .map(str::to_string);
+    let unset_model = match provider
+        .as_deref()
+        .and_then(|provider| config.provider_model(provider))
     {
         Some(model) => format!("(not set: the model registered for the provider, {model})"),
         None => "(not set: keep the model chosen under the preset)".to_string(),
     };
-    let settings = config.provider_settings(&listed)?;
-    let mut models = match known_models(&settings).await {
-        Ok(known) => known.names,
-        Err(error) => {
-            eprintln!("warning: could not list the models of '{listed}': {error:#}");
-            settings.models.clone()
-        }
-    };
-    let filter = settings.model_filter();
-    models.retain(|model| filter.is_enabled(model));
+    let mut models = Vec::new();
+    if let Some(listed) = &listed {
+        let settings = config.provider_settings(listed)?;
+        models = match known_models(&settings).await {
+            Ok(known) => known.names,
+            Err(error) => {
+                eprintln!("warning: could not list the models of '{listed}': {error:#}");
+                settings.models.clone()
+            }
+        };
+        let filter = settings.model_filter();
+        models.retain(|model| filter.is_enabled(model));
+    }
     if let Some(model) = &current.model {
         if !models.contains(model) {
             models.insert(0, model.clone());
@@ -355,7 +360,10 @@ async fn edit(config: &AppConfig, config_path: &Path, name: Option<String>) -> R
     const OTHER_MODEL: &str = "(enter another model name)";
     models.push(OTHER_MODEL.to_string());
     let Some(mut model) = choose(
-        &format!("Model (listed from provider '{listed}')"),
+        &match &listed {
+            Some(listed) => format!("Model (listed from provider '{listed}')"),
+            None => "Model".to_string(),
+        },
         &unset_model,
         &models,
         current.model.as_deref(),
@@ -618,7 +626,7 @@ mod tests {
 
         let config = preset(&path, &["role", "default", "quick"]).await.unwrap();
         assert_eq!(config.agent.settings.model, "quick");
-        assert_eq!(config.default_provider(), "lan");
+        assert_eq!(config.default_provider(), Some("lan"));
         let selection = config.select_model(&[]).unwrap();
         assert_eq!(selection.choice.model, "qwen-4b");
         assert_eq!(selection.choice.reasoning_effort.as_deref(), Some("low"));

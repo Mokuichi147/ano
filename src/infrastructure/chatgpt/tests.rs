@@ -130,7 +130,7 @@ async fn subscription_runs_tools_with_full_history_without_a_session() {
     let client = Arc::new(fixture.client.clone());
     let agent = Agent::new(
         client,
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -281,7 +281,7 @@ async fn saved_conversation_replays_prior_turns_and_compacts_by_summary() {
     .await;
     let agent = Agent::new(
         fixture.client.clone(),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![])),
         ToolRegistry::new(),
         UserPolicy::default(),

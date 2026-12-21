@@ -32,9 +32,10 @@ pub(super) async fn list_models(
         Err(response) => return response,
     };
     let config = saved.as_ref().unwrap_or(&state.config);
-    let provider = query
-        .provider
-        .unwrap_or_else(|| config.default_provider().to_string());
+    let provider = match config.provider_or_default(query.provider.as_deref()) {
+        Ok(provider) => provider.to_string(),
+        Err(error) => return error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+    };
     let listed = match connect_provider(config, &provider) {
         Ok(client) => client.list_models().await,
         Err(error) => Err(error),

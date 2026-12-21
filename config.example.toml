@@ -7,8 +7,8 @@
 #   Windows: %APPDATA%\ano\config）。別の場所のファイルは --config で指定します。
 
 # 接続先：どこへどうつなぐか。どのモデルを使うかは [models] と [agent] で決めます。
-# api は、[models] に登録していないモデルを動かす接続先です。
-[providers.api]
+# 名前は自由で、いくつでも足せます。
+[providers.openai]
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"   # API キーを入れた環境変数の名前（キーそのものは書きません）
 # auth = "chatgpt"               # ChatGPT の利用枠を使う（先に `ano auth login`）
@@ -21,12 +21,15 @@ api_key_env = "OPENAI_API_KEY"   # API キーを入れた環境変数の名前�
 
 # 使うモデルと、その接続先・推論の強さ。[agent] や ano web の選択欄、--preset で、この名前で選びます。
 # 同じモデルを接続先ごとに登録するときは、名前を "モデル名@接続先" にします。
+[models."gpt-6-astra"]
+provider = "openai"
+
 # [models."qwen/qwen3-4b"]
 # provider = "lan"
 # reasoning_effort = "low"
 
 [agent]
-model = "gpt-6-astra"            # 使うモデル（[models] の名前。登録に無い名前は接続先 api のモデル）
+model = "gpt-6-astra"            # 使うモデル（[models] の名前）
 # approval_mode = "auto"         # 承認の答え方: ask / auto / allow / deny
 
 # 役割ごとのモデル（[models] の名前）。書かない役割はメインと同じモデルで動きます。

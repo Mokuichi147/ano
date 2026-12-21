@@ -12,10 +12,6 @@ pub const REASONING_EFFORTS: &[&str] = &[
 /// Values accepted for `reasoning.summary`.
 pub const REASONING_SUMMARIES: &[&str] = &["auto", "concise", "detailed"];
 
-fn default_model() -> String {
-    "gpt-6-astra".to_string()
-}
-
 /// The default instructions of the run loop, which knows no particular
 /// tools besides its own: a harness gives its runs instructions for its
 /// tools (see `harness::instructions::DEFAULT_INSTRUCTIONS`).
@@ -26,6 +22,8 @@ fn default_instructions() -> String {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentSettings {
+    /// The model of a run. Empty until one is chosen: ano has no model of its
+    /// own to fall back to, since which ones there are depends on the providers.
     pub model: String,
     pub instructions: String,
     pub max_tool_rounds: usize,
@@ -75,7 +73,7 @@ pub fn validate_reasoning_effort(field: &str, effort: &str) -> Result<()> {
 impl Default for AgentSettings {
     fn default() -> Self {
         Self {
-            model: default_model(),
+            model: String::new(),
             instructions: default_instructions(),
             max_tool_rounds: 100,
             tool_discovery_limit: 12,
@@ -105,7 +103,19 @@ impl AgentSettings {
         }
     }
 
+    /// Whether a run can start with these settings.
     pub fn validate(&self) -> Result<()> {
+        if self.model.trim().is_empty() {
+            bail!("agent.model must not be empty");
+        }
+        self.validate_limits()
+    }
+
+    /// Everything but the model, which a config file may leave unchosen.
+    pub fn validate_limits(&self) -> Result<()> {
+        if !self.model.is_empty() && self.model.trim().is_empty() {
+            bail!("agent.model must not be blank");
+        }
         if self
             .compact_threshold_bytes
             .is_some_and(|value| !(1024..=16 * 1024 * 1024).contains(&value))
@@ -114,9 +124,6 @@ impl AgentSettings {
         }
         if self.max_total_tokens == Some(0) {
             bail!("agent.max_total_tokens must be greater than zero");
-        }
-        if self.model.trim().is_empty() {
-            bail!("agent.model must not be empty");
         }
         if self.max_output_tokens == Some(0) {
             bail!("agent.max_output_tokens must be greater than zero");
@@ -169,5 +176,16 @@ impl AgentSettings {
             reasoning.insert("summary".into(), summary.clone().into());
         }
         Some(reasoning.into())
+    }
+}
+
+#[cfg(test)]
+impl AgentSettings {
+    /// The defaults with a model, for tests that run the agent.
+    pub(crate) fn with_test_model() -> Self {
+        Self {
+            model: "test-model".into(),
+            ..Self::default()
+        }
     }
 }

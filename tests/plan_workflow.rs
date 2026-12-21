@@ -46,7 +46,7 @@ async fn unfinished_plans_continue_within_budget_and_resume_across_cli_processes
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("agent.toml"),
-        "[agent]\nmax_tool_rounds=3\n",
+        "[agent]\nmodel = 'test-model'\nmax_tool_rounds=3\n",
     )
     .unwrap();
     let run = |prompt: &'static str| {
@@ -153,8 +153,9 @@ async fn run_with_a_goal_reports_verified_criteria() {
     let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
-    // The built-in defaults, never the user's config in the OS config directory.
+    // The built-in defaults but for the model, never the user's config in the OS config directory.
     let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), "[agent]\nmodel = 'test-model'\n").unwrap();
     let ano = |arguments: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ano"));
         command.envs(common::isolated_env());
