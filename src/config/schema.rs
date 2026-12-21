@@ -332,7 +332,7 @@ const MCP_SERVER: &[Field] = &[
     field(
         "oauth",
         "OAuth",
-        "先に ano mcp login で認証します",
+        "アプリは下の「OAuth でログイン」、ほかは ano mcp login で認証します",
         Kind::Bool,
     ),
     detail(

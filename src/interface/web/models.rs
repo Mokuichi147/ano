@@ -1,9 +1,7 @@
 //! The models a provider offers, for registering one in a form.
 
-use super::{error_response, WebState};
-use crate::{
-    config::AppConfig, harness::models::connect_provider, infrastructure::mcp::redact_urls,
-};
+use super::{error_response, saved_config, WebState};
+use crate::{harness::models::connect_provider, infrastructure::mcp::redact_urls};
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -29,19 +27,9 @@ pub(super) async fn list_models(
     State(state): State<Arc<WebState>>,
     Query(query): Query<ModelsQuery>,
 ) -> Response {
-    let path = state.config_path.clone();
-    let saved = match tokio::task::spawn_blocking(move || {
-        path.exists().then(|| AppConfig::load(&path)).transpose()
-    })
-    .await
-    {
-        Ok(Ok(saved)) => saved,
-        Ok(Err(error)) => {
-            return error_response(StatusCode::CONFLICT, &format!("{error:#}"));
-        }
-        Err(_) => {
-            return error_response(StatusCode::INTERNAL_SERVER_ERROR, "reading settings failed")
-        }
+    let saved = match saved_config(&state).await {
+        Ok(saved) => saved,
+        Err(response) => return response,
     };
     let config = saved.as_ref().unwrap_or(&state.config);
     let provider = query

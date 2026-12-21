@@ -13,6 +13,7 @@ mod approval;
 mod embedded;
 mod events;
 mod markdown;
+mod mcp_login;
 mod models;
 mod saved;
 mod session;
@@ -25,6 +26,7 @@ use crate::{
     config::{AppConfig, DEFAULT_PRESET},
     domain::approval::ApprovalMode,
     harness::Harness,
+    infrastructure::mcp_oauth::OAuthStore,
 };
 use access::Access;
 use anyhow::{bail, Context, Result};
@@ -138,6 +140,10 @@ struct WebState {
     restarting: std::sync::atomic::AtomicBool,
     /// Differs at every start, so the page can tell that a restart is done.
     instance: String,
+    /// The OAuth login to an MCP server that the settings page started.
+    mcp_login: tokio::sync::Mutex<Option<mcp_login::McpLogin>>,
+    /// Where that login saves the credentials.
+    oauth: OAuthStore,
 }
 
 impl WebState {
@@ -306,6 +312,8 @@ fn web_state(
         restart: tokio::sync::Notify::new(),
         restarting: std::sync::atomic::AtomicBool::new(false),
         instance: uuid::Uuid::new_v4().simple().to_string(),
+        mcp_login: tokio::sync::Mutex::new(None),
+        oauth: OAuthStore::default_location(),
     }))
 }
 
@@ -416,6 +424,11 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
         .route("/models", get(models::list_models))
+        .route(
+            "/mcp/login",
+            post(mcp_login::start_login).delete(mcp_login::cancel_login),
+        )
+        .route("/mcp/login/wait", post(mcp_login::wait_login))
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
@@ -1167,6 +1180,24 @@ fn sse_event(event: &Outgoing) -> Event {
 
 fn session_not_found() -> Response {
     error_response(StatusCode::NOT_FOUND, "session not found")
+}
+
+/// The config file as it is now, so that what the settings page saved a
+/// moment ago is used without a restart; `None` when there is no file.
+async fn saved_config(state: &WebState) -> Result<Option<AppConfig>, Response> {
+    let path = state.config_path.clone();
+    match tokio::task::spawn_blocking(move || {
+        path.exists().then(|| AppConfig::load(&path)).transpose()
+    })
+    .await
+    {
+        Ok(Ok(saved)) => Ok(saved),
+        Ok(Err(error)) => Err(error_response(StatusCode::CONFLICT, &format!("{error:#}"))),
+        Err(_) => Err(error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "reading settings failed",
+        )),
+    }
 }
 
 fn error_response(status: StatusCode, message: &str) -> Response {

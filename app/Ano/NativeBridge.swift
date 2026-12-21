@@ -2,7 +2,7 @@ import AnoBridge
 import Foundation
 import Observation
 
-/// naui の画面（Rust）から呼ばれる、Swift 側の機能: 読み上げ・音声入力・キーチェーン。
+/// naui の画面（Rust）から呼ばれる、Swift 側の機能: 読み上げ・音声入力・キーチェーン・OAuth の認可のページ。
 /// 呼び出しは `{"op": ...}` の JSON で、状態が変わると `ano_native_event` で知らせる。
 @MainActor
 final class NativeBridge {
@@ -10,10 +10,14 @@ final class NativeBridge {
 
     let speech = SpeechController()
     let dictation = DictationController()
+    let authorization = Authorization()
 
     private init() {
         observeSpeech()
         observeDictation()
+        authorization.onCancel = { [weak self] in
+            self?.emit(["event": "oauth", "phase": "cancelled"])
+        }
     }
 
     func call(_ call: [String: Any]) -> Any {
@@ -63,6 +67,14 @@ final class NativeBridge {
             Task { await dictation.finish() }
         case "dictation.cancel":
             dictation.cancel()
+        case "oauth.open":
+            if let url = (call["url"] as? String).flatMap(URL.init(string:)) {
+                authorization.open(url)
+            } else {
+                emit(["event": "oauth", "phase": "cancelled"])
+            }
+        case "oauth.close":
+            authorization.close()
         case "keychain.load":
             return Keychain.load()
         case "keychain.save":
