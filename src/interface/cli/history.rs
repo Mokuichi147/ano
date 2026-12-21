@@ -3,9 +3,10 @@
 use crate::{
     application::ports::HistoryBackend, config::AppConfig, infrastructure::chronotope::Chronotope,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Args)]
 pub(super) struct HistoryArgs {
@@ -49,6 +50,12 @@ enum HistoryCommand {
     Context { event: String },
     /// 会話の一覧を取得する。
     Conversations,
+    /// 会話を、この端末と、同期しているサーバーの両方から消す。元に戻せない。
+    Delete {
+        /// 会話 ID（`ano history conversations` で確認）。
+        #[arg(required = true)]
+        conversations: Vec<String>,
+    },
 }
 
 pub(super) async fn run(config: &AppConfig, user: &str, args: HistoryArgs) -> Result<()> {
@@ -58,6 +65,20 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: HistoryArgs) -> Re
     let history = Chronotope::new(config.history.clone())?;
     let character = crate::infrastructure::character::canonical_id(&args.character)?;
     let owner = crate::domain::session::history_owner(user, character);
+    if let HistoryCommand::Delete { conversations } = &args.command {
+        let mut owners = BTreeSet::new();
+        for conversation in conversations {
+            owners.extend(history.mark_erased(user, &owner, conversation)?);
+        }
+        for owner in &owners {
+            history
+                .send_erased(owner)
+                .await
+                .context("次に履歴を同期するときに、もう一度消します")?;
+        }
+        println!("{} 件の会話を削除しました", conversations.len());
+        return Ok(());
+    }
     let user = owner.as_str();
     let value = match args.command {
         HistoryCommand::Status => history.status(user)?,
@@ -108,6 +129,7 @@ pub(super) async fn run(config: &AppConfig, user: &str, args: HistoryArgs) -> Re
                 .query(user, "history_conversations", json!({}))
                 .await?
         }
+        HistoryCommand::Delete { .. } => unreachable!("handled above"),
     };
     println!("{}", serde_json::to_string_pretty(&value)?);
     Ok(())

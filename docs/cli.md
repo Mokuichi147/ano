@@ -11,7 +11,7 @@
 | `ano acp` | ACP に対応したエディタから起動され、Agent Client Protocol で対話します。エディタで開いたフォルダで作業し、承認はエディタで答えます（[docs/acp.md](acp.md)） |
 | `ano serve` | Webhook サーバーを起動します。`[automation]` があれば、送られたイベントへの反応と通知も行います（[docs/webhook.md](webhook.md)、[docs/automation.md](automation.md)） |
 | `ano automation list` / `ano automation notify NAME [MESSAGE]` | 自動化のソース・ルール・通知先を表示し、通知先へテストを送ります（[`ano automation`](automation.md#ano-automation)） |
-| `ano history status/sync/search/get/context/conversations` | 会話の履歴の未送信分とサーバーとの同期の状態を確認し、今すぐ同期し、原文を参照します。`--character ID` で最初以外のキャラクターの履歴を扱います（[履歴](chronotope-history.md)） |
+| `ano history status/sync/search/get/context/conversations/delete` | 会話の履歴の未送信分とサーバーとの同期の状態を確認し、今すぐ同期し、原文を参照します。`delete ID...` は会話を手元とサーバーの両方から消します（元に戻せません）。`--character ID` で最初以外のキャラクターの履歴を扱います（[履歴](chronotope-history.md)） |
 | `ano skills [NAME]` | 保存済みのスキルを一覧表示し、NAME を指定するとその内容を表示します（[スキル](agent-runtime.md#スキルskill_read--skill_save)） |
 | `ano memory` / `ano memory add` / `ano memory forget` / `ano memory consolidate` | 記憶した事実を番号付きで一覧し、追加・削除します。`consolidate` は、重なる事実をモデルの提案でまとめます（`--dry-run` で案だけを表示）。`--character ID` で最初以外のキャラクターの記憶を扱います（[記憶](agent-runtime.md#記憶memory_save--memory_forget)） |
 | `ano objectives` / `add` / `set` / `log` / `show` / `remove` | 長期の目標を一覧し、追加・変更・進捗の記録・削除をします（[目標](agent-runtime.md#目標objective_set--objective_log--objective_read)） |

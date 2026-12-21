@@ -558,7 +558,7 @@ dependencies = [
 [[package]]
 name = "chronotope-core"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=d2d29558b664a7767ff217de6bc68c4bc0d360d7#d2d29558b664a7767ff217de6bc68c4bc0d360d7"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=afe8549521690be57b0dbbe0bd0742edcc135dc0#afe8549521690be57b0dbbe0bd0742edcc135dc0"
 dependencies = [
  "serde",
  "serde_json",
@@ -569,7 +569,7 @@ dependencies = [
 [[package]]
 name = "chronotope-engine"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=d2d29558b664a7767ff217de6bc68c4bc0d360d7#d2d29558b664a7767ff217de6bc68c4bc0d360d7"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=afe8549521690be57b0dbbe0bd0742edcc135dc0#afe8549521690be57b0dbbe0bd0742edcc135dc0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -589,7 +589,7 @@ dependencies = [
 [[package]]
 name = "chronotope-extract"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=d2d29558b664a7767ff217de6bc68c4bc0d360d7#d2d29558b664a7767ff217de6bc68c4bc0d360d7"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=afe8549521690be57b0dbbe0bd0742edcc135dc0#afe8549521690be57b0dbbe0bd0742edcc135dc0"
 dependencies = [
  "blake3",
  "chronotope-core",
@@ -601,7 +601,7 @@ dependencies = [
 [[package]]
 name = "chronotope-server"
 version = "0.1.0"
-source = "git+https://github.com/Mokuichi147/chronotope?rev=d2d29558b664a7767ff217de6bc68c4bc0d360d7#d2d29558b664a7767ff217de6bc68c4bc0d360d7"
+source = "git+https://github.com/Mokuichi147/chronotope?rev=afe8549521690be57b0dbbe0bd0742edcc135dc0#afe8549521690be57b0dbbe0bd0742edcc135dc0"
 dependencies = [
  "axum",
  "chronotope-core",

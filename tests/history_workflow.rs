@@ -294,6 +294,43 @@ async fn real_history_cli_round_trip_compaction_restart_and_offline_retry() {
     )
     .await;
     assert_eq!(read["results"]["content"]["text"], original);
+
+    // 会話を削除すると、その会話だけが chronotope から消える。
+    let conversations = || {
+        query(
+            &endpoint,
+            "default",
+            json!({"op":"history_conversations","limit":1000}),
+        )
+    };
+    let before = conversations().await["results"]["total"].as_u64().unwrap();
+    let conversation = found["results"]["events"][0]["conversation"]
+        .as_str()
+        .unwrap();
+    let deleted = cli(
+        root.path(),
+        &model,
+        &["history", "delete", conversation],
+        None,
+    )
+    .await;
+    successful(&deleted);
+    let after = conversations().await;
+    assert_eq!(after["results"]["total"], before - 1, "{after}");
+    let gone = query(
+        &endpoint,
+        "default",
+        json!({"op":"history_search","text":offline,"exact":true}),
+    )
+    .await;
+    assert_eq!(gone["results"]["events"], json!([]), "{gone}");
+    let read = query(
+        &endpoint,
+        "default",
+        json!({"op":"history_get","event":first_id}),
+    )
+    .await;
+    assert_eq!(read["results"]["content"]["text"], original);
     database.kill().await.unwrap();
     server.abort();
 }

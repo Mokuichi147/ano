@@ -4,7 +4,7 @@
 //! つながらない間も内蔵だけで動き、つながったときに追いつく。同期の中身は
 //! [`chronotope_server::sync`]、ここは、いつ誰の履歴を同期するかを決める。
 
-use super::{conversation_dirs, lock_file, private_dir, Chronotope, Rejected};
+use super::{conversation_dirs, erase::Place, lock_file, private_dir, Chronotope, Rejected};
 use crate::{
     application::clock::unix_now, domain::session::SessionBinding, infrastructure::fs::atomic_write,
 };
@@ -28,7 +28,7 @@ const OFFLINE: Duration = Duration::from_secs(30);
 const FRESH: Duration = Duration::from_secs(15);
 /// 同期の要求 1 回の上限。大きな原文を遅い回線で送ることがあるので、`timeout_secs` より長く待つ。
 /// つながらない相手は、接続の上限で先に分かる。
-const REQUEST: Duration = Duration::from_secs(60);
+pub(super) const REQUEST: Duration = Duration::from_secs(60);
 /// 所有者ごとに、サーバーとの同期の状態を保存する。
 const FILE: &str = "server.json";
 
@@ -171,14 +171,22 @@ impl Chronotope {
             }
         }
         let mut saved = load(&root);
+        // 削除した会話は、先にサーバーからも消す。サーバーが削除を断っても、ほかの会話は同期する。
+        let mut refused = None;
         let result = match &server.problem {
             Some(problem) => Err(anyhow::anyhow!("{problem}")),
-            None => self.exchange(user, &root, &mut saved).await,
+            None => match self.erase_marked(user, &root, Place::Server).await {
+                Err(error) if !error.is::<Rejected>() => Err(error),
+                erased => {
+                    refused = erased.err();
+                    self.exchange(user, &root, &mut saved).await
+                }
+            },
         };
         match &result {
             Ok(_) => {
                 saved.synced_at = Some(unix_now());
-                saved.error = None;
+                saved.error = refused.as_ref().map(|error| format!("{error:#}"));
                 server.succeeded(user);
             }
             Err(error) => {
@@ -187,7 +195,10 @@ impl Chronotope {
             }
         }
         save(&root, &saved)?;
-        result
+        match refused {
+            Some(error) if result.is_ok() => Err(error),
+            _ => result,
+        }
     }
 
     async fn exchange(&self, user: &str, root: &Path, saved: &mut Saved) -> Result<Value> {

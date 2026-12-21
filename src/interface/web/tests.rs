@@ -2190,3 +2190,133 @@ async fn an_mcp_login_stands_when_listing_the_tools_fails() {
         "{finished}"
     );
 }
+
+/// Deleting a session deletes its conversation from chronotope too. When
+/// that cannot be done now, the session is deleted all the same and the
+/// answer says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_session_deletes_its_conversation_from_chronotope() {
+    use crate::infrastructure::chronotope::{Chronotope, HistorySettings};
+    let root = tempfile::tempdir().unwrap();
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let history = |server: bool| {
+        Arc::new(
+            Chronotope::new(HistorySettings {
+                enabled: true,
+                // No server answers here.
+                base_url: server.then(|| "http://127.0.0.1:9".into()),
+                store_dir: Some(root.path().join("chronotope")),
+                data_dir: Some(root.path().join("history")),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+    };
+    for (used, status) in [
+        (history(false), StatusCode::NO_CONTENT),
+        (history(true), StatusCode::OK),
+    ] {
+        let saved = tempfile::tempdir().unwrap();
+        let server = Server::start_with(&api, Some(saved.path()), |harness| {
+            harness.history = Some(Arc::clone(&used));
+        })
+        .await;
+        let created: Value = server
+            .post("/api/sessions", json!({}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        server
+            .post(
+                &format!("/api/sessions/{id}/messages"),
+                json!({"text": "ここだけの話"}),
+            )
+            .await;
+        server.wait_for(&id, "turn_finished", 1).await;
+        let deleted = server
+            .request(reqwest::Method::DELETE, &format!("/api/sessions/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(deleted.status(), status);
+        if status == StatusCode::OK {
+            let reply: Value = deleted.json().await.unwrap();
+            let warning = reply["warning"].as_str().unwrap();
+            assert!(warning.contains("chronotope"), "{warning}");
+            assert!(warning.contains("もう一度消します"), "{warning}");
+        }
+        assert!(server.state.session(&id).is_none());
+        // It is gone from this device even while the server is not reached.
+        let left = used
+            .query("default", "history_conversations", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(left["results"]["conversations"], json!([]), "{left}");
+        let deleted = status == StatusCode::NO_CONTENT;
+        assert_eq!(left["local_sync"]["synchronized"], deleted, "{left}");
+    }
+}
+
+/// A conversation that could not even be marked is not tried again, so the
+/// answer names it and the command that deletes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_that_cannot_be_marked_as_deleted_is_named_in_the_answer() {
+    use crate::infrastructure::chronotope::{Chronotope, HistorySettings};
+    let root = tempfile::tempdir().unwrap();
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let history = Chronotope::new(HistorySettings {
+        enabled: true,
+        store_dir: Some(root.path().join("chronotope")),
+        data_dir: Some(root.path().join("history")),
+        ..Default::default()
+    })
+    .unwrap();
+    let server = Server::start_with(&api, None, |harness| {
+        harness.history = Some(Arc::new(history));
+    })
+    .await;
+    let created: Value = server
+        .post("/api/sessions", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": "ここだけの話"}),
+        )
+        .await;
+    server.wait_for(&id, "turn_finished", 1).await;
+
+    // A folder where the mark goes: the mark cannot be written.
+    let folders = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
+            .collect()
+    };
+    let owner = folders(&root.path().join("history")).remove(0);
+    let conversation = folders(&owner).remove(0);
+    std::fs::create_dir(conversation.join("erased")).unwrap();
+    let name = conversation.file_name().unwrap().to_str().unwrap();
+
+    let deleted = server
+        .request(reqwest::Method::DELETE, &format!("/api/sessions/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), StatusCode::OK);
+    let reply: Value = deleted.json().await.unwrap();
+    let warning = reply["warning"].as_str().unwrap();
+    assert!(
+        warning.contains(&format!("ano history delete {name}")),
+        "{warning}"
+    );
+    assert!(!warning.contains("もう一度消します"), "{warning}");
+    assert!(server.state.session(&id).is_none());
+}

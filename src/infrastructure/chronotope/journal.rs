@@ -1,6 +1,9 @@
 //! 原文イベントの追記保存と、実行用ストアへの記録フック。
 
-use super::{event_path, lock_file, private_dir, resume_sequence, sync_dir};
+use super::{
+    erase::{erased_anywhere, is_erased},
+    event_path, lock_file, private_dir, resume_sequence, sync_dir,
+};
 use crate::{
     application::ports::ConversationStore,
     domain::{
@@ -34,20 +37,16 @@ pub(super) struct RecordedConversation<'a> {
 impl<'a> RecordedConversation<'a> {
     pub fn open(root: PathBuf, inner: &'a mut dyn ConversationStore) -> Result<Self> {
         let id = &inner.data().conversation_id;
-        if id.is_empty()
-            || id.len() > 128
-            || !id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-        {
-            bail!("履歴の会話 ID が不正です");
-        }
+        check_conversation_id(id)?;
         let dir = root.join(id);
         private_dir(&dir)?;
         let lock = lock_file(&dir.join("journal.lock"))?;
         // 直前に解放したロックを、起動中の子プロセスが exec まで一瞬持ち続けることがあるため、
         // 短く再試行してから別の実行による使用と判断する。
         acquire_lock(&lock).context("同じ会話の原文履歴を別の実行が使用中です")?;
+        if is_erased(&dir) || erased_anywhere(&root, id)? {
+            bail!("この会話の履歴は削除されているため、続けられません。新しいセッションを始めてください");
+        }
         let manifest = json!({"version":1,"conversation":id,"binding":inner.data().binding});
         let manifest_path = dir.join("manifest.json");
         if std::fs::symlink_metadata(&manifest_path)
@@ -425,6 +424,19 @@ impl ConversationStore for RecordedConversation<'_> {
             "ok",
         )
     }
+}
+
+/// 会話 ID はフォルダの名前になる。
+pub(super) fn check_conversation_id(id: &str) -> Result<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        bail!("履歴の会話 ID が不正です");
+    }
+    Ok(())
 }
 
 /// `root` の各所有者・各会話の manifest のうち、作業フォルダが `from` の中にあるものを
