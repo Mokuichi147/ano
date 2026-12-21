@@ -1051,7 +1051,7 @@ fn renaming_api_moves_its_connection_to_a_named_provider() {
 #[test]
 fn features_are_enabled_by_default() {
     let config = AppConfig::parse("").unwrap();
-    // The raw history needs a chronotope server, so it stays off, and the
+    // The raw history piles up where it is kept, so it stays off, and the
     // events kept in it with it.
     assert!(!config.history.enabled);
     assert!(!config.events.enabled);
@@ -1664,6 +1664,31 @@ fn settings_are_not_saved_over_a_change_made_elsewhere_or_when_invalid() {
     let unknown = serde_json::json!({"agent": {"approval_mode": "sometimes"}});
     assert!(super::save_settings(&path, &read.revision, &unknown).is_err());
     assert!(!AppConfig::load(&path).unwrap().feed.enabled);
+}
+
+/// The page speaks of the history, not of the program that keeps it, and
+/// names where it is kept by default.
+#[test]
+fn the_settings_page_shows_the_history_in_plain_words() {
+    let schema = serde_json::to_value(super::schema::SCHEMA).unwrap();
+    let history = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "history")
+        .unwrap();
+    assert!(!history.to_string().contains("chronotope"), "{history}");
+    let mode = &history["fields"][1];
+    assert_eq!(mode["key"], "mode");
+    assert_eq!(
+        (&mode["options"], &mode["option_labels"]),
+        (
+            &serde_json::json!(["embedded", "server"]),
+            &serde_json::json!(["内蔵", "サーバーのみ"])
+        )
+    );
+    assert_eq!(super::schema::defaults()["history"]["mode"], "embedded");
+    assert!(AppConfig::default().history.embedded());
 }
 
 #[test]

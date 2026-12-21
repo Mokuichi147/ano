@@ -103,6 +103,26 @@ pub struct SavedEvent {
     pub saved_at: u64,
 }
 
+impl SavedEvent {
+    fn within(&self, period: &EventTime) -> bool {
+        self.start < period.end && self.end > period.start
+    }
+
+    /// Whether the name or the place has every word of `words`.
+    fn mentions(&self, words: &str) -> bool {
+        let text = format!(
+            "{} {}",
+            self.name,
+            self.place.as_deref().unwrap_or_default()
+        );
+        let text = text.to_lowercase();
+        words
+            .to_lowercase()
+            .split_whitespace()
+            .all(|word| text.contains(word))
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct EventsFile {
     events: Vec<SavedEvent>,
@@ -496,11 +516,23 @@ impl Events {
         if reply["truncated"] == true || hits.len() >= SEARCH_LIMIT {
             warnings.push("the search stopped early; some saved events may be missing");
         }
+        let found: Vec<&SavedEvent> = hits
+            .iter()
+            .filter_map(|hit| by_resource.get(hit["id"].as_str()?).copied())
+            .collect();
+        // Those chronotope does not have, saved while the history was kept
+        // in another one (on a server rather than in ano, or the reverse).
+        let period = match &time {
+            Some(time) => read_event_time(time, &published_at(None, now)?).ok(),
+            None => None,
+        };
+        let elsewhere = saved.iter().filter(|event| {
+            (time.is_none() || period.as_ref().is_some_and(|period| event.within(period)))
+                && words.as_ref().is_none_or(|words| event.mentions(words))
+                && !found.iter().any(|hit| hit.resource == event.resource)
+        });
         let mut events = Vec::new();
-        for hit in &hits {
-            let Some(event) = hit["id"].as_str().and_then(|id| by_resource.get(id)) else {
-                continue;
-            };
+        for event in found.iter().copied().chain(elsewhere) {
             events.push(json!({
                 "name": event.name,
                 "time": event.time,

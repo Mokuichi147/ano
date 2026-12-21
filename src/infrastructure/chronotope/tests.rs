@@ -23,7 +23,8 @@ fn history(root: &Path, endpoint: &str) -> Chronotope {
     Chronotope::new(HistorySettings {
         enabled: true,
         data_dir: Some(root.join("history")),
-        base_url: endpoint.into(),
+        mode: Some(HistoryMode::Server),
+        base_url: Some(endpoint.into()),
         ..Default::default()
     })
     .unwrap()
@@ -508,9 +509,7 @@ async fn the_embedded_chronotope_keeps_and_finds_the_history() {
     let client = || {
         Chronotope::new(HistorySettings {
             enabled: true,
-            mode: Some(HistoryMode::Embedded),
-            // Never reached: embedded, nothing is sent over the network.
-            base_url: "http://127.0.0.1:9".into(),
+            // Embedded, as by default.
             store_dir: Some(root.path().join("chronotope")),
             data_dir: Some(root.path().join("queue")),
             // Left from a server: not sent, so it need not be set.
@@ -563,7 +562,6 @@ async fn each_character_recalls_only_its_own_conversations() {
     let history = Chronotope::new(HistorySettings {
         enabled: true,
         mode: Some(HistoryMode::Embedded),
-        base_url: "http://127.0.0.1:9".into(),
         store_dir: Some(root.path().join("chronotope")),
         data_dir: Some(root.path().join("queue")),
         ..Default::default()
@@ -602,4 +600,262 @@ async fn each_character_recalls_only_its_own_conversations() {
         crate::domain::session::history_owner("alice", "main"),
         "alice"
     );
+}
+
+/// A chronotope server listening at `address`, over an empty store.
+async fn serve_chronotope(address: &str) -> tokio::task::JoinHandle<()> {
+    let kb = chronotope_engine::KnowledgeBase::in_memory(Default::default());
+    let shared: chronotope_server::http::Shared = Arc::new(parking_lot::RwLock::new(kb));
+    let app = chronotope_server::http::router(shared, 1024 * 1024);
+    let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })
+}
+
+/// An address nothing listens at yet.
+async fn unused_address() -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().to_string()
+}
+
+/// The history of a device that keeps it in `root`, in step with `server`.
+fn device(root: &Path, server: Option<&str>) -> Chronotope {
+    Chronotope::new(HistorySettings {
+        enabled: true,
+        base_url: server.map(|address| format!("http://{address}")),
+        store_dir: Some(root.join("chronotope")),
+        data_dir: Some(root.join("queue")),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+fn say(history: &Chronotope, session: &mut Session, text: &str) {
+    let mut store = history.wrap(session).unwrap();
+    let input = json!([{"role":"user","content":text}]);
+    store
+        .begin_turn_with_source(&input, &input, &json!([]), "human")
+        .unwrap();
+    store.complete().unwrap();
+}
+
+async fn recalled(history: &Chronotope, text: &str) -> (usize, Value) {
+    let found = history
+        .query("alice", "history_search", json!({"text": text}))
+        .await
+        .unwrap();
+    let events = found["results"]["events"].as_array().unwrap().len();
+    (events, found["local_sync"].clone())
+}
+
+/// Offline, a device goes on with its own history; once the server is
+/// there, what each device recorded reaches the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn devices_keep_their_history_offline_and_exchange_it_through_the_server() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let phone = device(&root.path().join("phone"), Some(&address));
+    let mut session =
+        Session::open(root.path().join("phone.json"), binding("alice"), false).unwrap();
+    say(&phone, &mut session, "お茶を淹れる手順");
+    phone.sync_recorded("alice").await;
+    let (events, status) = recalled(&phone, "お茶").await;
+    assert_eq!(events, 1);
+    assert_eq!(status["synchronized"], true, "{status}");
+    assert_eq!(status["server"]["synced_at"], Value::Null);
+    assert!(status["server"]["error"].is_string() && status["server"]["warning"].is_string());
+    // Asked to synchronize, it says why it cannot.
+    assert!(phone.sync("alice").await.is_err());
+
+    let server = serve_chronotope(&address).await;
+    let sent = phone.sync("alice").await.unwrap();
+    assert_eq!(sent["server"]["sent_events"], 2, "{sent}");
+    assert_eq!(sent["server"]["error"], Value::Null, "{sent}");
+
+    // Another device finds it without having been told of the conversation.
+    let pad = device(&root.path().join("pad"), Some(&address));
+    let (events, status) = recalled(&pad, "お茶").await;
+    assert_eq!(events, 1, "{status}");
+    assert!(status["server"]["synced_at"].is_string(), "{status}");
+    assert!(status["server"].get("warning").is_none(), "{status}");
+    let mut other = Session::open(root.path().join("pad.json"), binding("alice"), false).unwrap();
+    say(&pad, &mut other, "お茶の産地の話");
+    pad.sync_recorded("alice").await;
+    assert_eq!(
+        phone.sync("alice").await.unwrap()["server"]["received_events"],
+        2
+    );
+
+    // The server gone again, both keep all of it.
+    server.abort();
+    for history in [&phone, &pad] {
+        assert_eq!(recalled(history, "お茶").await.0, 2);
+    }
+    // Another user's history stays out of it.
+    let bob = phone
+        .query("bob", "history_search", json!({"text": "お茶"}))
+        .await
+        .unwrap();
+    assert!(bob["results"]["events"].as_array().unwrap().is_empty());
+}
+
+/// While it is used, the history is kept in step by itself: at the start,
+/// that of the users and of every owner recorded before.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_history_is_synchronized_without_a_run_or_a_search() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let _server = serve_chronotope(&address).await;
+    let mut session =
+        Session::open(root.path().join("session.json"), binding("alice"), false).unwrap();
+    let before = device(root.path(), Some(&address));
+    say(&before, &mut session, "お茶を淹れる手順");
+    before.sync_queue("alice").await.unwrap();
+    drop(before);
+
+    let settings = device(root.path(), Some(&address)).settings.clone();
+    let history =
+        Chronotope::from_settings(&settings, vec!["default".into()], &ToolRegistry::new())
+            .unwrap()
+            .unwrap();
+    for user in ["alice", "default"] {
+        let started = std::time::Instant::now();
+        while history.status(user).unwrap()["server"]["synced_at"].is_null() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{user}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let pad = device(&root.path().join("pad"), Some(&address));
+    assert_eq!(recalled(&pad, "お茶").await.0, 1);
+}
+
+/// A conversation that goes on after the server's address changed, or after
+/// the history was kept only on a server, continues its sequence: the store
+/// takes no two events at one place of a conversation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_goes_on_when_the_server_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut session =
+        Session::open(root.path().join("session.json"), binding("alice"), false).unwrap();
+    let (first, second) = (unused_address().await, unused_address().await);
+    for (turn, server) in [None, Some(&first), Some(&second), Some(&first), None]
+        .into_iter()
+        .enumerate()
+    {
+        let history = device(root.path(), server.map(String::as_str));
+        say(&history, &mut session, &format!("お茶の話 {turn}"));
+        let sent = history.sync_queue("alice").await.unwrap();
+        assert_eq!(sent["sent_events"], 2, "{turn}");
+        let (events, status) = recalled(&history, "お茶").await;
+        assert_eq!((events, &status["synchronized"]), (turn + 1, &json!(true)));
+    }
+    let history = device(root.path(), None);
+    let kept = history
+        .query("alice", "history_conversations", json!({}))
+        .await
+        .unwrap();
+    let conversation = &kept["results"]["conversations"][0];
+    assert_eq!(conversation["events"], 10, "{kept}");
+    assert_eq!(conversation["missing_sequences"], 0, "{kept}");
+}
+
+/// chronotope ignores a delegation it cannot read and answers for ano
+/// itself, where the histories of such users would mix.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_user_chronotope_cannot_read_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let _server = serve_chronotope(&address).await;
+    let history = device(root.path(), Some(&address));
+    let mut session =
+        Session::open(root.path().join("session.json"), binding("太郎"), false).unwrap();
+    say(&history, &mut session, "お茶を淹れる手順");
+    assert!(history.sync("太郎").await.is_err());
+    for user in ["花子", "太郎"] {
+        let found = history.query(user, "history_search", json!({"text": "お茶"}));
+        assert!(found.await.is_err());
+    }
+    let ano = history.query("ano", "history_search", json!({"text": "お茶"}));
+    let ano = ano.await.unwrap();
+    assert!(ano["results"]["events"].as_array().unwrap().is_empty());
+    assert_eq!(history.status("太郎").unwrap()["pending_events"], 2);
+}
+
+/// A server too slow for a search to wait for is told of in the result.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_says_that_the_server_did_not_answer_in_time() {
+    let root = tempfile::tempdir().unwrap();
+    // Takes the connection, and says nothing.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut settings = device(
+        root.path(),
+        Some(&listener.local_addr().unwrap().to_string()),
+    )
+    .settings
+    .clone();
+    settings.timeout_secs = 1;
+    let history = Chronotope::new(settings).unwrap();
+    let (_, status) = recalled(&history, "お茶").await;
+    assert_eq!(status["server"]["error"], Value::Null, "{status}");
+    assert!(status["server"]["warning"].is_string(), "{status}");
+}
+
+/// An event the server refuses is counted even when the synchronization
+/// fails after it, since it is not sent again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_skipped_event_is_counted_when_the_rest_fails() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let app = Router::new().route(
+        "/v1/{path}",
+        post(|Json(body): Json<Value>| async move {
+            let results = match body["op"].as_str().unwrap() {
+                "history_changes" if body["cursor"].is_null() => {
+                    json!({"owner":"alice","events":["e1"],"cursor":"0:a","has_more":true})
+                }
+                "history_export" => {
+                    json!({"owner":"alice","events":[],"withheld":[{"event_id":"e1","reason":"content is encrypted"}],"next":null})
+                }
+                _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
+            };
+            Ok(Json(json!({"results": results})))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind(&address).await.unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let history = device(root.path(), Some(&address));
+    for _ in 0..2 {
+        assert!(history.sync("alice").await.is_err());
+        let status = history.status("alice").unwrap();
+        assert_eq!(status["server"]["skipped_events"], 1, "{status}");
+    }
+}
+
+/// Without the token the server asks for, the history is still kept here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_token_only_stops_the_synchronization() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = device(root.path(), Some("127.0.0.1:9")).settings.clone();
+    settings.token_env = Some("ANO_TEST_UNSET_CHRONOTOPE_TOKEN".into());
+    let history = Chronotope::new(settings.clone()).unwrap();
+    let mut session =
+        Session::open(root.path().join("session.json"), binding("alice"), false).unwrap();
+    say(&history, &mut session, "お茶を淹れる手順");
+    let (events, status) = recalled(&history, "お茶").await;
+    assert_eq!(events, 1);
+    let error = status["server"]["error"].as_str().unwrap();
+    assert!(error.contains("ANO_TEST_UNSET_CHRONOTOPE_TOKEN"), "{error}");
+    // Kept only on the server, there is no history without it.
+    settings.mode = Some(HistoryMode::Server);
+    assert!(Chronotope::new(settings).is_err());
+}
+
+#[test]
+fn the_history_is_kept_here_by_default_and_on_the_server_when_chosen() {
+    let settings = |text: &str| toml::from_str::<HistorySettings>(text).unwrap();
+    assert!(settings("").embedded());
+    assert!(settings("base_url = 'http://192.0.2.1:7878/'").embedded());
+    let server = settings("mode = 'server'");
+    assert!(!server.embedded());
+    assert_eq!(server.server_url(), "http://127.0.0.1:7878");
+    assert!(settings("base_url = 'ftp://192.0.2.1'").validate().is_err());
 }

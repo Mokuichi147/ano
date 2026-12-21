@@ -511,6 +511,14 @@ impl AppConfig {
         user_id == "default" || self.users.contains_key(user_id)
     }
 
+    /// Every user: `default`, and those of `[users]`.
+    pub(crate) fn user_ids(&self) -> Vec<String> {
+        let others = self.users.keys().filter(|user| *user != "default");
+        std::iter::once("default".to_string())
+            .chain(others.cloned())
+            .collect()
+    }
+
     pub fn policy_for(&self, user_id: &str, extra_disabled: &[String]) -> UserPolicy {
         self.users
             .get(user_id)

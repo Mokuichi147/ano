@@ -1,6 +1,6 @@
 //! 原文イベントの追記保存と、実行用ストアへの記録フック。
 
-use super::{event_path, lock_file, next_sequence, private_dir, sync_dir};
+use super::{event_path, lock_file, private_dir, resume_sequence, sync_dir};
 use crate::{
     application::ports::ConversationStore,
     domain::{
@@ -65,7 +65,7 @@ impl<'a> RecordedConversation<'a> {
             atomic_write(&manifest_path, &serde_json::to_vec(&manifest)?, None)?;
             sync_dir(&dir)?;
         }
-        let next = next_sequence(&dir)?;
+        let next = resume_sequence(&root, id)?;
         let mut this = Self {
             inner,
             dir,
