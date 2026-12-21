@@ -1,6 +1,7 @@
 //! chronotope の原文履歴。ローカルへの保存を先に確定し、HTTP で再送可能な同期を行う。
 
 mod embedded;
+mod erase;
 mod journal;
 mod server;
 #[cfg(test)]
@@ -330,8 +331,13 @@ impl Chronotope {
 
     pub fn status(&self, user: &str) -> Result<Value> {
         let root = self.owner_dir(user)?;
-        let pending = pending_events(&root)?;
-        let mut status = json!({"pending_events":pending.len(), "synchronized":pending.is_empty()});
+        let pending = pending_events(&root)?.len();
+        let erasures = self.erasures(&root, None)?;
+        let mut status = json!({
+            "pending_events": pending,
+            "pending_erasures": erasures,
+            "synchronized": pending == 0 && erasures == 0,
+        });
         if let Some(server) = self.server_status(&root) {
             status["server"] = server;
         }
@@ -341,11 +347,13 @@ impl Chronotope {
     /// 読み取り操作は固定し、所有者と委任元をモデルに指定させない。
     pub async fn query(&self, user: &str, op: &str, arguments: Value) -> Result<Value> {
         let mut args = tools::validate_query(op, arguments)?;
-        // 未送信分があるときだけ先に送る。送れなかった分は local_sync で示す。
-        let sync_error = if pending_events(&self.owner_dir(user)?)?.is_empty() {
-            None
-        } else {
+        // 未送信分や消し終えていない会話があるときだけ先に送る。送れなかった分は local_sync で示す。
+        let root = self.owner_dir(user)?;
+        let queued = !pending_events(&root)?.is_empty();
+        let sync_error = if queued || self.erasures(&root, Some(self.kept_at()))? > 0 {
             self.sync_queue(user).await.err()
+        } else {
+            None
         };
         let caught_up = self.refresh_from_server(user).await;
         let period_requested = args.contains_key("time");
@@ -361,9 +369,12 @@ impl Chronotope {
             );
         }
         result["local_sync"] = self.status(user)?;
-        if result["local_sync"]["synchronized"] != true {
+        if result["local_sync"]["pending_events"] != 0 {
             result["local_sync"]["warning"] =
                 json!("未送信の履歴があります。検索結果に存在しない発言があり得ます。");
+        } else if self.erasures(&root, Some(self.kept_at()))? > 0 {
+            result["local_sync"]["warning"] =
+                json!("chronotope から消し終えていない会話があります。検索結果に、ユーザーが削除した会話の発言が含まれることがあります。");
         }
         if !caught_up {
             result["local_sync"]["server"]["warning"] =
@@ -385,8 +396,18 @@ impl Chronotope {
         }
         let mut sent = 0;
         let mut failures = Vec::new();
+        let mut dirs = Vec::new();
+        match self.erase_marked(user, &root, self.kept_at()).await {
+            // 接続できない場合は、会話の送信も失敗する。
+            Err(error) if !error.is::<Rejected>() => failures.push(format!("{error:#}")),
+            result => {
+                failures.extend(result.err().map(|error| format!("{error:#}")));
+                dirs = conversation_dirs(&root)?;
+            }
+        }
+        let erased = failures.is_empty();
         // 会話は互いに独立しているため、1 会話の失敗で他の会話の送信を止めない。
-        for dir in conversation_dirs(&root)? {
+        for dir in dirs {
             if let Err(error) = self.sync_conversation(user, &dir, &mut sent).await {
                 let rejected = error.is::<Rejected>();
                 let name = dir.file_name().unwrap_or_default().to_string_lossy();
@@ -397,9 +418,15 @@ impl Chronotope {
                 }
             }
         }
+        // 送っている間に削除された会話を、次の同期まで残さない。
+        if erased {
+            if let Err(error) = self.erase_marked(user, &root, self.kept_at()).await {
+                failures.push(format!("{error:#}"));
+            }
+        }
         if !failures.is_empty() {
             bail!(
-                "{sent} 件を送信しましたが、未送信の履歴が残っています。{}",
+                "{sent} 件を送信しましたが、終わっていない同期があります。{}",
                 failures.join("; ")
             );
         }
@@ -415,7 +442,11 @@ impl Chronotope {
             let mut batch = Vec::new();
             let mut bytes = 0;
             for path in pending[done..].iter().take(limit) {
-                let raw = std::fs::read(path)?;
+                let raw = match std::fs::read(path) {
+                    // 送っている間に会話が削除された。
+                    Err(_) if erase::is_erased(dir) => return Ok(()),
+                    raw => raw?,
+                };
                 if !batch.is_empty() && bytes + raw.len() > MAX_BATCH_BYTES {
                     break;
                 }
@@ -659,8 +690,12 @@ fn event_path(dir: &Path, sequence: u64) -> PathBuf {
 
 /// 会話内の記録順は、[`RESUMED_FILE`] の位置を除いて連続するため、送信済み位置の次から順に調べる。
 /// 走査量は未送信件数に比例し、保存済みの履歴全体を読み直さない。
+/// 削除した会話には、送るイベントは無い。
 fn pending_in(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
+    if erase::is_erased(dir) {
+        return Ok(paths);
+    }
     let mut sequence = sent_through(dir)?;
     let mut resumed = None;
     loop {

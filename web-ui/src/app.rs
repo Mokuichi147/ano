@@ -1031,9 +1031,15 @@ impl App {
             }
             let (app, path) = (Rc::clone(&app), path.clone());
             app.clone().spawn(async move {
-                if let Err(error) = api::delete(&path).await {
-                    if let Ok(dialog) = app.ui.dialog("削除できませんでした") {
-                        dialog.set_message(&error);
+                let problem = match api::delete(&path).await {
+                    Ok(reply) => reply["warning"]
+                        .as_str()
+                        .map(|warning| ("会話の履歴を消せていません", warning.to_string())),
+                    Err(error) => Some(("削除できませんでした", error)),
+                };
+                if let Some((title, text)) = problem {
+                    if let Ok(dialog) = app.ui.dialog(title) {
+                        dialog.set_message(&text);
                         dialog.open();
                     }
                 }

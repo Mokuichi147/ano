@@ -645,10 +645,12 @@ async fn get_session(State(state): State<Arc<WebState>>, Path(id): Path<String>)
 }
 
 /// End a session, cancelling its turn, and answer once the turn has
-/// stopped. Completed actions are not undone.
+/// stopped. Completed actions are not undone. Its raw history is deleted
+/// too, from chronotope as well; when that fails, the answer carries a
+/// `warning` that says whether the next sync tries it again.
 async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<String>) -> Response {
     // No session is created until this one has stopped, so the limit holds.
-    let _creating = state.creating.lock().await;
+    let creating = state.creating.lock().await;
     let removed = state
         .sessions
         .write()
@@ -657,10 +659,27 @@ async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<Strin
     match removed {
         Some(session) => {
             session.end().await;
+            let erasure = session.erase_history();
             if let Err(error) = session.forget() {
                 eprintln!("warning: {error:#}");
             }
-            StatusCode::NO_CONTENT.into_response()
+            // chronotope may take a while to answer.
+            drop(creating);
+            let erased = match erasure {
+                Ok(Some(erasure)) => erasure.send().await.map_err(|error| {
+                    anyhow::anyhow!("{error:#}\n\n次に履歴を同期するときに、もう一度消します。")
+                }),
+                Ok(None) => Ok(()),
+                Err(error) => Err(error),
+            };
+            match erased {
+                Ok(()) => StatusCode::NO_CONTENT.into_response(),
+                Err(error) => {
+                    let warning = format!("{error:#}");
+                    eprintln!("warning: session {id}: {warning}");
+                    Json(json!({ "warning": warning })).into_response()
+                }
+            }
         }
         None => session_not_found(),
     }

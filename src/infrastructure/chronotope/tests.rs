@@ -859,3 +859,262 @@ fn the_history_is_kept_here_by_default_and_on_the_server_when_chosen() {
     assert_eq!(server.server_url(), "http://127.0.0.1:7878");
     assert!(settings("base_url = 'ftp://192.0.2.1'").validate().is_err());
 }
+
+/// Record a turn of `binding` that says `text`, as the run a sub-agent was
+/// started from when `parent` names one, and return the conversation's id.
+fn say_new(h: &Chronotope, binding: SessionBinding, parent: Option<&str>, text: &str) -> String {
+    let mut store = h.transcript_store(binding);
+    say_in(h, store.as_mut(), parent, text);
+    store.data().conversation_id.clone()
+}
+
+fn say_in(h: &Chronotope, store: &mut dyn ConversationStore, parent: Option<&str>, text: &str) {
+    let mut recorded = h.wrap(store).unwrap();
+    recorded.set_history_parent(parent, Some("call-1"));
+    let input = json!([{"role":"user","content":text}]);
+    recorded
+        .begin_turn_with_source(&input, &input, &json!([]), "human")
+        .unwrap();
+    recorded.complete().unwrap();
+}
+
+/// The texts under `dir`, wherever they are.
+fn files_containing(dir: &Path, text: &str) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| match path.is_dir() {
+            true => files_containing(&path, text),
+            false => String::from_utf8_lossy(&std::fs::read(&path).unwrap())
+                .contains(text)
+                .into(),
+        })
+        .sum()
+}
+
+fn embedded_history(root: &Path) -> Chronotope {
+    Chronotope::new(HistorySettings {
+        enabled: true,
+        store_dir: Some(root.join("chronotope")),
+        data_dir: Some(root.join("history")),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// Deleted, a conversation is gone from the queue and from chronotope with
+/// those of its sub-agents and what an earlier character recorded of it,
+/// and nothing else is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_conversation_leaves_nothing_in_the_queue_or_in_chronotope() {
+    let root = tempfile::tempdir().unwrap();
+    let h = embedded_history(root.path());
+    let mira = SessionBinding {
+        character: "c1".into(),
+        ..binding("alice")
+    };
+    // The session started with another character, which was deleted since.
+    let path = root.path().join("session.json");
+    let mut session = Session::open(&path, mira, false).unwrap();
+    let id = session.data().conversation_id.clone();
+    say_in(&h, &mut session, None, "秘密の相談の始まり");
+    drop(session);
+    let mut session = Session::open_as_character(&path, &binding("alice"), false).unwrap();
+    assert_eq!(session.data().conversation_id, id);
+    say_in(&h, &mut session, None, "秘密の相談の続き");
+    let child = say_new(&h, binding("alice"), Some(&id), "秘密の下調べ");
+    say_new(&h, binding("alice"), Some(&child), "秘密の下調べの下調べ");
+    let kept = say_new(&h, binding("alice"), None, "残す相談");
+    let foreign = say_new(&h, binding("bob"), None, "別の人の秘密");
+    for owner in ["alice", "alice#c1", "bob"] {
+        h.sync(owner).await.unwrap();
+    }
+    assert!(files_containing(&root.path().join("chronotope/objects"), "秘密") >= 5);
+
+    let owners = h.mark_erased("alice", "alice", &id).unwrap();
+    assert_eq!(owners, ["alice", "alice#c1"]);
+    // The texts kept here are gone at once.
+    assert_eq!(files_containing(&root.path().join("history"), "秘密"), 1);
+    assert_eq!(h.status("alice").unwrap()["pending_erasures"], 3);
+    for owner in &owners {
+        h.send_erased(owner).await.unwrap();
+        let status = h.status(owner).unwrap();
+        assert_eq!(status["pending_erasures"], 0);
+        assert_eq!(status["synchronized"], true);
+        let found = h
+            .query(owner, "history_search", json!({"text": "秘密"}))
+            .await
+            .unwrap();
+        assert_eq!(found["results"]["events"], json!([]), "{found}");
+    }
+    // Only another user's is left, whose conversation cannot be deleted by naming it.
+    let objects = root.path().join("chronotope/objects");
+    assert_eq!(files_containing(&objects, "秘密"), 1);
+    for owner in h.mark_erased("alice", "alice", &foreign).unwrap() {
+        h.send_erased(&owner).await.unwrap();
+    }
+    assert_eq!(files_containing(&objects, "秘密"), 1);
+    let left = h
+        .query("alice", "history_conversations", json!({}))
+        .await
+        .unwrap();
+    let left = left["results"]["conversations"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["conversation"], json!(kept));
+}
+
+/// While the server cannot be reached, a deleted conversation is gone from
+/// this device and is not continued, and the next sync that reaches the
+/// server deletes it there, for every other device.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_reaches_the_server_once_it_is_there() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let phone = device(&root.path().join("phone"), Some(&address));
+    let path = root.path().join("session.json");
+    let mut session = Session::open(&path, binding("alice"), false).unwrap();
+    let id = session.data().conversation_id.clone();
+    let server = serve_chronotope(&address).await;
+    say(&phone, &mut session, "お茶の秘密");
+    let kept = say_new(&phone, binding("alice"), None, "お茶の産地");
+    phone.sync("alice").await.unwrap();
+    say(&phone, &mut session, "まだ送っていないお茶の秘密");
+    server.abort();
+    let _ = server.await;
+
+    phone.mark_erased("alice", "alice", &id).unwrap();
+    let error = format!("{:#}", phone.send_erased("alice").await.unwrap_err());
+    assert!(error.contains("サーバーの会話"), "{error}");
+    assert_eq!(recalled(&phone, "秘密").await.0, 0);
+    assert_eq!(files_containing(&root.path().join("phone"), "秘密"), 0);
+    let status = phone.status("alice").unwrap();
+    assert_eq!(status["pending_events"], 0);
+    assert_eq!(status["pending_erasures"], 1);
+    assert_eq!(status["synchronized"], false);
+    assert!(phone.wrap(&mut session).is_err());
+
+    // Another device still has it, and a server that lost its data gets it back from there.
+    let pad = device(&root.path().join("pad"), Some(&address));
+    let copied = root.path().join("pad.json");
+    std::fs::copy(&path, &copied).unwrap();
+    let mut copy = Session::open(&copied, binding("alice"), false).unwrap();
+    say(&pad, &mut copy, "お茶の秘密");
+    let _server = serve_chronotope(&address).await;
+    pad.sync("alice").await.unwrap();
+    assert_eq!(on_server(&pad, "秘密").await, 1);
+    phone.sync("alice").await.unwrap();
+    assert_eq!(phone.status("alice").unwrap()["synchronized"], true);
+    assert_eq!(on_server(&pad, "秘密").await, 0);
+    assert_eq!(recalled(&phone, "秘密").await.0, 0);
+    // chronotope takes no more of it, so it is not recorded here either, and
+    // nothing is left that could never be sent.
+    assert!(phone.wrap(&mut session).is_err());
+    say(&pad, &mut copy, "お茶の秘密の続き");
+    pad.sync("alice").await.unwrap();
+    assert_eq!(on_server(&pad, "秘密").await, 0);
+    let left = phone
+        .query("alice", "history_conversations", json!({}))
+        .await
+        .unwrap();
+    let left = left["results"]["conversations"].as_array().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["conversation"], json!(kept));
+}
+
+/// How many of alice's events on the server say `text`.
+async fn on_server(h: &Chronotope, text: &str) -> usize {
+    let found = h
+        .post_server(
+            "alice",
+            "query",
+            &json!({"op":"history_search","text":text,"budget_ms":1000}),
+            None,
+        )
+        .await
+        .unwrap();
+    found["results"]["events"].as_array().unwrap().len()
+}
+
+/// Kept only on the server, a conversation deleted while it is not there is
+/// deleted by the next sync too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_only_on_the_server_is_deleted_by_the_next_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let address = unused_address().await;
+    let h = history(root.path(), &format!("http://{address}"));
+    let id = say_new(&h, binding("alice"), None, "秘密");
+    h.mark_erased("alice", "alice", &id).unwrap();
+    assert!(h.send_erased("alice").await.is_err());
+    assert!(h.sync("alice").await.is_err());
+    assert_eq!(files_containing(root.path(), "秘密"), 0);
+    let _server = serve_chronotope(&address).await;
+    assert_eq!(h.sync("alice").await.unwrap()["sent_events"], 0);
+    assert_eq!(h.status("alice").unwrap()["synchronized"], true);
+}
+
+/// The text kept where the queue was before the server changed is deleted
+/// too, and the conversation is not continued under either server.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_covers_what_was_recorded_before_the_server_changed() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("session.json");
+    let mut session = Session::open(&path, binding("alice"), false).unwrap();
+    let id = session.data().conversation_id.clone();
+    let before = device(root.path(), None);
+    say(&before, &mut session, "秘密の始まり");
+    say_new(&before, binding("alice"), Some(&id), "秘密の下調べ");
+    before.sync("alice").await.unwrap();
+    let now = device(root.path(), Some("127.0.0.1:9"));
+    say(&now, &mut session, "秘密の続き");
+    now.sync_queue("alice").await.unwrap();
+
+    assert_eq!(now.mark_erased("alice", "alice", &id).unwrap(), ["alice"]);
+    assert!(now.send_erased("alice").await.is_err());
+    assert_eq!(files_containing(&root.path().join("queue"), "秘密"), 0);
+    let objects = root.path().join("chronotope/objects");
+    assert_eq!(files_containing(&objects, "秘密"), 0);
+    for history in [&now, &before, &device(root.path(), Some("127.0.0.1:10"))] {
+        assert!(history.wrap(&mut session).is_err());
+    }
+    before.sync("alice").await.unwrap();
+    assert_eq!(before.status("alice").unwrap()["synchronized"], true);
+}
+
+/// A chronotope that does not know the deletion is said to be old, and the
+/// other conversations are still sent to it.
+#[tokio::test]
+async fn an_old_chronotope_is_named_and_still_receives_the_other_conversations() {
+    let root = tempfile::tempdir().unwrap();
+    let app = Router::new().route(
+        "/v1/write",
+        post(|Json(body): Json<Value>| async move {
+            if body["op"] != "record_events" {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let events: Vec<Value> = body["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| json!({"event_id":e["event_id"],"sequence":e["sequence"],"acquisition":"acq"}))
+                .collect();
+            Json(json!({"owner":"alice","events":events})).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let h = history(
+        root.path(),
+        &format!("http://{}", listener.local_addr().unwrap()),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let id = say_new(&h, binding("alice"), None, "消す");
+    say_new(&h, binding("alice"), None, "残す");
+    h.mark_erased("alice", "alice", &id).unwrap();
+    let error = format!("{:#}", h.send_erased("alice").await.unwrap_err());
+    assert!(error.contains("会話の削除に対応していません"), "{error}");
+    let error = format!("{:#}", h.sync("alice").await.unwrap_err());
+    assert!(error.contains("2 件を送信しました"), "{error}");
+    let status = h.status("alice").unwrap();
+    assert_eq!(status["pending_events"], 0);
+    assert_eq!(status["pending_erasures"], 1);
+    server.abort();
+}

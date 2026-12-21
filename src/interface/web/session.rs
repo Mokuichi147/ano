@@ -23,7 +23,8 @@ use crate::{
         Harness,
     },
     infrastructure::{
-        memory_store::MemoryConversation, session_store::Session, tools::CAN_START_PROCESSES,
+        chronotope::Chronotope, memory_store::MemoryConversation, session_store::Session,
+        tools::CAN_START_PROCESSES,
     },
 };
 use anyhow::{bail, Context, Result};
@@ -135,6 +136,34 @@ pub(super) struct WebSession {
     /// Where the session is kept, when it is.
     saved: Option<Arc<SavedSessions>>,
     meta: Arc<Mutex<SavedMeta>>,
+    /// The raw history of the conversation, when it is recorded.
+    recorded: Option<Recorded>,
+}
+
+/// Where the raw history of a session's conversation is.
+struct Recorded {
+    history: Arc<Chronotope>,
+    owner: String,
+    /// Empty for the first character.
+    character: String,
+    conversation: String,
+}
+
+/// Deletes from chronotope the conversations of a deleted session.
+pub(super) struct Erasure {
+    history: Arc<Chronotope>,
+    owners: Vec<String>,
+}
+
+impl Erasure {
+    /// What could not be deleted now is deleted at the next sync.
+    pub(super) async fn send(self) -> Result<()> {
+        let mut result = Ok(());
+        for owner in &self.owners {
+            result = result.and(self.history.send_erased(owner).await);
+        }
+        result
+    }
 }
 
 /// What the session's preset chose.
@@ -247,6 +276,12 @@ impl WebSession {
                 EventLog::default(),
             ),
         };
+        let recorded = bench.harness.history.as_ref().map(|history| Recorded {
+            history: Arc::clone(history),
+            owner: store.data().binding.history_owner(),
+            character: store.data().binding.character.clone(),
+            conversation: store.data().conversation_id.clone(),
+        });
         let log = Arc::new(log);
         let approvals = Arc::new(PendingApprovals::default());
         let approval = ApprovalFactory {
@@ -311,6 +346,7 @@ impl WebSession {
             chosen: Mutex::new(chosen),
             saved,
             meta: Arc::new(Mutex::new(meta)),
+            recorded,
         }))
     }
 
@@ -335,6 +371,33 @@ impl WebSession {
                 eprintln!("warning: cannot save session {}: {error:#}", self.id());
             }
         }
+    }
+
+    /// Delete the raw history kept here of the session's conversation, after
+    /// it ended. What was sent to chronotope is deleted by what this returns.
+    pub(super) fn erase_history(&self) -> Result<Option<Erasure>> {
+        let Some(recorded) = &self.recorded else {
+            return Ok(None);
+        };
+        let id = &recorded.conversation;
+        let owners = recorded
+            .history
+            .mark_erased(&self.info.user, &recorded.owner, id)
+            .with_context(|| {
+                // The session is deleted all the same, and nothing tries this again.
+                let character = match recorded.character.as_str() {
+                    "" => String::new(),
+                    character => format!(" --character {character}"),
+                };
+                format!(
+                    "会話 {id} の履歴を消せませんでした。自動では消し直しません。\
+                     原因を直してから `ano history{character} delete {id}` で消してください"
+                )
+            })?;
+        Ok(Some(Erasure {
+            history: Arc::clone(&recorded.history),
+            owners,
+        }))
     }
 
     /// The saved files of the session, deleted after it ended.
