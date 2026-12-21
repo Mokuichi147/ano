@@ -1193,6 +1193,7 @@ impl ApprovalHandler for ExplainingApproval {
 fn close_issue_server() -> McpServerConfig {
     McpServerConfig {
         label: "github".into(),
+        enabled: true,
         transport: McpTransport::Responses,
         url: Some("https://example.test/mcp".into()),
         tunnel_id: None,
@@ -1322,6 +1323,7 @@ fn approval_context_puts_the_latest_request_first() {
 async fn responses_mcp_servers_with_unresolved_settings_are_left_out() {
     let server = |label: &str| McpServerConfig {
         label: label.into(),
+        enabled: true,
         transport: McpTransport::Responses,
         url: Some("https://example.test/mcp".into()),
         tunnel_id: None,
@@ -1415,6 +1417,7 @@ async fn responses_mcp_servers_with_unresolved_settings_are_left_out() {
 async fn responses_mcp_approval_requires_policy_and_selection() {
     let server = McpServerConfig {
         label: "github".into(),
+        enabled: true,
         transport: McpTransport::Responses,
         url: Some("https://example.test/mcp".into()),
         tunnel_id: None,
@@ -1503,6 +1506,7 @@ async fn responses_mcp_approval_requires_policy_and_selection() {
 fn remote_server(label: &str) -> McpServerConfig {
     McpServerConfig {
         label: label.into(),
+        enabled: true,
         transport: McpTransport::Responses,
         url: Some("https://example.test/mcp".into()),
         tunnel_id: None,

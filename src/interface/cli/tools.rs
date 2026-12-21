@@ -66,7 +66,7 @@ pub(super) fn list_tools(
     }
     println!("\nMCP servers:");
     for server in &config.mcp_servers {
-        if policy.is_mcp_server_disabled(&server.label) {
+        if !server.enabled || policy.is_mcp_server_disabled(&server.label) {
             println!("  {} (disabled)", server.label);
             continue;
         }

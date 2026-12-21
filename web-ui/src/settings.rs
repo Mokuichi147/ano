@@ -58,6 +58,35 @@ fn with(path: &Path, step: Step) -> Path {
     path
 }
 
+/// The name the folded registration of the MCP server at `server` is
+/// remembered under when open. No key of the file is spelled so.
+fn registration_of(server: &Path) -> Path {
+    with(server, Step::Key("#registration".into()))
+}
+
+/// The names of `expanded` once the item at `index` of the array `list` is
+/// removed: its own are gone, and those of the items after it move up by one.
+fn without_item(expanded: &HashSet<String>, list: &str, index: usize) -> HashSet<String> {
+    let moved = |name: &String| {
+        let Some(rest) = name
+            .strip_prefix(list)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            return Some(name.clone());
+        };
+        let (at, inside) = match rest.split_once('/') {
+            Some((at, inside)) => (at, format!("/{inside}")),
+            None => (rest, String::new()),
+        };
+        match at.parse::<usize>() {
+            Ok(at) if at == index => None,
+            Ok(at) if at > index => Some(format!("{list}/{}{inside}", at - 1)),
+            _ => Some(name.clone()),
+        }
+    };
+    expanded.iter().filter_map(moved).collect()
+}
+
 /// The value at `path`, if any.
 fn lookup<'a>(value: &'a Value, path: &Path) -> Option<&'a Value> {
     path.iter().try_fold(value, |value, step| match step {
@@ -186,6 +215,7 @@ impl ServerTools {
     fn holds_for(&self, server: &Value) -> bool {
         const OTHER: &[&str] = &[
             "label",
+            "enabled",
             "description",
             "require_approval",
             "reuse_connection",
@@ -1094,6 +1124,8 @@ impl Settings {
                             .filter(|(at, _)| *at != index)
                             .map(|(at, listed)| (if at > index { at - 1 } else { at }, listed))
                             .collect();
+                        let mut expanded = this.expanded.borrow_mut();
+                        *expanded = without_item(&expanded, &key(&path), index);
                     }
                     this.changed();
                     this.render();
@@ -1110,6 +1142,12 @@ impl Settings {
                 let item = with(&path, Step::Index(count));
                 this.set(&item, Some(json!({})));
                 this.expanded.borrow_mut().insert(key(&item));
+                if key(&path) == "mcp_servers" {
+                    // A new server is yet to be registered.
+                    this.expanded
+                        .borrow_mut()
+                        .insert(key(&registration_of(&item)));
+                }
                 this.render();
             }
         });
@@ -1151,6 +1189,18 @@ impl Settings {
                 });
             }
         }
+        // What an MCP server is and how to reach it is folded apart from what
+        // is changed while using it.
+        let mut registration = json!({"kind": "table", "fields": []});
+        if server.is_some() {
+            if let Some(fields) = table["fields"].as_array_mut() {
+                let (using, registering) = std::mem::take(fields).into_iter().partition(|field| {
+                    MCP_USE.contains(&field["key"].as_str().unwrap_or_default())
+                });
+                *fields = using;
+                registration["fields"] = Value::Array(registering);
+            }
+        }
         self.fill(&inner, &table, path, defaults)?;
         #[cfg(target_os = "ios")]
         if let [Step::Key(table), Step::Key(_)] = path.as_slice() {
@@ -1158,10 +1208,28 @@ impl Settings {
                 inner.append(&self.key_row(path)?);
             }
         }
+        // The registration holds the button that removes the server, too.
+        let mut end = inner.clone();
         if let Some(index) = server {
-            #[cfg(not(target_arch = "wasm32"))]
-            inner.append(&self.login_row(path)?);
             inner.append(&self.tools_row(index)?);
+            let folded = ui.expander("登録の設定")?;
+            folded.set_sizing(Sizing::fill_width());
+            folded.set_tooltip(Some(
+                "名前・接続方法・認証など、登録するときに決める設定です",
+            ));
+            end = ui.stack(Orientation::Vertical)?;
+            end.set_spacing(10.0);
+            end.set_padding(Padding::all(8.0));
+            end.set_align(Align::Fill);
+            self.fill(&end, &registration, path, defaults)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            end.append(&self.login_row(path)?);
+            folded.set_child(&end);
+            self.remember(&folded, &registration_of(path));
+            let part = ui.stack(Orientation::Vertical)?;
+            part.set_align(Align::Fill);
+            part.append(&folded);
+            inner.append(&self.framed(&part)?);
         }
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
@@ -1169,7 +1237,7 @@ impl Settings {
             delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
             delete.on_click(remove);
             actions.append(&delete);
-            inner.append(&actions);
+            end.append(&actions);
         }
         expander.set_child(&inner);
         self.remember(&expander, path);
@@ -1682,20 +1750,6 @@ impl Settings {
             }
             return Ok(row);
         };
-        for (text, enabled) in [("すべてオン", true), ("すべてオフ", false)] {
-            let all = ui.button(text)?;
-            let this = Rc::clone(self);
-            all.on_click(move || {
-                if let Some(listed) = this.tools.borrow_mut().get_mut(&index) {
-                    for tool in &mut listed.tools {
-                        tool.enabled = enabled && tool.available;
-                    }
-                }
-                this.changed();
-                this.render();
-            });
-            line.append(&all);
-        }
         row.append(&line);
 
         let summary = caption(&listed.summary(), TextColor::Secondary)?;
@@ -2215,6 +2269,14 @@ const API: &str = "api";
 /// Keys of a provider that `api` does not have: it cannot be turned off.
 const NOT_OF_API: &[&str] = &["enabled"];
 
+/// The keys of an MCP server changed while using it; the others register it.
+const MCP_USE: &[&str] = &[
+    "enabled",
+    "require_approval",
+    "allowed_tools",
+    "disabled_tools",
+];
+
 /// Keys a provider takes from `api` when it leaves them out.
 const INHERITED: &[&str] = &["stream", "timeout_secs", "max_retries"];
 
@@ -2251,7 +2313,7 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 
 #[cfg(test)]
 mod tests {
-    use super::ServerTools;
+    use super::{without_item, ServerTools};
     use serde_json::json;
 
     fn listed(server: serde_json::Value) -> ServerTools {
@@ -2284,6 +2346,28 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_item_moves_what_is_open_below_it() {
+        let open = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let before = open(&[
+            "mcp_servers",
+            "mcp_servers/0",
+            "mcp_servers/1",
+            "mcp_servers/1/#registration",
+            "mcp_servers/2/#registration",
+            "models/1",
+        ]);
+        assert_eq!(
+            without_item(&before, "mcp_servers", 1),
+            open(&[
+                "mcp_servers",
+                "mcp_servers/0",
+                "mcp_servers/1/#registration",
+                "models/1",
+            ])
+        );
+    }
+
+    #[test]
     fn a_list_holds_until_the_server_connects_elsewhere() {
         let server = json!({"label": "docs", "url": "https://a.test/mcp"});
         let tools = listed(server.clone());
@@ -2292,6 +2376,9 @@ mod tests {
             server[key] = json!(value);
             server
         };
+        let mut off = server.clone();
+        off["enabled"] = json!(false);
+        assert!(tools.holds_for(&off));
         assert!(tools.holds_for(&with("label", "renamed")));
         assert!(tools.holds_for(&with("require_approval", "never")));
         assert!(!tools.holds_for(&with("url", "https://b.test/mcp")));

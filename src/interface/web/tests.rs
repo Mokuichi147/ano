@@ -1906,6 +1906,40 @@ async fn the_settings_page_logs_in_to_an_oauth_mcp_server() {
     assert!(server.state.mcp_login.lock().await.is_none());
 }
 
+/// A server that was off when ano started is used only after a restart.
+#[tokio::test]
+async fn logging_in_to_a_server_that_was_off_asks_for_a_restart() {
+    let api = fake_api(Arc::default()).await;
+    let mcp = fake_oauth_mcp(false).await;
+    let on = oauth_server_config(&api, &mcp);
+    let off = on.replace("label = 'docs'\n", "label = 'docs'\nenabled = false\n");
+    let server = Server::start_configured(&off, None, |_| {}).await;
+    let path = &server.state.config_path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, on).unwrap();
+
+    let started = server
+        .post("/api/mcp/login", json!({"label": "docs"}))
+        .await;
+    assert_eq!(started.status(), 200);
+    let started = started.json::<Value>().await.unwrap();
+    let waiting = tokio::spawn({
+        let request = server.request(reqwest::Method::POST, "/api/mcp/login/wait");
+        async move { request.send().await.unwrap() }
+    });
+    reqwest::get(started["url"].as_str().unwrap())
+        .await
+        .unwrap();
+    let finished = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        finished.json::<Value>().await.unwrap(),
+        json!({"label": "docs", "tools": 1, "restart": true})
+    );
+}
+
 /// The settings page lists the tools of an MCP server and saves which of
 /// them are on, with the other settings.
 #[tokio::test]
@@ -2003,6 +2037,22 @@ done"#;
     );
     let saved = AppConfig::load(path).unwrap();
     assert_eq!(saved.mcp_servers[0].allowed_tools, Some(Vec::new()));
+
+    // The tools of a server turned off can still be listed and chosen.
+    let text = std::fs::read_to_string(path).unwrap();
+    let off = text.replace("label = 'files'\n", "label = 'files'\nenabled = false\n");
+    std::fs::write(path, off).unwrap();
+    assert_eq!(list().await["tools"][0]["enabled"], false);
+    assert_eq!(
+        save(None, json!({"server": 0, "enable": ["read"]})).await,
+        200
+    );
+    let saved = AppConfig::load(path).unwrap();
+    assert!(!saved.mcp_servers[0].enabled);
+    assert_eq!(
+        saved.mcp_servers[0].allowed_tools,
+        Some(vec!["read".into()])
+    );
 
     let before = std::fs::read_to_string(path).unwrap();
     assert_eq!(
