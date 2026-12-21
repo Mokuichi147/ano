@@ -2,9 +2,7 @@
 //! enable or disable them. Their models are managed by `ano model`.
 
 use crate::{
-    config::{
-        remove_provider, rename_provider, update_provider, AppConfig, SettingValue, API_PROVIDER,
-    },
+    config::{remove_provider, rename_provider, update_provider, AppConfig, SettingValue},
     infrastructure::openai::{create_client, ApiAuth, ApiSettings, WireApi},
 };
 use anyhow::{bail, Result};
@@ -28,8 +26,7 @@ enum ProviderCommand {
         #[command(flatten)]
         options: ProviderOptions,
     },
-    /// Change the settings of a provider. `api` is [providers.api] (or [api],
-    /// its earlier spelling).
+    /// Change the settings of a provider.
     Set {
         name: String,
         #[command(flatten)]
@@ -40,8 +37,7 @@ enum ProviderCommand {
     },
     /// Remove a provider from the config file.
     Remove { name: String },
-    /// Rename a provider and the references to it. Renaming `api` moves the
-    /// connection of `api` to [providers.NEW].
+    /// Rename a provider and the references to it.
     Rename { old: String, new: String },
     /// Enable a provider in the config file.
     Enable { name: String },
@@ -215,6 +211,15 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
         ProviderCommand::Add { name, options } => {
             update_provider(config_path, &name, true, &options.changes()?)?;
             println!("Added provider '{name}' to {}.", config_path.display());
+            // The first one takes the place of the environment's.
+            let model = &config.agent.settings.model;
+            if config.providers.is_empty() && !model.is_empty() {
+                if let Err(error) = AppConfig::load(config_path)?.select_model(&[]) {
+                    eprintln!(
+                        "warning: [agent].model '{model}' cannot be used any more: {error:#}"
+                    );
+                }
+            }
             report_models(config_path, &name).await;
             Ok(())
         }
@@ -239,9 +244,6 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
             Ok(())
         }
         ProviderCommand::Remove { name } => {
-            if name == API_PROVIDER {
-                bail!("the '{API_PROVIDER}' provider is always there and cannot be removed");
-            }
             remove_provider(config_path, &name)?;
             println!("Removed provider '{name}' from {}.", config_path.display());
             Ok(())
@@ -262,14 +264,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ProviderAr
 
 fn toggle(config: &AppConfig, config_path: &Path, name: &str, enabled: bool) -> Result<()> {
     config.provider_settings(name)?;
-    if name == API_PROVIDER {
-        if enabled {
-            println!("The '{API_PROVIDER}' provider is always enabled.");
-            return Ok(());
-        }
-        bail!("the '{API_PROVIDER}' provider is always there and cannot be disabled; disable its models with `ano model disable` instead");
-    }
-    if !enabled && config.default_provider() == name {
+    if !enabled && config.default_provider() == Some(name) {
         bail!(
             "provider '{name}' runs the model of [agent] ('{}'); choose another with `ano preset role default NAME` first",
             config.agent.settings.model
@@ -372,7 +367,7 @@ pub(super) fn provider_heading(name: &str, settings: &ApiSettings) -> String {
 }
 
 fn format_providers(config: &AppConfig) -> String {
-    let names: Vec<&str> = config.listed_provider_names().collect();
+    let names: Vec<&str> = config.provider_names().collect();
     let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
     let mut lines = Vec::new();
     for name in names {
@@ -385,7 +380,7 @@ fn format_providers(config: &AppConfig) -> String {
             "[ ]"
         };
         let mut line = format!("{mark} {name:width$}  {}", endpoint(&settings));
-        if config.default_provider() == name {
+        if config.default_provider() == Some(name) {
             line.push_str("  (default)");
         }
         lines.push(line);
@@ -454,6 +449,19 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
 
+        // A fallback that is not there is refused, whatever its name.
+        assert!(provider(
+            &path,
+            &["add", "lan", "--base-url", &url, "--fallback", "api"]
+        )
+        .await
+        .is_err());
+        provider(
+            &path,
+            &["add", "api", "--base-url", "http://127.0.0.1:9/v1"],
+        )
+        .await
+        .unwrap();
         let config = provider(
             &path,
             &["add", "lan", "--base-url", &url, "--fallback", "api"],
@@ -484,9 +492,13 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(config.providers["lan"].disabled_models, ["other/*"]);
-        // Without --provider, the models are those of [api].
-        let config = model(&path, &["disable", "gpt-old*"]).await.unwrap();
-        assert_eq!(config.api.disabled_models, ["gpt-old*"]);
+        // Without --provider, the models are those of the default provider,
+        // and there is none until a model is chosen.
+        assert!(model(&path, &["disable", "gpt-old*"]).await.is_err());
+        let config = model(&path, &["disable", "gpt-old*", "--provider", "api"])
+            .await
+            .unwrap();
+        assert_eq!(config.providers["api"].disabled_models, ["gpt-old*"]);
         assert!(model(&path, &["disable"]).await.is_err());
         // A provider is enabled or disabled as a whole.
         assert!(provider(&path, &["disable", "lan", "qwen/qwen3"])
@@ -503,7 +515,11 @@ mod tests {
             .is_err());
         let config = provider(&path, &["enable", "lan"]).await.unwrap();
         assert!(config.provider_enabled("lan"));
-        assert!(provider(&path, &["disable", "api"]).await.is_err());
+        // `api` as well.
+        let config = provider(&path, &["disable", "api"]).await.unwrap();
+        assert!(!config.provider_enabled("api"));
+        let config = provider(&path, &["enable", "api"]).await.unwrap();
+        assert!(config.provider_enabled("api"));
 
         let config = provider(
             &path,
@@ -541,8 +557,14 @@ mod tests {
             .is_err());
 
         let config = provider(&path, &["remove", "lan"]).await.unwrap();
-        assert!(config.providers.is_empty());
+        assert_eq!(config.provider_names().collect::<Vec<_>>(), ["api"]);
+        let config = provider(&path, &["remove", "api"]).await.unwrap();
+        assert_eq!(config.provider_names().count(), 0);
         assert!(provider(&path, &["remove", "api"]).await.is_err());
+        // One in use stays.
+        std::fs::write(&path, "[api]\n[agent]\nmodel = 'gpt'\n").unwrap();
+        let error = provider(&path, &["remove", "api"]).await.unwrap_err();
+        assert!(format!("{error:#}").contains("uses it"), "{error:#}");
     }
 
     #[tokio::test]
@@ -603,9 +625,10 @@ mod tests {
         assert!(model(&path, &["add", "gpt-*", "--provider", "sub"])
             .await
             .is_err());
-        // [api] registers models too.
-        let config = model(&path, &["add", "gpt-5.6-luna"]).await.unwrap();
-        assert_eq!(config.api.models, ["gpt-5.6-luna"]);
+        // Not for a provider that is not there.
+        assert!(model(&path, &["add", "gpt-5.6-luna", "--provider", "api"])
+            .await
+            .is_err());
     }
 
     #[tokio::test]
@@ -635,7 +658,7 @@ mod tests {
         let config = ano(&path, &["preset", "role", "default", "qwen3.8-27b"])
             .await
             .unwrap();
-        assert_eq!(config.default_provider(), "mainpc");
+        assert_eq!(config.default_provider(), Some("mainpc"));
         assert!(provider(&path, &["disable", "mainpc"]).await.is_err());
         // Models go to the default provider unless --provider says otherwise.
         let config = model(&path, &["add", "extra-model"]).await.unwrap();
@@ -643,24 +666,17 @@ mod tests {
         let config = ano(&path, &["preset", "role", "default", "--unset"])
             .await
             .unwrap();
-        assert_eq!(config.default_provider(), "api");
+        // No model is chosen now, and none takes its place.
+        assert_eq!(config.default_provider(), None);
 
         let config = provider(&path, &["rename", "api", "chatgpt"])
             .await
             .unwrap();
-        // The main agent stays on the connection, with the built-in model
-        // since its own was unset.
-        assert_eq!(config.default_provider(), "chatgpt");
+        assert_eq!(config.default_provider(), None);
+        // The model that ran on it stays registered for it.
+        assert_eq!(config.provider_model("chatgpt"), Some("gpt-5.6-luna"));
         assert_eq!(
-            config.provider_model("chatgpt"),
-            Some(
-                crate::application::settings::AgentSettings::default()
-                    .model
-                    .as_str()
-            )
-        );
-        assert_eq!(
-            config.listed_provider_names().collect::<Vec<_>>(),
+            config.provider_names().collect::<Vec<_>>(),
             ["chatgpt", "mainpc"]
         );
         let config = provider(&path, &["rename", "mainpc", "desktop"])

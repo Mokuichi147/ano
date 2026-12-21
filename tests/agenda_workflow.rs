@@ -59,7 +59,7 @@ async fn runs_leave_mentioned_plans_as_candidates_in_the_feed() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[feed]\nenabled = true\ndir = 'feed'\n[routines]\nenabled = true\ndir = 'routines'\n[agenda]\nenabled = true\n",
+        "[agent]\nmodel = 'test-model'\n[feed]\nenabled = true\ndir = 'feed'\n[routines]\nenabled = true\ndir = 'routines'\n[agenda]\nenabled = true\n",
     )
     .unwrap();
     let output = tokio::time::timeout(
@@ -117,7 +117,7 @@ async fn the_agenda_without_the_feed_is_a_config_error() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[feed]\nenabled = false\n[agenda]\nenabled = true\n",
+        "[agent]\nmodel = 'test-model'\n[feed]\nenabled = false\n[agenda]\nenabled = true\n",
     )
     .unwrap();
     let output = ano(directory.path())

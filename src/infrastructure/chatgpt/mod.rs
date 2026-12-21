@@ -31,7 +31,7 @@ impl ChatGptClient {
         if settings.base_url.trim_end_matches('/') != "https://api.openai.com/v1"
             || settings.effective_base_url().trim_end_matches('/') != "https://api.openai.com/v1"
         {
-            bail!("auth = \"chatgpt\" の接続先は固定です。base_url と OPENAI_BASE_URL のカスタム設定を外してください");
+            bail!("auth = \"chatgpt\" の接続先は固定です。base_url の設定を外してください");
         }
         let auth = ChatGptAuth::new(settings.chatgpt_auth_file.as_deref())?;
         if !auth.status()?.logged_in {

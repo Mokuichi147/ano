@@ -1,7 +1,7 @@
 //! Changes to the config file that keep its comments and formatting, for
 //! the commands that manage providers, models, presets, and MCP tools.
 
-use super::{AppConfig, API_PROVIDER, DEFAULT_PRESET};
+use super::{AppConfig, DEFAULT_PRESET};
 use crate::domain::mcp::McpServerConfig;
 use anyhow::{bail, Context, Result};
 use std::{io::Write, path::Path};
@@ -26,9 +26,7 @@ pub enum SettingValue {
 
 /// Write `changes` to the settings of the provider `name` in the config file
 /// at `path`, creating the file when it does not exist. `None` removes a key.
-/// `adding` requires a new provider; otherwise it must exist. For `default`,
-/// `model` and `approval_model` go to `[agent]` and the rest to the
-/// provider's table (`[api]` where the file spells it so).
+/// `adding` requires a new provider; otherwise it must exist.
 ///
 /// Comments and formatting are kept, and the file is replaced only when the
 /// result is still a valid config.
@@ -121,110 +119,22 @@ pub fn set_role_preset(path: &Path, role: &str, preset: Option<&str>) -> Result<
 /// Rename the provider `old` to `new` in the config file at `path`, with the
 /// references to it: `[agent].provider`, the `run` of `[webhook]` and of the
 /// automation rules, and fallback lists.
-///
-/// Renaming `api` moves its connection (and its models, filters,
-/// and fallbacks) to `[providers.NEW]`. The shared `timeout_secs`,
-/// `max_retries`, and `stream` stay with `api`. A model of `[agent]` on
-/// `api` is registered under `[models]` for the new provider, so the main
-/// agent stays on it.
 pub fn rename_provider(path: &Path, old: &str, new: &str) -> Result<()> {
     edit_config_file(path, false, |text| with_provider_renamed(text, old, new))
 }
 
-/// Settings of `api` that describe its connection rather than transport
-/// defaults shared by every provider.
-const API_CONNECTION_KEYS: &[&str] = &[
-    "auth",
-    "chatgpt_auth_file",
-    "base_url",
-    "api_key_env",
-    "wire_api",
-    "models",
-    "allowed_models",
-    "disabled_models",
-    "fallback",
-    "context_window",
-];
-
 pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<String> {
-    if new == API_PROVIDER {
-        bail!("'{API_PROVIDER}' is the provider that is always there");
-    }
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-    let exists = |document: &DocumentMut, name: &str| {
-        document
-            .get("providers")
-            .and_then(Item::as_table_like)
-            .is_some_and(|providers| providers.contains_key(name))
-    };
-    if exists(&document, new) {
+    let providers = document
+        .get_mut("providers")
+        .and_then(Item::as_table_like_mut)
+        .filter(|providers| providers.contains_key(old))
+        .with_context(|| format!("provider '{old}' is not in the config file"))?;
+    if providers.contains_key(new) {
         bail!("provider '{new}' already exists");
     }
-    let moved = if old == API_PROVIDER {
-        let mut table = Table::new();
-        let spelled_api = document.contains_key("api");
-        let api = if spelled_api {
-            document.get_mut("api")
-        } else {
-            document
-                .get_mut("providers")
-                .and_then(|providers| providers.get_mut(API_PROVIDER))
-        };
-        match api {
-            // Moving the keys with their decor keeps the comments above them.
-            Some(Item::Table(api)) => {
-                for key in API_CONNECTION_KEYS {
-                    if let Some((key, item)) = api.remove_entry(key) {
-                        table.insert_formatted(&key, item);
-                    }
-                }
-            }
-            Some(item) => {
-                if let Some(api) = item.as_table_like_mut() {
-                    for key in API_CONNECTION_KEYS {
-                        if let Some(item) = api.remove(key) {
-                            table.insert(key, item);
-                        }
-                    }
-                }
-            }
-            None => {}
-        }
-        // What is left of `[providers.api]` is what the others share; an
-        // empty one says nothing.
-        if !spelled_api {
-            if let Some(providers) = document
-                .get_mut("providers")
-                .and_then(Item::as_table_like_mut)
-            {
-                let empty = providers
-                    .get(API_PROVIDER)
-                    .and_then(Item::as_table_like)
-                    .is_some_and(|api| api.is_empty());
-                if empty {
-                    providers.remove(API_PROVIDER);
-                }
-            }
-        }
-        Item::Table(table)
-    } else {
-        if !exists(&document, old) {
-            bail!("provider '{old}' is not in the config file");
-        }
-        document["providers"]
-            .as_table_like_mut()
-            .and_then(|providers| providers.remove(old))
-            .context("providers is not a table")?
-    };
-    let providers = document.entry("providers").or_insert_with(|| {
-        let mut table = Table::new();
-        table.set_implicit(true);
-        Item::Table(table)
-    });
-    providers
-        .as_table_like_mut()
-        .context("providers is not a table")?
-        .insert(new, moved);
+    let moved = providers.remove(old).expect("it is there");
+    providers.insert(new, moved);
 
     let renamed = |table: &mut dyn TableLike, key: &str| {
         if let Some(Item::Value(Value::String(name))) = table.get_mut(key) {
@@ -244,9 +154,6 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
             }
         }
     };
-    if let Some(api) = document.get_mut("api").and_then(Item::as_table_like_mut) {
-        renamed(api, "fallback");
-    }
     if let Some(run) = document
         .get_mut("webhook")
         .and_then(|webhook| webhook.get_mut("run"))
@@ -338,33 +245,6 @@ pub(super) fn with_provider_renamed(text: &str, old: &str, new: &str) -> Result<
             }
         }
     }
-    // The model of [agent] on `api` stays where it ran.
-    if old == API_PROVIDER {
-        let model = document
-            .get("agent")
-            .and_then(|agent| agent.get("model"))
-            .and_then(Item::as_str)
-            .map_or_else(
-                || crate::application::settings::AgentSettings::default().model,
-                str::to_string,
-            );
-        // Unregistered, or registered without a provider, it ran on `api`.
-        let pinned = match super::migrate::entry(&document, &model) {
-            None => Some(super::migrate::register(&mut document, new, &model, None)?),
-            Some((Some(id), None, effort)) => Some(super::migrate::register_in(
-                &mut document,
-                new,
-                &id,
-                effort.as_deref(),
-                true,
-            )?),
-            Some(_) => None,
-        };
-        if let Some(name) = pinned {
-            let agent = table_mut(&mut document, "agent")?;
-            set_value(agent, "model", Some(&SettingValue::Text(name)));
-        }
-    }
     Ok(document.to_string())
 }
 
@@ -389,8 +269,52 @@ pub fn remove_provider(path: &Path, name: &str) -> Result<()> {
         if removed.is_none() {
             bail!("provider '{name}' is not in the config file");
         }
+        check_removed(text, &document.to_string())?;
         Ok(document.to_string())
     })
+}
+
+/// Refuse a change from `old` to `new` that takes a provider away and leaves
+/// something that would then run elsewhere without a word. (Other names of
+/// a provider that is gone are errors of the file itself.)
+fn check_removed(old: &str, new: &str) -> Result<()> {
+    super::migrate::refuse_missing_api(new)?;
+    let providers = |text: &str| -> Result<Vec<String>> {
+        let document: DocumentMut = text.parse().context("failed to parse TOML")?;
+        let providers = document.get("providers").and_then(Item::as_table_like);
+        Ok(providers
+            .into_iter()
+            .flat_map(|providers| providers.iter())
+            .map(|(name, _)| name.to_string())
+            .collect())
+    };
+    let left = providers(new)?;
+    let removed: Vec<String> = providers(old)?
+        .into_iter()
+        .filter(|name| !left.contains(name))
+        .collect();
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let config = AppConfig::parse(new).context("the updated config would be invalid")?;
+    // `MODEL@PROVIDER` is the whole name of a model once there is no such
+    // provider.
+    for name in config.models.keys() {
+        if let (_, Some(provider)) = super::selection::model_key(name) {
+            if removed.iter().any(|removed| removed == provider) {
+                bail!("[models] still has '{name}' for the provider '{provider}'; remove it first");
+            }
+        }
+    }
+    // Without a provider, the environment's OpenAI is the one.
+    if left.is_empty() && config.default_provider().is_some() {
+        bail!(
+            "'{}' is still the last provider while [agent].model is '{}'; choose a model of another provider, or remove [agent].model first",
+            removed.join("', '"),
+            config.agent.settings.model
+        );
+    }
+    Ok(())
 }
 
 /// Replace the config file at `path` with `edit` applied to its text, when
@@ -402,7 +326,9 @@ fn edit_config_file(
     edit: impl FnOnce(&str) -> Result<String>,
 ) -> Result<()> {
     edit_config_text(path, create, |text| {
-        edit(&super::migrate::settle_model_choice_text(text)?)
+        let updated = edit(&super::migrate::settle_text(text)?)?;
+        super::migrate::refuse_missing_api(&updated)?;
+        Ok(updated)
     })
 }
 
@@ -465,18 +391,6 @@ pub(super) fn with_provider_changes(
     changes: &[(&str, Option<SettingValue>)],
 ) -> Result<String> {
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-    if name == API_PROVIDER {
-        if adding {
-            bail!("'{API_PROVIDER}' is always there; change it with `ano provider set {API_PROVIDER}`, or give it a name with `ano provider rename {API_PROVIDER} NAME`");
-        }
-        for (key, value) in changes {
-            if *key == "enabled" {
-                bail!("the '{API_PROVIDER}' provider cannot be disabled");
-            }
-            set_value(api_table_mut(&mut document)?, key, value.as_ref());
-        }
-        return Ok(document.to_string());
-    }
     set_entry_values(&mut document, "providers", name, adding, changes)?;
     Ok(document.to_string())
 }
@@ -676,23 +590,10 @@ fn revision(text: Option<&str>) -> String {
     }
 }
 
-/// What the file sets, with `[api]` under its name among the providers
-/// (`providers.api`), whichever way the file spells it, and the model of
-/// a run as it is spelled now.
+/// What the file sets, as it is spelled now.
 fn settings_values(text: &str) -> Result<serde_json::Value> {
-    let text = super::migrate::settle_model_choice_text(text)?;
-    let mut table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
-    if let Some(api) = table.remove("api") {
-        let providers = table
-            .entry("providers")
-            .or_insert_with(|| toml::Value::Table(toml::Table::new()))
-            .as_table_mut()
-            .context("providers is not a table")?;
-        if providers.contains_key(API_PROVIDER) {
-            bail!("[api] and [providers.{API_PROVIDER}] are the same provider; keep one of them");
-        }
-        providers.insert(API_PROVIDER.into(), api);
-    }
+    let text = super::migrate::settle_text(text)?;
+    let table: toml::Table = toml::from_str(&text).context("failed to parse TOML")?;
     serde_json::to_value(table).context("the config file holds a value JSON cannot")
 }
 
@@ -709,27 +610,9 @@ type Change = (Vec<Segment>, Option<serde_json::Value>);
 
 pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<String> {
     use super::schema::SCHEMA;
-    // Saving writes the model of a run as it is spelled now.
-    let text = &super::migrate::settle_model_choice_text(text)?;
+    // Saving writes the file as it is spelled now.
+    let text = &super::migrate::settle_text(text)?;
     let old = settings_values(text)?;
-    // A page from before `[providers.api]` still sends the provider as
-    // `api`; read as it stands, that would be a provider taken away.
-    let mut values = values.clone();
-    if let Some(table) = values.as_object_mut() {
-        if let Some(api) = table.remove("api") {
-            let providers = table
-                .entry("providers")
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .context("providers is not a table")?;
-            if providers.contains_key(API_PROVIDER) {
-                bail!(
-                    "[api] and [providers.{API_PROVIDER}] are the same provider; keep one of them"
-                );
-            }
-            providers.insert(API_PROVIDER.into(), api);
-        }
-    }
     let mut changes = Vec::new();
     diff_table(
         old.as_object(),
@@ -739,67 +622,20 @@ pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<St
         &mut changes,
     );
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-    // A file that spells the provider `[api]` keeps that spelling, so
-    // builds from before `[providers.api]` can still read it.
-    let legacy = document.contains_key("api");
     for (path, value) in &changes {
-        let applied = match path.as_slice() {
-            [Segment::Key(table), Segment::Key(name), rest @ ..]
-                if legacy && table == "providers" && name == API_PROVIDER =>
-            {
-                let mut path = vec![Segment::Key("api".into())];
-                path.extend(rest.iter().cloned());
-                apply_in_table(
-                    document.as_table_mut(),
-                    super::schema::LEGACY_API,
-                    &path,
-                    value.as_ref(),
-                )
-            }
-            _ => apply_in_table(document.as_table_mut(), SCHEMA, path, value.as_ref()),
-        };
-        applied.with_context(|| format!("cannot change {}", describe(path)))?;
+        apply_in_table(document.as_table_mut(), SCHEMA, path, value.as_ref())
+            .with_context(|| format!("cannot change {}", describe(path)))?;
     }
-    // The api provider is there without a table, so an empty one says
-    // nothing, and a build from before `[providers.api]` cannot read it.
-    if let Some(providers) = document
-        .get_mut("providers")
-        .and_then(Item::as_table_like_mut)
+    if document
+        .get("providers")
+        .and_then(Item::as_table_like)
+        .is_some_and(|providers| providers.is_empty())
     {
-        let empty = providers
-            .get(API_PROVIDER)
-            .and_then(Item::as_table_like)
-            .is_some_and(|api| api.is_empty());
-        if empty {
-            providers.remove(API_PROVIDER);
-        }
-        if providers.is_empty() {
-            document.remove("providers");
-        }
+        document.remove("providers");
     }
-    Ok(document.to_string())
-}
-
-/// The table of the `api` provider: `[api]` where the file has it,
-/// `[providers.api]` otherwise, made when missing.
-fn api_table_mut(document: &mut DocumentMut) -> Result<&mut dyn TableLike> {
-    if document.contains_key("api") {
-        return document["api"]
-            .as_table_like_mut()
-            .context("[api] is not a table");
-    }
-    let providers = document.entry("providers").or_insert_with(|| {
-        let mut table = Table::new();
-        table.set_implicit(true);
-        Item::Table(table)
-    });
-    providers
-        .as_table_like_mut()
-        .context("providers is not a table")?
-        .entry(API_PROVIDER)
-        .or_insert(Item::Table(Table::new()))
-        .as_table_like_mut()
-        .with_context(|| format!("[providers.{API_PROVIDER}] is not a table"))
+    let updated = document.to_string();
+    check_removed(text, &updated)?;
+    Ok(updated)
 }
 
 fn describe(path: &[Segment]) -> String {

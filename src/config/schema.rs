@@ -7,6 +7,7 @@
 //! table that is missing here fails the build's tests.
 
 use super::AppConfig;
+use crate::infrastructure::openai::ApiSettings;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -54,7 +55,8 @@ pub enum Kind {
     },
     /// The name of a registered model (`[models]`, or an earlier preset),
     /// chosen from those of the page. `unset` is what leaving it out means;
-    /// with `unregistered`, any other name is a model of the `api` provider.
+    /// with `unregistered`, any other name is a model of the environment's
+    /// provider, while the file has none.
     Model {
         #[serde(skip_serializing_if = "str::is_empty")]
         unset: &'static str,
@@ -147,7 +149,7 @@ const AGENT: &[Field] = &[
     field(
         "model",
         "モデル",
-        "「モデル」に登録したものから選びます。接続先と推論の強さはその登録のもの",
+        "「モデル」に登録したものから選びます。接続先と推論の強さはその登録のもの。選ばなければ、会話ごとに選びます",
         Kind::Model {
             unset: "",
             unregistered: true,
@@ -252,34 +254,28 @@ const AGENT: &[Field] = &[
     ),
 ];
 
-/// The keys `[api]` and `[providers.NAME]` share.
-macro_rules! connection_fields {
-    ($($extra:expr),* $(,)?) => {
-        &[
-            $($extra,)*
-            field("base_url", "URL", "Responses API（または Chat Completions・Anthropic Messages）のエンドポイント。LM Studio なら http://127.0.0.1:1234/v1。anthropic は省略すると https://api.anthropic.com/v1", Kind::Text),
-            field("api_key_env", "API キーの環境変数", "API キーを入れた環境変数の名前（キーそのものは書きません）", Kind::Text),
-            detail("auth", "認証", "chatgpt は ChatGPT のサブスクリプション（先に ano auth login）", Kind::Choice { options: &["api_key", "chatgpt"] }),
-            detail("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text),
-            field("wire_api", "API の種類", "Responses API の無いサーバーには chat_completions、Claude には anthropic", Kind::Choice { options: &["responses", "chat_completions", "anthropic"] }),
-            detail("stream", "ストリーミング", "生成中の回答を表示します", Kind::Bool),
-            detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
-            detail("max_retries", "再試行の回数", "接続の失敗と 429・5xx の再試行", Kind::Integer),
-            detail("context_window", "コンテキスト長", "1回のリクエストのトークン数。LM Studio は自動で取得します", Kind::Integer),
-            detail("models", "モデルの候補", "モデルの一覧を返さない接続先で選べるモデル", Kind::Strings),
-            detail("allowed_models", "使ってよいモデル", "完全一致か末尾の * の前方一致。空欄は制限なし", Kind::Strings),
-            detail("disabled_models", "使わないモデル", "", Kind::Strings),
-            detail("fallback", "代わりの接続先", "つながらない・混んでいるときに順に試す接続先の名前", Kind::Strings),
-        ]
-    };
-}
-
-const PROVIDER: &[Field] = connection_fields!(field(
-    "enabled",
-    "使う",
-    "オフにすると設定を残したまま使えなくします",
-    Kind::Bool
-),);
+/// The keys of `[providers.NAME]`.
+const PROVIDER: &[Field] = &[
+    field(
+        "enabled",
+        "使う",
+        "オフにすると設定を残したまま使えなくします",
+        Kind::Bool,
+    ),
+    field("base_url", "URL", "Responses API（または Chat Completions・Anthropic Messages）のエンドポイント。LM Studio なら http://127.0.0.1:1234/v1。省略すると OpenAI（環境変数 OPENAI_BASE_URL があればその URL）、API の種類が anthropic なら https://api.anthropic.com/v1", Kind::Text),
+    field("api_key_env", "API キーの環境変数", "API キーを入れた環境変数の名前（キーそのものは書きません）", Kind::Text),
+    detail("auth", "認証", "chatgpt は ChatGPT のサブスクリプション（先に ano auth login）", Kind::Choice { options: &["api_key", "chatgpt"] }),
+    detail("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text),
+    field("wire_api", "API の種類", "Responses API の無いサーバーには chat_completions、Claude には anthropic", Kind::Choice { options: &["responses", "chat_completions", "anthropic"] }),
+    detail("stream", "ストリーミング", "生成中の回答を表示します", Kind::Bool),
+    detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
+    detail("max_retries", "再試行の回数", "接続の失敗と 429・5xx の再試行", Kind::Integer),
+    detail("context_window", "コンテキスト長", "1回のリクエストのトークン数。LM Studio は自動で取得します", Kind::Integer),
+    detail("models", "モデルの候補", "モデルの一覧を返さない接続先で選べるモデル", Kind::Strings),
+    detail("allowed_models", "使ってよいモデル", "完全一致か末尾の * の前方一致。空欄は制限なし", Kind::Strings),
+    detail("disabled_models", "使わないモデル", "", Kind::Strings),
+    detail("fallback", "代わりの接続先", "つながらない・混んでいるときに順に試す接続先の名前", Kind::Strings),
+];
 
 const MODEL: &[Field] = &[
     field(
@@ -635,13 +631,9 @@ macro_rules! feature {
     };
 }
 
-/// `[api]`, the earlier spelling of `[providers.api]`, for writing to a file
-/// that still has it.
-pub(super) const LEGACY_API: &[Field] = &[field("api", "", "", Kind::Table { fields: PROVIDER })];
-
 /// Every table of the config file, in the order the page shows them.
 pub const SCHEMA: &[Field] = &[
-    field("providers", "接続先", "モデルにつなぐ先（URL・API キー・API の種類）。どのモデルを使うかは「モデル」で決めます。api は、登録に無いモデルを動かす接続先です", Kind::Named { fields: PROVIDER }),
+    field("providers", "接続先", "モデルにつなぐ先（URL・API キー・API の種類）。名前は自由に付けられ、どのモデルを使うかは「モデル」で決めます", Kind::Named { fields: PROVIDER }),
     field("models", "モデル", "使うモデルと、その接続先・推論の強さ。名前はモデルの名前で、エージェント・セッション・役割はこの名前で選びます。同じモデルを接続先ごとに登録するときは「モデル名@接続先」と書きます", Kind::Named { fields: MODEL }),
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
@@ -666,13 +658,12 @@ pub const SCHEMA: &[Field] = &[
 pub fn defaults() -> Value {
     let config = AppConfig::default();
     let agent = &config.agent;
-    let api = &config.api;
+    let api = ApiSettings::default();
     let webhook = &config.webhook;
     let history = &config.history;
     let feature = |enabled: bool| json!({"enabled": enabled});
     json!({
         "agent": {
-            "model": agent.settings.model,
             "approval_mode": agent.approval_mode,
             "project_instructions": agent.project_instructions,
             "max_tool_rounds": agent.settings.max_tool_rounds,
@@ -684,27 +675,14 @@ pub fn defaults() -> Value {
             "compaction": agent.settings.compaction,
             "clear_old_tool_results": agent.settings.clear_old_tool_results,
         },
-        // stream, timeout_secs, and max_retries come from the api provider;
-        // the page shows the file's values of it when it sets them.
-        "providers": {
-            "*": {
-                "enabled": true,
-                "auth": api.auth,
-                "wire_api": api.wire_api,
-                "stream": api.stream,
-                "timeout_secs": api.timeout_secs,
-                "max_retries": api.max_retries,
-            },
-            "api": {
-                "base_url": api.base_url,
-                "api_key_env": api.api_key_env,
-                "auth": api.auth,
-                "wire_api": api.wire_api,
-                "stream": api.stream,
-                "timeout_secs": api.timeout_secs,
-                "max_retries": api.max_retries,
-            },
-        },
+        "providers": {"*": {
+            "enabled": true,
+            "auth": api.auth,
+            "wire_api": api.wire_api,
+            "stream": api.stream,
+            "timeout_secs": api.timeout_secs,
+            "max_retries": api.max_retries,
+        }},
         "checks": {"*": {"timeout_secs": 90}},
         "mcp_servers": {"*": {
             "enabled": true,

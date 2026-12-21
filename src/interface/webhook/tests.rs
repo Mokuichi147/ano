@@ -6,13 +6,13 @@ use super::{
     unix_now, WebhookState,
 };
 use crate::{
-    application::{agent::AgentResult, registry::ToolRegistry},
+    application::{agent::AgentResult, ports::ResponsesApi, registry::ToolRegistry},
     config::AppConfig,
     domain::{
         plan::{RunOutcome, TaskPlan},
         usage::{StopReason, UsageSummary},
     },
-    harness::Harness,
+    harness::{models::Connections, Harness},
     infrastructure::{mcp::McpPool, openai::OpenAiClient},
 };
 use axum::{
@@ -47,13 +47,22 @@ fn completed(text: &str, plan: TaskPlan) -> JobOutcome {
     }))
 }
 
+/// `client` as that of the provider a config without providers has.
+pub(super) fn connected(client: Arc<dyn ResponsesApi>) -> Connections {
+    let mut connections = Connections::default();
+    connections.insert(crate::config::ENV_PROVIDER, client);
+    connections
+}
+
 fn state() -> WebhookState {
     let config = AppConfig::without_features();
     WebhookState {
         harness: Harness::bare(ToolRegistry::new()),
         config,
-        client: Arc::new(OpenAiClient::new("test", "http://127.0.0.1:1234/v1")),
-        connections: Default::default(),
+        connections: connected(Arc::new(OpenAiClient::new(
+            "test",
+            "http://127.0.0.1:1234/v1",
+        ))),
         mcp: Arc::new(McpPool::new(Vec::new())),
         jobs: RwLock::new(HashMap::new()),
         job_slots: Arc::new(Semaphore::new(1)),
@@ -204,7 +213,7 @@ async fn queued_cancellation_requires_its_own_signature_and_is_idempotent() {
 async fn cancelling_running_job_releases_slot_and_preserves_completed_results() {
     let (client, started, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     let state = Arc::new(state);
     let id = enqueue(&state, "hang").await;
     tokio::time::timeout(Duration::from_secs(3), started.notified())
@@ -246,7 +255,7 @@ async fn cancelling_running_job_releases_slot_and_preserves_completed_results() 
 async fn running_jobs_report_plan_and_recent_events() {
     let (client, started, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     let state = Arc::new(state);
     let id = enqueue(&state, "progress").await;
     tokio::time::timeout(Duration::from_secs(3), started.notified())
@@ -278,7 +287,7 @@ async fn running_jobs_report_plan_and_recent_events() {
 async fn job_timeout_releases_capacity_for_queued_work() {
     let (client, started, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     state.config.webhook.job_timeout_secs = 1;
     let state = Arc::new(state);
     let first = enqueue(&state, "hang").await;
@@ -304,7 +313,7 @@ async fn job_timeout_releases_capacity_for_queued_work() {
 async fn shutdown_cancels_running_and_queued_jobs_and_stops_admission() {
     let (client, started, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     let state = Arc::new(state);
     let running = enqueue(&state, "hang").await;
     tokio::time::timeout(Duration::from_secs(3), started.notified())
@@ -346,7 +355,7 @@ async fn tool_panic_finishes_job_and_next_job_can_run() {
     }
     let (client, _, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     state
         .harness
         .registry
@@ -673,7 +682,7 @@ async fn signed_tasks_run_on_the_provider_and_model_of_webhook_run() {
         "[providers.local]\nbase_url = 'http://127.0.0.1:9/v1'\nmodel = 'qwen'\n[webhook.run]\nprovider = 'local'",
     )
     .unwrap();
-    // The [api] client points at a closed port, so only the provider answers.
+    // The default client points at a closed port, so only the provider answers.
     state.connections.insert("local", Arc::new(local));
     let state = Arc::new(state);
     let id = enqueue(&state, "hello").await;
@@ -690,7 +699,7 @@ async fn a_broken_skill_file_does_not_fail_the_job() {
     std::fs::write(broken.join("SKILL.md"), "no frontmatter").unwrap();
     let (client, _, server) = api_fixture().await;
     let mut state = state();
-    state.client = Arc::new(client);
+    state.connections = connected(Arc::new(client));
     let library = Arc::new(crate::infrastructure::skills::SkillLibrary::new(
         skills.path(),
     ));

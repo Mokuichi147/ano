@@ -184,8 +184,7 @@ async fn setup_with_harness(
     let state = Arc::new(WebhookState {
         harness,
         config,
-        client: api.clone(),
-        connections: Default::default(),
+        connections: super::super::tests::connected(api.clone()),
         mcp: Arc::new(McpPool::new(Vec::new())),
         jobs: RwLock::new(HashMap::new()),
         job_slots: Arc::new(Semaphore::new(1)),

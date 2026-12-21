@@ -1,7 +1,7 @@
 //! The provider, model, and reasoning effort of a run: presets, the layers
 //! that choose them, and their resolution.
 
-use super::{validate_name, AppConfig, API_PROVIDER};
+use super::{validate_name, AppConfig, ENV_PROVIDER};
 use crate::{
     application::settings::{validate_reasoning_effort, AgentSettings},
     domain::{run::RunSettings, session::ModelChoice},
@@ -276,14 +276,16 @@ impl AppConfig {
     }
 
     /// What `[agent].model` chooses: the registered model (or preset) of
-    /// that name, else that model on `api`.
+    /// that name, else that model, on a provider still to be chosen.
+    /// Nothing when it is not set.
     fn agent_request(&self) -> ModelRequest {
         let model = &self.agent.settings.model;
-        if self.presets.contains_key(model) {
+        if model.is_empty() {
+            ModelRequest::default()
+        } else if self.presets.contains_key(model) {
             ModelRequest::preset(model)
         } else {
             ModelRequest {
-                provider: Some(API_PROVIDER.into()),
                 model: Some(model.clone()),
                 ..ModelRequest::default()
             }
@@ -291,22 +293,69 @@ impl AppConfig {
     }
 
     /// The provider runs use unless one is chosen: that of the model of
-    /// `[agent]`, `api` when it names none.
-    pub fn default_provider(&self) -> &str {
+    /// `[agent]`. `None` until `[agent]` names a model that has one; while
+    /// the file has no provider, any model runs on [`ENV_PROVIDER`].
+    pub fn default_provider(&self) -> Option<&str> {
+        if self.agent.settings.model.is_empty() {
+            return None;
+        }
         self.agent_preset()
             .and_then(|preset| preset.provider.as_deref())
-            .unwrap_or(API_PROVIDER)
+            .or_else(|| self.providers.is_empty().then_some(ENV_PROVIDER))
+    }
+
+    /// The provider there is only one of: that of the file, or
+    /// [`ENV_PROVIDER`] while the file has none.
+    fn only_provider(&self) -> Option<&str> {
+        let mut names = self.provider_names();
+        match (names.next(), names.next()) {
+            (None, _) => Some(ENV_PROVIDER),
+            (only, None) => only,
+            _ => None,
+        }
+    }
+
+    /// `choice`, saved with a session, as a request for the next run.
+    pub fn saved_request(&self, choice: &ModelChoice) -> ModelRequest {
+        let provider = super::migrate::saved_provider(&choice.provider, self.providers.is_empty());
+        ModelRequest {
+            provider: Some(provider.to_string()),
+            ..ModelRequest::from(choice)
+        }
+    }
+
+    /// `name`, or the default provider without one, or the only one there
+    /// is; fails when there are several and none is the default.
+    pub fn provider_or_default<'a>(&'a self, name: Option<&'a str>) -> Result<&'a str> {
+        name.or_else(|| self.default_provider())
+            .or_else(|| self.only_provider())
+            .context("no provider is chosen: name one, or set [agent].model to a model of [models]")
     }
 
     /// The model a layer that chooses the provider `name` alone runs, after
-    /// `current`: `current` when it is registered for the provider (see
-    /// `provider_models`), else the provider's model (see `provider_model`),
-    /// else `current` when none is registered. Fails when several are and
-    /// none of them comes first.
-    fn switched_model(&self, name: &str, current: &str) -> Result<Option<String>> {
+    /// `current`, a model on the provider `from`: `current` when it is
+    /// registered for the provider (see `provider_models`), else the
+    /// provider's model (see `provider_model`). Fails when several are
+    /// registered and none of them comes first. When none is, `current`
+    /// stays, unless it is registered for another provider: that provider's
+    /// names mean nothing to this one.
+    fn switched_model(
+        &self,
+        name: &str,
+        from: Option<&str>,
+        current: &str,
+    ) -> Result<Option<String>> {
         let models = self.provider_models(name);
-        if models.is_empty() || models.contains(&current) {
+        if models.contains(&current) {
             return Ok(None);
+        }
+        if models.is_empty() {
+            return match from.filter(|from| self.provider_models(from).contains(&current)) {
+                Some(from) => bail!(
+                    "provider '{name}' has no registered model, and '{current}' is one of '{from}'; choose a model of '{name}' as well"
+                ),
+                None => Ok(None),
+            };
         }
         match self.provider_model(name) {
             Some(model) => Ok(Some(model.to_string())),
@@ -330,9 +379,11 @@ impl AppConfig {
     /// model then starts with.
     pub fn select_model(&self, requests: &[ModelRequest]) -> Result<ModelSelection> {
         let base = self.agent_request();
-        let mut provider = API_PROVIDER.to_string();
+        let mut provider: Option<String> =
+            self.providers.is_empty().then(|| ENV_PROVIDER.to_string());
         let mut model = self.agent.settings.model.clone();
         let mut reasoning_effort = None;
+        let mut named = false;
         for (index, request) in std::iter::once(&base).chain(requests).enumerate() {
             let preset = match request.preset.as_deref() {
                 None | Some(DEFAULT_PRESET) => None,
@@ -350,30 +401,49 @@ impl AppConfig {
                 asked |= layer_effort.is_some();
                 if let Some(name) = layer_provider {
                     self.provider_settings(name)?;
-                    provider.clone_from(name);
                     if layer_model.is_none() {
-                        if let Some(switched) = self.switched_model(name, &model)? {
+                        if let Some(switched) =
+                            self.switched_model(name, provider.as_deref(), &model)?
+                        {
                             model = switched;
                         }
                     }
+                    provider = Some(name.clone());
                 }
                 if let Some(name) = layer_model {
                     if name.trim().is_empty() {
                         bail!("model must not be empty");
                     }
                     model.clone_from(name);
+                    named = index > 0;
                 }
                 if let Some(effort) = layer_effort {
                     validate_reasoning_effort("reasoning effort", effort)?;
                     reasoning_effort = Some(effort.clone());
                 }
                 if (!asked && model != before) || index == 0 {
-                    if let Some(effort) = self.model_effort(&provider, &model) {
+                    if let Some(effort) =
+                        self.model_effort(provider.as_deref().unwrap_or_default(), &model)
+                    {
                         reasoning_effort = Some(effort.to_string());
                     }
                 }
             }
         }
+        if model.is_empty() {
+            bail!("no model is chosen: register one under [models] and set [agent].model to its name, or choose one for this run");
+        }
+        // A model chosen for this run can only mean the one provider. That of
+        // [agent] may be from before the provider was added, so it does not.
+        let provider = provider.or_else(|| {
+            named
+                .then(|| self.only_provider())
+                .flatten()
+                .map(str::to_string)
+        });
+        let Some(provider) = provider else {
+            bail!("no provider is chosen for the model '{model}': register the model under [models] with its provider, or choose a provider for this run");
+        };
         if !self.provider_enabled(&provider) {
             bail!("provider '{provider}' is disabled; enable it with `ano provider enable {provider}`");
         }

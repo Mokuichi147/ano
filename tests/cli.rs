@@ -222,7 +222,7 @@ async fn runs_continue_without_mcp_servers_that_fail_to_connect() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("agent.toml"),
-        "[api]\nmax_retries = 0\n\n[[mcp_servers]]\nlabel = \"web\"\ntransport = \"streamable_http\"\nurl = \"https://mcp.example.invalid/mcp\"\nauthorization_env = \"ANO_TEST_MISSING_TOKEN\"\n",
+        "[agent]\nmodel = \"test-model\"\n\n[api]\nmax_retries = 0\n\n[[mcp_servers]]\nlabel = \"web\"\ntransport = \"streamable_http\"\nurl = \"https://mcp.example.invalid/mcp\"\nauthorization_env = \"ANO_TEST_MISSING_TOKEN\"\n",
     )
     .unwrap();
 

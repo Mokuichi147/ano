@@ -21,7 +21,7 @@
 
 | セクション | 内容 | 詳細 |
 | --- | --- | --- |
-| `[providers.<name>]` | 接続先（endpoint・API キーの環境変数名・タイムアウト・リトライ・ストリーミング）と、その既定モデル・使えるモデル・フォールバック先。`api` はほかを選ばないときに使う接続先（旧表記 `[api]` も読めます） | [ローカル AI](#ローカル-ailm-studioollama-など)・[接続先の切り替え](providers.md#複数の接続先を切り替える) |
+| `[providers.<name>]` | 接続先（endpoint・API キーの環境変数名・タイムアウト・リトライ・ストリーミング）と、使えるモデル・フォールバック先。名前は自由（旧表記 `[api]` も読めます） | [ローカル AI](#ローカル-ailm-studioollama-など)・[接続先の切り替え](providers.md#複数の接続先を切り替える) |
 | `[models."<name>"]` | モデルごとの既定値（接続先・推論の強さ）。モデルはその名前で選べる | [モデルとロール](providers.md#モデルとロール) |
 | `[agent.roles]` | メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うモデル（`[models]` の名前） | [モデルとロール](providers.md#モデルとロール) |
 | `[agent]` | モデル・instructions・推論設定・プロジェクト指示・承認モード・実行ラウンド数・並行数・tool 出力の上限・圧縮・トークン上限 | [docs/agent-runtime.md](agent-runtime.md) |
@@ -73,22 +73,25 @@ project_instructions = ["AGENTS.md", "docs/agent-rules.md"]   # 既定は ["AGEN
 
 `run` の `workspace` と MCP の `cwd` の相対パスは、設定ファイルのあるディレクトリを基準に解決します。OS 標準の設定ディレクトリに置いた設定では、絶対パスか `~/...` で指定してください。先頭の `~`（`~` と `~/...`）はホームディレクトリに展開します（MCP の `command` も同様）。CLI の `--workspace` は起動ディレクトリを基準にします。
 
-API キーは設定ファイルに保存せず、`api_key_env` で指定した環境変数から読み込みます。環境変数は `.env` にも書けます。起動時にカレントディレクトリ（無ければ親ディレクトリ）の `.env`、続いて OS 標準の設定ディレクトリの `.env`（`config.toml` の隣）を読みます。すでに設定されている変数は上書きしないため、優先順はシェルの環境変数、カレントの `.env`、設定ディレクトリの `.env` の順です。設定ディレクトリの `.env` は、どのディレクトリから起動しても使う API キー（MCP の `url` が参照する変数を含む）の置き場所に向いています。秘密情報を含むので、所有者だけが読めるようにしてください（`chmod 600`）。`OPENAI_BASE_URL` を設定すると、設定ファイルの `[providers.api]` の `base_url` より優先して endpoint を変更できます（モックサーバーなど）。`api` 以外の接続先と `wire_api = "anthropic"` の `[providers.api]` は `OPENAI_BASE_URL` の影響を受けません。
+API キーは設定ファイルに保存せず、`api_key_env` で指定した環境変数から読み込みます。環境変数は `.env` にも書けます。起動時にカレントディレクトリ（無ければ親ディレクトリ）の `.env`、続いて OS 標準の設定ディレクトリの `.env`（`config.toml` の隣）を読みます。すでに設定されている変数は上書きしないため、優先順はシェルの環境変数、カレントの `.env`、設定ディレクトリの `.env` の順です。設定ディレクトリの `.env` は、どのディレクトリから起動しても使う API キー（MCP の `url` が参照する変数を含む）の置き場所に向いています。秘密情報を含むので、所有者だけが読めるようにしてください（`chmod 600`）。`OPENAI_BASE_URL` は、`base_url` を書いていない OpenAI 形式の接続先と、接続先を 1 つも書いていないときの endpoint になります。`base_url` を書いた接続先・`wire_api = "anthropic"`・`auth = "chatgpt"` の接続先は影響を受けません。
 
 ## ローカル AI（LM Studio・Ollama など）
 
-OpenAI 互換の `/v1/responses` を提供するサーバーなら、`[providers.api]` の `base_url` を差し替えて使えます。
+OpenAI 互換の `/v1/responses` を提供するサーバーなら、接続先として足すだけで使えます（名前は自由です）。
 
 ```toml
-[providers.api]
+[providers.local]
 base_url = "http://127.0.0.1:1234/v1"      # LM Studio。Ollama なら http://127.0.0.1:11434/v1
+
+[models."ロードしたモデル名"]
+provider = "local"
 
 [agent]
 model = "ロードしたモデル名"
 ```
 
 - **API キーは不要です。** キーが必須なのは OpenAI 公式の endpoint（`api.openai.com`）だけで、それ以外は `api_key_env` の環境変数が未設定なら Authorization ヘッダーを付けずに送ります。LAN 内の別マシンや Docker 上のサーバーでも同じです。サーバー側で認証を有効にしている場合は、`api_key_env` に指定した環境変数にキーを設定してください。
-- `--config` を省略すると `./.ano/config.toml`、OS 標準の設定ディレクトリの `config.toml` の順に探し、どちらも無ければ組み込みの既定値を使います。`./config.toml` は自動では読みません（[設定ファイル](#設定ファイル)）。どこからでも同じ接続先を使うには OS 標準の設定ディレクトリに置くか、環境変数 `OPENAI_BASE_URL` で endpoint を指定してください。設定が読まれていないと既定の OpenAI endpoint に接続しようとして、API キーがないというエラーになります。
+- `--config` を省略すると `./.ano/config.toml`、OS 標準の設定ディレクトリの `config.toml` の順に探し、どちらも無ければ組み込みの既定値を使います。`./config.toml` は自動では読みません（[設定ファイル](#設定ファイル)）。どこからでも同じ接続先を使うには OS 標準の設定ディレクトリに置くか、環境変数 `OPENAI_BASE_URL` で endpoint を指定してください。設定が読まれていないと、使うモデルが決まっていないというエラーになります。
 - LM Studio で Remote MCP を使う場合は、Server Settings で MCP 利用を有効にします。
 - 回答はストリーミングで表示します（`stream: true` に対応していない server でも動きます）。
 - 長い会話の圧縮は、`/responses/compact` の代わりにモデル自身が書く要約で行います（`[agent] compaction = "auto"` の既定動作）。LM Studio が返す読み込み中のコンテキスト長に近づいたところで圧縮します。llama.cpp の server も `/v1/models` の `meta.n_ctx` から取得します。ほかのサーバーでは `context_window` を指定してください（[履歴の圧縮](agent-runtime.md#履歴の圧縮)）。
@@ -99,7 +102,9 @@ model = "ロードしたモデル名"
 [providers.chat]
 base_url = "http://192.168.1.10:8080/v1"
 wire_api = "chat_completions"
-model = "ロードしたモデル名"
+
+[models."ロードしたモデル名"]
+provider = "chat"
 ```
 
 - 要求と応答を Responses API の形式との間で変換するため、tool の実行・ストリーミング表示・セッション・要約による圧縮はそのまま使えます。サーバーは応答を保存しないので、毎回履歴全体を送ります。
@@ -108,7 +113,7 @@ model = "ロードしたモデル名"
 
 ## Claude（Anthropic API）
 
-Anthropic の API キーで Claude を使うには、`wire_api = "anthropic"` を指定します。`base_url` と `api_key_env` を省略すると、`https://api.anthropic.com/v1` と `ANTHROPIC_API_KEY` を使います（`api` でもほかの接続先でも同じです）。
+Anthropic の API キーで Claude を使うには、`wire_api = "anthropic"` を指定します。`base_url` と `api_key_env` を省略すると、`https://api.anthropic.com/v1` と `ANTHROPIC_API_KEY` を使います。
 
 ```toml
 [providers.claude]

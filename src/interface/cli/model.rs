@@ -7,7 +7,7 @@ use super::{
     provider::{known_models, provider_heading, KnownModels},
 };
 use crate::{
-    config::{update_provider, AppConfig, SettingValue},
+    config::{update_provider, AppConfig, SettingValue, ENV_PROVIDER},
     domain::provider::ModelFilter,
     infrastructure::openai::ApiSettings,
 };
@@ -81,8 +81,9 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ModelArgs)
                     config.provider_settings(name)?;
                     vec![name]
                 }
+                None if config.providers.is_empty() => vec![ENV_PROVIDER],
                 None => config
-                    .listed_provider_names()
+                    .provider_names()
                     .filter(|name| config.provider_enabled(name))
                     .collect(),
             };
@@ -109,7 +110,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ModelArgs)
         ModelCommand::Add(args) => register(config, config_path, args, true),
         ModelCommand::Remove(args) => register(config, config_path, args, false),
         ModelCommand::Edit { provider } => {
-            let name = provider.as_deref().unwrap_or(config.default_provider());
+            let name = config.provider_or_default(provider.as_deref())?;
             let settings = config.provider_settings(name)?;
             require_terminal("ano model edit", &["ano model enable", "ano model disable"])?;
             let models = known_models(&settings).await?.names;
@@ -151,10 +152,7 @@ pub(super) async fn run(config: &AppConfig, config_path: &Path, args: ModelArgs)
 
 /// Add models to, or remove them from, the provider's `models`.
 fn register(config: &AppConfig, config_path: &Path, args: ModelsArgs, add: bool) -> Result<()> {
-    let name = args
-        .provider
-        .as_deref()
-        .unwrap_or(config.default_provider());
+    let name = config.provider_or_default(args.provider.as_deref())?;
     let mut registered = config.provider_settings(name)?.models;
     let changed: Vec<&str> = args
         .models
@@ -193,10 +191,7 @@ async fn toggle(
     args: ToggleArgs,
     enabled: bool,
 ) -> Result<()> {
-    let name = args
-        .provider
-        .as_deref()
-        .unwrap_or(config.default_provider());
+    let name = config.provider_or_default(args.provider.as_deref())?;
     let settings = config.provider_settings(name)?;
     let state = if enabled { "enabled" } else { "disabled" };
     let exact: Vec<&str> = args

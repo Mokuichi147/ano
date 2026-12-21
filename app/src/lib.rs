@@ -9,8 +9,8 @@ use ano::{
     interface::web::{EmbeddedOptions, EmbeddedWeb},
     register_builtin_tools, McpGateway, McpPool, ToolRegistry,
 };
-use anyhow::{Context, Result};
 use ano_web_ui::Response;
+use anyhow::{Context, Result};
 use axum::{body::Body, http::Request};
 use futures::StreamExt;
 use serde::Deserialize;
@@ -270,9 +270,10 @@ mod tests {
         let request = build_request(method, path, &headers, body.as_bytes().to_vec()).unwrap();
         let (sender, receiver) = channel();
         let (cancel, cancelled) = oneshot::channel();
-        CORE.runtime.spawn(respond_to(request, cancelled, move |response| {
-            sender.send(response).ok();
-        }));
+        CORE.runtime
+            .spawn(respond_to(request, cancelled, move |response| {
+                sender.send(response).ok();
+            }));
         let mut cancel = Some(cancel);
         let (mut status, mut bytes) = (0, Vec::new());
         loop {
@@ -314,7 +315,11 @@ mod tests {
         std::env::set_var("HOME", root.path());
         std::env::set_var("XDG_DATA_HOME", root.path());
         let config = root.path().join("config.toml");
-        std::fs::write(&config, "[api]\nbase_url = 'http://127.0.0.1:9/v1'\n").unwrap();
+        std::fs::write(
+            &config,
+            "[agent]\nmodel = 'm'\n[api]\nbase_url = 'http://127.0.0.1:9/v1'\n",
+        )
+        .unwrap();
         let options = StartOptions {
             container: root.path().into(),
             workspace: root.path().join("workspace"),

@@ -1,9 +1,17 @@
-use crate::infrastructure::{chatgpt::auth::ChatGptAuth, openai::ApiSettings};
+use crate::{
+    config::AppConfig,
+    infrastructure::{chatgpt::auth::ChatGptAuth, openai::ApiAuth},
+};
 use anyhow::{bail, Result};
 use clap::{Args, Subcommand};
+use std::path::PathBuf;
 
 #[derive(Debug, Args)]
 pub(super) struct AuthArgs {
+    /// 認証情報の保存先（`chatgpt_auth_file`）を使う接続先。省略時は
+    /// ChatGPT を使う接続先のもの。
+    #[arg(long, global = true)]
+    provider: Option<String>,
     #[command(subcommand)]
     command: AuthCommand,
 }
@@ -21,8 +29,8 @@ enum AuthCommand {
     Logout,
 }
 
-pub(super) async fn run(settings: &ApiSettings, args: AuthArgs) -> Result<()> {
-    let auth = ChatGptAuth::new(settings.chatgpt_auth_file.as_deref())?;
+pub(super) async fn run(config: &AppConfig, args: AuthArgs) -> Result<()> {
+    let auth = ChatGptAuth::new(auth_file(config, args.provider.as_deref())?.as_deref())?;
     match args.command {
         AuthCommand::Login => {
             tokio::select! {
@@ -31,7 +39,7 @@ pub(super) async fn run(settings: &ApiSettings, args: AuthArgs) -> Result<()> {
                 }) => result?,
                 _ = tokio::signal::ctrl_c() => bail!("ChatGPT ログインを中止しました"),
             }
-            println!("ChatGPT にログインしました。config.toml の [providers.api]（または接続先）に auth = \"chatgpt\" を設定すると利用できます。");
+            println!("ChatGPT にログインしました。接続先が無ければ ano provider add chatgpt --auth chatgpt で追加すると利用できます。");
         }
         AuthCommand::Status { json } => {
             let status = auth.status()?;
@@ -54,4 +62,24 @@ pub(super) async fn run(settings: &ApiSettings, args: AuthArgs) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where the login is kept: the `chatgpt_auth_file` of `provider`, or of the
+/// providers that use ChatGPT, which must agree. `None` is the usual place.
+fn auth_file(config: &AppConfig, provider: Option<&str>) -> Result<Option<PathBuf>> {
+    if let Some(name) = provider {
+        return Ok(config.provider_settings(name)?.chatgpt_auth_file);
+    }
+    let mut files: Vec<Option<PathBuf>> = config
+        .providers
+        .values()
+        .filter(|provider| provider.auth == ApiAuth::Chatgpt)
+        .map(|provider| provider.chatgpt_auth_file.clone())
+        .collect();
+    files.sort();
+    files.dedup();
+    if files.len() > 1 {
+        bail!("ChatGPT を使う接続先ごとに認証情報の保存先が違います。--provider で接続先を指定してください");
+    }
+    Ok(files.pop().flatten())
 }

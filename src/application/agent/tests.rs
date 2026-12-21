@@ -90,7 +90,7 @@ fn registry_with(tools: &[(&str, &str)]) -> ToolRegistry {
 fn agent(registry: ToolRegistry, mcp_servers: Vec<McpServerConfig>) -> Agent {
     Agent::new(
         OpenAiClient::new("test", "http://127.0.0.1:1234/v1"),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(mcp_servers)),
         registry,
         UserPolicy::default(),
@@ -226,7 +226,7 @@ fn extracts_text_from_raw_response_items() {
 fn initial_tool_payload_is_constant_size() {
     let agent = Agent::new(
         OpenAiClient::new("test", "http://127.0.0.1:1234/v1"),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(Vec::new())),
         registry_with(&[("echo", "Return a value")]),
         UserPolicy::default(),
@@ -1235,7 +1235,7 @@ async fn approval_handlers_see_the_request_and_their_reasons_are_reported() {
     });
     let agent = Agent::new(
         OpenAiClient::new("test", &server_mock.url),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![server])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -1279,7 +1279,7 @@ async fn approval_handlers_see_the_earlier_requests_of_the_conversation() {
     });
     let agent = Agent::new(
         OpenAiClient::new("test", &server_mock.url),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![close_issue_server()])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -1365,7 +1365,7 @@ async fn responses_mcp_servers_with_unresolved_settings_are_left_out() {
     .await;
     let agent = Agent::new(
         OpenAiClient::new("test", &server_mock.url),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![unresolved_url, missing_token, usable])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -1476,7 +1476,7 @@ async fn responses_mcp_approval_requires_policy_and_selection() {
     });
     let agent = Agent::new(
         OpenAiClient::new("test", "http://127.0.0.1:1234/v1"),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![server])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -1574,7 +1574,7 @@ fn selected_mcp_tool_is_the_only_tool_sent_to_the_endpoint() {
 fn approval_agent(registry: ToolRegistry, approval: Arc<dyn ApprovalHandler>) -> Agent {
     Agent::new(
         OpenAiClient::new("test", "http://127.0.0.1:1234/v1"),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(Vec::new())),
         registry,
         UserPolicy::default(),

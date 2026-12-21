@@ -355,7 +355,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         invalid: RefCell::new(HashSet::new()),
         #[cfg(target_os = "ios")]
         keys: RefCell::new(Default::default()),
-        models: RefCell::new((API.into(), None)),
+        models: RefCell::new((String::new(), None)),
         tools: RefCell::new(BTreeMap::new()),
         #[cfg(not(target_arch = "wasm32"))]
         logging_in: RefCell::new(None),
@@ -649,21 +649,7 @@ impl Settings {
     }
 
     /// The default of the key at `defaults`, a path with `*` for entries.
-    /// A provider takes what it leaves out from the `api` provider, as the
-    /// page sets it.
     fn default(&self, defaults: &Path) -> Option<Value> {
-        if let [Step::Key(table), Step::Key(entry), Step::Key(name)] = defaults.as_slice() {
-            if table == "providers" && entry == "*" && INHERITED.contains(&name.as_str()) {
-                let api = vec![
-                    Step::Key("providers".into()),
-                    Step::Key(API.into()),
-                    Step::Key(name.clone()),
-                ];
-                if let Some(value) = self.value(&api) {
-                    return Some(value);
-                }
-            }
-        }
         lookup(&self.defaults, defaults)
             .filter(|value| !value.is_null())
             .cloned()
@@ -1030,7 +1016,7 @@ impl Settings {
         defaults: &Path,
     ) -> naui::Result<()> {
         let ui = &self.app.ui;
-        let mut names: Vec<String> = self
+        let names: Vec<String> = self
             .value(path)
             .and_then(|value| {
                 value
@@ -1038,24 +1024,11 @@ impl Settings {
                     .map(|table| table.keys().cloned().collect())
             })
             .unwrap_or_default();
-        // The provider used when no other is chosen is always there, first,
-        // whether or not the file says anything about it.
         let providers = matches!(path.as_slice(), [Step::Key(key)] if key == "providers");
-        if providers {
-            names.retain(|name| name != API);
-            names.insert(0, API.into());
-        }
         for name in names {
             let entry = with(path, Step::Key(name.clone()));
-            let always = providers && name == API;
-            // Its own defaults where it has them, as `api` does.
-            let own = with(defaults, Step::Key(name.clone()));
-            let entry_defaults = if lookup(&self.defaults, &own).is_some() {
-                own
-            } else {
-                with(defaults, Step::Key("*".into()))
-            };
-            // It cannot be turned off or removed.
+            let entry_defaults = with(defaults, Step::Key("*".into()));
+            #[cfg(target_os = "ios")]
             let mut field = field.clone();
             // On a phone the API key is typed in, and the name it is kept
             // under is ano's to choose (`key_env`).
@@ -1065,24 +1038,21 @@ impl Settings {
                     fields.retain(|field| field["key"] != "api_key_env");
                 }
             }
-            if always {
-                if let Some(fields) = field["fields"].as_array_mut() {
-                    fields.retain(|field| {
-                        !NOT_OF_API.contains(&field["key"].as_str().unwrap_or_default())
-                    });
-                }
-            }
+            #[cfg(target_os = "ios")]
             let field = &field;
-            container.append(
-                &self.entry(&name, field, &entry, &entry_defaults, !always, {
-                    let this = Rc::clone(self);
-                    let entry = entry.clone();
-                    move || {
+            container.append(&self.entry(&name, field, &entry, &entry_defaults, true, {
+                let this = Rc::clone(self);
+                let entry = entry.clone();
+                let name = name.clone();
+                move || {
+                    if providers {
+                        this.remove_provider(&name);
+                    } else {
                         this.set(&entry, None);
                         this.render();
                     }
-                })?,
-            );
+                }
+            })?);
         }
         // A model is added by choosing it from what a provider lists.
         if matches!(path.as_slice(), [Step::Key(key)] if key == "models") {
@@ -1110,7 +1080,7 @@ impl Settings {
                     return;
                 }
                 let entry = with(&path, Step::Key(new.clone()));
-                if this.value(&entry).is_some() || (providers && new == API) {
+                if this.value(&entry).is_some() {
                     this.set_status(&format!("「{new}」はもうあります"), TextColor::Danger);
                     return;
                 }
@@ -1524,10 +1494,27 @@ impl Settings {
         row.set_align(Align::Fill);
         let (providers, labels) = self.listing_providers();
         let (chosen, listed) = self.models.borrow().clone();
-        let chosen = if providers.contains(&chosen) {
-            chosen
-        } else {
-            API.to_string()
+        let enabled = |name: &&String| {
+            self.value(&vec![
+                Step::Key("providers".into()),
+                Step::Key((*name).clone()),
+                Step::Key("enabled".into()),
+            ]) != Some(json!(false))
+        };
+        let first = || providers.iter().find(enabled).or(providers.first());
+        // What another provider listed, such as one removed since, is not a
+        // model of this one.
+        let listed = listed.filter(|_| providers.contains(&chosen));
+        let Some(chosen) = providers
+            .iter()
+            .find(|name| **name == chosen)
+            .or_else(first)
+            .cloned()
+        else {
+            let hint = ui.label("先に「接続先」を追加してください")?;
+            hint.set_style(TextStyle::Caption);
+            row.append(&hint);
+            return Ok(row);
         };
         let line = ui.stack(Orientation::Horizontal)?;
         line.set_spacing(8.0);
@@ -1613,42 +1600,64 @@ impl Settings {
         Ok(row)
     }
 
-    /// The providers of the page, `api` first, and how the list shows
-    /// them: what `api` points at, and which are turned off.
+    /// The providers of the page, and how the list shows them.
     fn listing_providers(&self) -> (Vec<String>, Vec<String>) {
         let providers = match self.value(&vec![Step::Key("providers".into())]) {
             Some(Value::Object(providers)) => providers,
             _ => Default::default(),
         };
-        let api = providers.get(API).cloned().unwrap_or(Value::Null);
-        let points_at = if api["wire_api"] == "anthropic" {
-            "Claude"
-        } else if api["base_url"]
-            .as_str()
-            .is_none_or(|url| url.trim().is_empty() || url.contains("api.openai.com"))
-        {
-            "OpenAI"
-        } else {
-            ""
-        };
-        let mut names = vec![API.to_string()];
-        let mut labels = vec![if points_at.is_empty() {
-            API.to_string()
-        } else {
-            format!("{API}（{points_at}）")
-        }];
-        for (name, provider) in &providers {
-            if name == API {
-                continue;
-            }
-            names.push(name.clone());
-            labels.push(if provider["enabled"] == false {
-                format!("{name}（オフ）")
-            } else {
-                name.clone()
-            });
+        providers
+            .into_iter()
+            .map(|(name, provider)| {
+                let label = if provider["enabled"] == false {
+                    format!("{name}（オフ）")
+                } else {
+                    name.clone()
+                };
+                (name, label)
+            })
+            .unzip()
+    }
+
+    /// Take the provider `name` off the page, with what is only of use with
+    /// it, and say so: nothing is written until the page is saved.
+    fn remove_provider(self: &Rc<Self>, name: &str) {
+        #[cfg(target_os = "ios")]
+        self.keys.borrow_mut().remove(&key(&vec![
+            Step::Key("providers".into()),
+            Step::Key(name.into()),
+        ]));
+        let removed = without_provider(&mut self.values.borrow_mut(), name);
+        self.changed();
+        self.render();
+        let mut said = format!("「{name}」を外しました");
+        if removed.models > 0 {
+            said = format!("「{name}」と、そのモデル {} 件を外しました", removed.models);
         }
-        (names, labels)
+        if removed.agent {
+            said += "。エージェントのモデルを「モデル」から選んでください";
+        }
+        if !removed.roles.is_empty() {
+            let roles: Vec<&str> = removed
+                .roles
+                .iter()
+                .map(|role| match role.as_str() {
+                    "delegate" => "サブエージェント",
+                    "review" => "レビュー",
+                    "approval" => "承認",
+                    "triage" => "振り分け",
+                    other => other,
+                })
+                .collect();
+            said += &format!(
+                "。{}は、エージェントと同じモデルになります",
+                roles.join("・")
+            );
+        }
+        self.set_status(
+            &format!("{said}（「保存」で反映します）"),
+            TextColor::Warning,
+        );
     }
 
     /// Register `model` of `provider` under `[models]` (as `MODEL@PROVIDER`
@@ -1664,7 +1673,10 @@ impl Settings {
         let on = |this: &Self, name: &str| {
             this.value(&vec![Step::Key("models".into()), Step::Key(name.into())])
                 .is_some_and(|entry| {
-                    entry["provider"].as_str().unwrap_or(API) == provider
+                    let own = name
+                        .rsplit_once('@')
+                        .is_some_and(|(id, own)| own == provider && id == model);
+                    (own || entry["provider"] == provider)
                         && entry["model"].as_str().is_none_or(|own| own == model)
                 })
         };
@@ -2144,10 +2156,9 @@ impl Settings {
         // Where a key typed now goes (`name_keys`).
         let kept = match provider.as_slice() {
             [_, Step::Key(name)]
-                if name != API
-                    && self
-                        .value(&with(provider, Step::Key("api_key_env".into())))
-                        .is_none() =>
+                if self
+                    .value(&with(provider, Step::Key("api_key_env".into())))
+                    .is_none() =>
             {
                 own_key_env(name)
             }
@@ -2207,7 +2218,7 @@ impl Settings {
                 .is_some_and(|value| value.as_str().is_some_and(|env| !env.trim().is_empty()));
             // Its own, so that one's key is never sent to another.
             if let [_, Step::Key(name)] = path.as_slice() {
-                if !named && name != API {
+                if !named {
                     self.set(&env, Some(json!(own_key_env(name))));
                 }
             }
@@ -2316,12 +2327,16 @@ const FEATURES: &[&str] = &[
     "events",
 ];
 
-/// The provider used when no other is chosen: `[providers.api]`, which the
-/// server gives under this name even from a file that spells it `[api]`.
-const API: &str = "api";
-
-/// Keys of a provider that `api` does not have: it cannot be turned off.
-const NOT_OF_API: &[&str] = &["enabled"];
+/// What went with a provider taken off the page.
+#[derive(Debug, Default, PartialEq)]
+struct Removed {
+    /// How many models of `[models]`.
+    models: usize,
+    /// The model of `[agent]`, which is to be chosen again.
+    agent: bool,
+    /// The roles of `[agent.roles]`, which the model of `[agent]` plays now.
+    roles: Vec<String>,
+}
 
 /// The keys of an MCP server changed while using it; the others register it.
 const MCP_USE: &[&str] = &[
@@ -2331,8 +2346,59 @@ const MCP_USE: &[&str] = &[
     "disabled_tools",
 ];
 
-/// Keys a provider takes from `api` when it leaves them out.
-const INHERITED: &[&str] = &["stream", "timeout_secs", "max_retries"];
+/// Take the provider `name` out of `values`, with its models, the choices of
+/// those models in `[agent]`, and its place among the fallbacks of others. A
+/// preset or a run that names it stays, and saving says so.
+fn without_provider(values: &mut Value, name: &str) -> Removed {
+    let mut removed = Removed::default();
+    let mut left = 0;
+    if let Some(Value::Object(providers)) = values.get_mut("providers") {
+        providers.remove(name);
+        left = providers.len();
+        for provider in providers.values_mut().filter_map(Value::as_object_mut) {
+            if let Some(Value::Array(fallback)) = provider.get_mut("fallback") {
+                fallback.retain(|next| next != name);
+                if fallback.is_empty() {
+                    provider.remove("fallback");
+                }
+            }
+        }
+    }
+    let mut models = Vec::new();
+    if let Some(Value::Object(entries)) = values.get_mut("models") {
+        entries.retain(|model, entry| {
+            let own = entry["provider"] == name
+                || model.rsplit_once('@').is_some_and(|(_, own)| own == name);
+            if own {
+                models.push(model.clone());
+            }
+            !own
+        });
+    }
+    removed.models = models.len();
+    let gone = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .is_some_and(|chosen| models.iter().any(|model| model == chosen))
+    };
+    if let Some(Value::Object(agent)) = values.get_mut("agent") {
+        // Without any provider left, no model can run.
+        if gone(agent.get("model")) || (left == 0 && agent.contains_key("model")) {
+            agent.remove("model");
+            removed.agent = true;
+        }
+        if let Some(Value::Object(roles)) = agent.get_mut("roles") {
+            roles.retain(|role, chosen| {
+                let gone = gone(Some(chosen));
+                if gone {
+                    removed.roles.push(role.clone());
+                }
+                !gone
+            });
+        }
+    }
+    removed
+}
 
 /// Features that work only while others are on.
 const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed", "routines"])];
@@ -2419,7 +2485,11 @@ fn model_choices(
             }),
     );
     let note = if field["unregistered"] == true {
-        "未登録。接続先は api"
+        // Only while there is no provider does the environment's run it.
+        match values["providers"].as_object() {
+            Some(providers) if !providers.is_empty() => "未登録のため使えません",
+            _ => "未登録",
+        }
     } else if current == Some(crate::chat::DEFAULT_PRESET) {
         "エージェントのモデル"
     } else {
@@ -2433,7 +2503,7 @@ fn model_choices(
 /// provider is, or the provider's list of models leaves it out.
 fn model_off(values: &Value, name: &str) -> Option<&'static str> {
     let providers = &values["providers"];
-    let known = |provider: &str| provider == API || providers.get(provider).is_some();
+    let known = |provider: &str| providers.get(provider).is_some();
     let (model, provider) = if let Some(entry) = values["models"].get(name) {
         match name.rsplit_once('@') {
             Some((model, provider)) if known(provider) => (model, Some(provider)),
@@ -2487,8 +2557,47 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 
 #[cfg(test)]
 mod tests {
-    use super::{model_choices, model_off, without_item, ServerTools};
+    use super::{model_choices, model_off, without_item, without_provider, Removed, ServerTools};
     use serde_json::json;
+
+    #[test]
+    fn a_provider_taken_off_the_page_takes_its_models_along() {
+        for name in ["api", "lan"] {
+            let mut values = json!({
+                "providers": {name: {}, "far": {"fallback": [name], "stream": false}},
+                "models": {
+                    "a": {"provider": name},
+                    format!("b@{name}"): {},
+                    "c": {"provider": "far"},
+                    "d": {},
+                },
+                "agent": {"model": "a", "roles": {"review": format!("b@{name}"), "triage": "c"}},
+            });
+            let removed = without_provider(&mut values, name);
+            assert_eq!(
+                removed,
+                Removed {
+                    models: 2,
+                    agent: true,
+                    roles: vec!["review".into()],
+                }
+            );
+            assert_eq!(
+                values,
+                json!({
+                    "providers": {"far": {"stream": false}},
+                    "models": {"c": {"provider": "far"}, "d": {}},
+                    "agent": {"roles": {"triage": "c"}},
+                })
+            );
+        }
+        // What runs elsewhere stays, until there is no provider left.
+        let mut values = json!({"providers": {"api": {}, "lan": {}}, "models": {"c": {"provider": "lan"}}, "agent": {"model": "c"}});
+        assert_eq!(without_provider(&mut values, "api"), Removed::default());
+        assert_eq!(values["agent"]["model"], "c");
+        let mut values = json!({"providers": {"api": {}}, "agent": {"model": "typed"}});
+        assert!(without_provider(&mut values, "api").agent);
+    }
 
     fn listed(server: serde_json::Value) -> ServerTools {
         let tool = |name: &str, enabled: bool, available: bool| json!({"name": name, "enabled": enabled, "available": available, "allowed": true});
@@ -2604,6 +2713,6 @@ mod tests {
         let agent = json!({"unregistered": true});
         let shown = labels(&agent, Some("gpt-x"));
         assert_eq!(shown[0], "既定（gpt-main）");
-        assert_eq!(shown[6], "gpt-x（未登録。接続先は api）");
+        assert_eq!(shown[6], "gpt-x（未登録のため使えません）");
     }
 }

@@ -54,7 +54,11 @@ async fn chat_carries_history_between_turns_with_project_instructions() {
     .unwrap();
     std::fs::create_dir(workspace.path().join(".ano")).unwrap();
     let config = workspace.path().join(".ano/config.toml");
-    std::fs::write(&config, "[agent]\nreasoning_summary = 'auto'\n").unwrap();
+    std::fs::write(
+        &config,
+        "[agent]\nmodel = 'test-model'\nreasoning_summary = 'auto'\n",
+    )
+    .unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_ano"))
         .envs(common::isolated_env())
@@ -184,7 +188,12 @@ async fn chat_ignores_unrelated_root_config_with_os_settings_or_defaults() {
             .env("XDG_CONFIG_HOME", &config_home)
             .env("OPENAI_BASE_URL", &endpoint)
             .env("OPENAI_API_KEY", "test-fixture-key")
-            .arg("chat")
+            // Without a config file there is no model but the one named here.
+            .args(if os_config_exists {
+                &["chat"][..]
+            } else {
+                &["chat", "--model", "named-model"]
+            })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -209,10 +218,7 @@ async fn chat_ignores_unrelated_root_config_with_os_settings_or_defaults() {
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0]["model"], "shared-discovery-model");
-    assert_eq!(
-        requests[1]["model"],
-        ano::config::AppConfig::default().agent.settings.model
-    );
+    assert_eq!(requests[1]["model"], "named-model");
 }
 
 /// `/compact` replaces the conversation with the latest request and a
@@ -244,8 +250,9 @@ async fn chat_compacts_on_request_with_a_summary() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let workspace = tempfile::tempdir().unwrap();
-    // The built-in defaults, never the user's config in the OS config directory.
+    // The built-in defaults but for the model, never the user's config in the OS config directory.
     let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), "[agent]\nmodel = 'test-model'\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ano"))
         .envs(common::isolated_env())
         .current_dir(workspace.path())
@@ -329,8 +336,9 @@ async fn chat_sets_shows_and_clears_a_goal() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let workspace = tempfile::tempdir().unwrap();
-    // The built-in defaults, never the user's config in the OS config directory.
+    // The built-in defaults but for the model, never the user's config in the OS config directory.
     let config = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(config.path(), "[agent]\nmodel = 'test-model'\n").unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ano"))
         .envs(common::isolated_env())
         .current_dir(workspace.path())

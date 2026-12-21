@@ -359,7 +359,7 @@ async fn the_agent_runs_tools_through_chat_completions() {
     .await;
     let agent = Agent::new(
         client(&server.endpoint, true),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![])),
         ToolRegistry::new(),
         UserPolicy::default(),

@@ -29,7 +29,7 @@ use crate::{
     application::{automation::AutomationRegistry, ports::McpGateway, registry::ToolRegistry},
     config::{default_config_path, user_env_path, AppConfig},
     domain::approval::ApprovalMode,
-    harness::{models::connect_provider, Harness},
+    harness::Harness,
     infrastructure::{
         automation::register_builtin_automation,
         mcp::{redact_urls, McpPool},
@@ -417,7 +417,7 @@ pub async fn run() -> Result<()> {
     register_builtin_tools(&registry)?;
 
     match cli.command {
-        Command::Auth(args) => auth::run(&config.api, args).await,
+        Command::Auth(args) => auth::run(&config, args).await,
         Command::Session(args) => {
             let session = Session::inspect(args.path)?;
             if args.json {
@@ -502,10 +502,9 @@ async fn serve(mut config: AppConfig, args: ServeArgs, registry: ToolRegistry) -
     if args.allow_unauthenticated {
         config.webhook.allow_unauthenticated = true;
     }
-    let client = connect_provider(&config, config.default_provider())?;
     let kinds = automation_kinds(&config)?;
     let mcp: Arc<dyn McpGateway> = Arc::new(McpPool::new(config.mcp_servers.clone()));
-    let served = webhook::serve(config, client, Arc::clone(&mcp), registry, kinds).await;
+    let served = webhook::serve(config, None, Arc::clone(&mcp), registry, kinds).await;
     // Close MCP connections after jobs have stopped, even on failure.
     mcp.shutdown().await;
     served

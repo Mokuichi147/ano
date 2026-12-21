@@ -68,7 +68,7 @@ async fn runs_read_remember_and_forget_facts_about_the_user() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[memory]\nenabled = true\ndir = 'memory'\n",
+        "[agent]\nmodel = 'test-model'\n[memory]\nenabled = true\ndir = 'memory'\n",
     )
     .unwrap();
     for fact in ["Prefers green tea.", "Lives in Tokyo."] {
@@ -149,7 +149,7 @@ async fn a_disabled_memory_stays_out_of_runs() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[memory]\ndir = 'memory'\n",
+        "[agent]\nmodel = 'test-model'\n[memory]\ndir = 'memory'\n",
     )
     .unwrap();
     let added = ano(directory.path())
@@ -160,7 +160,7 @@ async fn a_disabled_memory_stays_out_of_runs() {
     assert!(added.status.success());
     std::fs::write(
         directory.path().join("config.toml"),
-        "[memory]\nenabled = false\ndir = 'memory'\n",
+        "[agent]\nmodel = 'test-model'\n[memory]\nenabled = false\ndir = 'memory'\n",
     )
     .unwrap();
 
@@ -202,7 +202,7 @@ async fn consolidation_merges_the_facts_the_model_names_and_keeps_a_backup() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[memory]\nenabled = true\ndir = 'memory'\n",
+        "[agent]\nmodel = 'test-model'\n[memory]\nenabled = true\ndir = 'memory'\n",
     )
     .unwrap();
     for fact in [

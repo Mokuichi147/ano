@@ -1793,7 +1793,10 @@ async fn a_provider_that_lists_no_models_offers_its_own() {
     let server = Server::start_configured(&config, None, |_| {}).await;
     let listed = |provider: &'static str| {
         server
-            .request(reqwest::Method::GET, &format!("/api/models?provider={provider}"))
+            .request(
+                reqwest::Method::GET,
+                &format!("/api/models?provider={provider}"),
+            )
             .send()
     };
     let sub = listed("sub").await.unwrap().json::<Value>().await.unwrap();
@@ -2319,4 +2322,39 @@ async fn a_history_that_cannot_be_marked_as_deleted_is_named_in_the_answer() {
     );
     assert!(!warning.contains("もう一度消します"), "{warning}");
     assert!(server.state.session(&id).is_none());
+}
+
+/// A role on a provider that cannot be set up (here without an API key, or
+/// turned off) leaves the models of the others usable.
+#[tokio::test]
+async fn a_role_that_cannot_connect_does_not_stop_other_providers() {
+    let url = fake_api(Arc::new(Notify::new())).await;
+    for broken in [
+        "wire_api = 'anthropic'\napi_key_env = 'ANO_TEST_UNSET_KEY'",
+        "base_url = 'http://127.0.0.1:9/v1'\nenabled = false",
+    ] {
+        for role in ["approval", "review", "delegate", "triage"] {
+            let config = format!(
+                "[agent]\nmodel = 'x'\n[agent.roles]\n{role} = 'y'\n[providers.api]\n{broken}\n[providers.lan]\nbase_url = '{url}'\nstream = false\n[models.x]\nprovider = 'lan'\n[models.y]\nprovider = 'api'\n"
+            );
+            let server = Server::start_configured(&config, None, |_| {}).await;
+            let created = server.post("/api/sessions", json!({})).await;
+            assert_eq!(created.status(), StatusCode::CREATED, "{role}: {broken}");
+            let id = created.json::<Value>().await.unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            server
+                .post(
+                    &format!("/api/sessions/{id}/messages"),
+                    json!({"text": "hi"}),
+                )
+                .await;
+            let events = server.wait_for(&id, "turn_finished", 1).await;
+            assert_eq!(events.last().unwrap()["error"], Value::Null, "{role}");
+            // The model of the broken provider itself still says so.
+            let refused = server.post("/api/sessions", json!({"preset": "y"})).await;
+            assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        }
+    }
 }

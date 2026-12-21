@@ -603,7 +603,7 @@ async fn the_agent_runs_tools_through_the_messages_api() {
     .await;
     let agent = Agent::new(
         client(&server.endpoint, true),
-        AgentSettings::default(),
+        AgentSettings::with_test_model(),
         Arc::new(McpPool::new(vec![])),
         ToolRegistry::new(),
         UserPolicy::default(),
@@ -711,17 +711,18 @@ fn the_anthropic_wire_api_defaults_to_anthropics_endpoint_and_key() {
     assert_eq!(proxy.api_key_env, "PROXY_KEY");
     // OpenAI の既定は変わらない。
     let config = AppConfig::parse("[providers.lan]\nbase_url = 'http://127.0.0.1:1/v1'\n").unwrap();
-    assert_eq!(config.api.base_url, "https://api.openai.com/v1");
     assert_eq!(
         config.provider_settings("lan").unwrap().api_key_env,
         "OPENAI_API_KEY"
     );
 
     // Anthropic の公式 endpoint はキーを要する。ChatGPT 認証とは組み合わせられない。
-    let mut settings = config.provider_settings("api").unwrap();
-    settings.wire_api = WireApi::Anthropic;
+    let mut settings = ApiSettings {
+        wire_api: WireApi::Anthropic,
+        ..ApiSettings::default()
+    };
+    assert_eq!(settings.base_url, "https://api.openai.com/v1");
     settings.api_key_env = "ANO_TEST_UNSET_ANTHROPIC_KEY".into();
-    settings.apply_wire_api_defaults();
     settings.base_url = "https://api.anthropic.com/v1".into();
     let error = create_client(&settings).err().unwrap();
     assert!(format!("{error:#}").contains("ANO_TEST_UNSET_ANTHROPIC_KEY is not set"));

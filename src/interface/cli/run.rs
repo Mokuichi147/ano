@@ -317,7 +317,7 @@ fn resolve_run_context(
         Some(path) if !command_line.chooses_model() && path.exists() => Session::inspect(path)
             .ok()
             .and_then(|data| data.model)
-            .map(|choice| ModelRequest::from(&choice)),
+            .map(|choice| config.saved_request(&choice)),
         _ => None,
     };
     let mut layers = base.clone();
@@ -382,9 +382,10 @@ mod tests {
 
     #[test]
     fn user_policy_and_disabled_tools_apply_to_cli_runs() {
-        let config =
-            AppConfig::parse("[users.default]\nallowed_tools = ['workspace_read', 'echo']")
-                .unwrap();
+        let config = AppConfig::parse(
+            "[agent]\nmodel = 'm'\n[users.default]\nallowed_tools = ['workspace_read', 'echo']",
+        )
+        .unwrap();
         let args = run_args(&["run", "--disable-tool", "echo", "review"]);
         let ExecutionProfile {
             policy, context, ..
@@ -468,7 +469,7 @@ mod tests {
         );
         drop(session);
 
-        // A conversation never follows a changed [api] silently.
+        // A conversation never follows a changed provider silently.
         let stay = context(&["--provider", "api"]);
         drop(open(&stay).unwrap());
         let mut unchosen = context(&[]);

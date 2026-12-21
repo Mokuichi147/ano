@@ -49,7 +49,7 @@ pub use application::{
     settings::AgentSettings,
 };
 pub use config::{
-    AppConfig, ModelRequest, ModelSelection, PresetSettings, API_PROVIDER, DEFAULT_PRESET,
+    AppConfig, ModelRequest, ModelSelection, PresetSettings, DEFAULT_PRESET, ENV_PROVIDER,
 };
 pub use domain::{
     automation::{AutomationEvent, Priority, Trust},

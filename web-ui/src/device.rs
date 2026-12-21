@@ -19,7 +19,7 @@ use std::{
     rc::Rc,
 };
 
-/// What the `api` provider points at, as the page offers it.
+/// What a provider points at, as the page offers it.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Local,
@@ -48,17 +48,91 @@ impl Kind {
         }
     }
 
-    /// The kind that the config file's `values` use.
-    fn of(values: &Value) -> Self {
-        let api = &values["providers"]["api"];
-        if api["wire_api"] == "anthropic" {
+    /// The name a provider set up here gets.
+    fn provider_name(self) -> &'static str {
+        match self {
+            Kind::Local => "local",
+            Kind::OpenAi => "openai",
+            Kind::Claude => "claude",
+        }
+    }
+
+    /// The kind of `provider`, an entry of `[providers]`.
+    fn of(provider: &Value) -> Self {
+        if provider["wire_api"] == "anthropic" {
             return Kind::Claude;
         }
-        match api["base_url"].as_str() {
+        match provider["base_url"].as_str() {
             Some(url) if !url.contains("api.openai.com") => Kind::Local,
             _ => Kind::OpenAi,
         }
     }
+}
+
+/// The model of `[agent]` in the config file's `values`, and the provider
+/// its entry of `[models]` names.
+fn in_use(values: &Value) -> Option<(String, String)> {
+    let name = values["agent"]["model"].as_str()?;
+    let entry = values["models"].get(name)?;
+    if let Some(provider) = entry["provider"].as_str() {
+        return Some((name.to_string(), provider.to_string()));
+    }
+    let (model, provider) = name.rsplit_once('@')?;
+    Some((model.to_string(), provider.to_string()))
+}
+
+/// The provider of `values` that the connection of `kind` is written to: the
+/// one in use when it is of this kind, else one of the kind under its usual
+/// name, else a name that is free.
+fn provider_for(values: &Value, kind: Kind) -> String {
+    let fits = |name: &str| {
+        values["providers"]
+            .get(name)
+            .map(|provider| Kind::of(provider) == kind)
+    };
+    if let Some((_, provider)) = in_use(values) {
+        if fits(&provider) == Some(true) {
+            return provider;
+        }
+    }
+    let usual = kind.provider_name();
+    std::iter::once(usual.to_string())
+        .chain((2..).map(|number| format!("{usual}-{number}")))
+        .find(|name| fits(name) != Some(false))
+        .expect("a free name")
+}
+
+/// The environment variable of the API key of `provider`: the one it has, so
+/// a key set on the settings page stays its key, else that of `kind`.
+fn key_name(values: &Value, provider: &str, kind: Kind) -> String {
+    values["providers"]
+        .get(provider)
+        .and_then(|provider| provider["api_key_env"].as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(kind.key_name())
+        .to_string()
+}
+
+/// Register `model` of `provider` in `values`, and make it that of `[agent]`.
+fn choose_model(values: &mut Value, provider: &str, model: &str) {
+    let on = |entry: &Value| entry["provider"] == provider;
+    let taken = ["models", "presets"]
+        .iter()
+        .filter_map(|table| values[*table].get(model))
+        .any(|entry| !on(entry));
+    let name = if taken {
+        format!("{model}@{provider}")
+    } else {
+        model.to_string()
+    };
+    if values["models"].get(&name).is_none() {
+        values["models"][&name] = if taken {
+            json!({})
+        } else {
+            json!({"provider": provider})
+        };
+    }
+    values["agent"]["model"] = json!(name);
 }
 
 /// `192.168.1.10:1234` and the like, as the URL of an API.
@@ -121,6 +195,8 @@ struct Connection {
     status: Label,
     /// The API keys in the keychain, by environment variable.
     keys: RefCell<serde_json::Map<String, Value>>,
+    /// The settings as the page was opened.
+    values: Value,
 }
 
 /// The page shown when no config file exists yet: where to start, with the
@@ -233,23 +309,20 @@ fn connection(app: &Rc<App>, settings: &Value) -> naui::Result<naui::Group> {
         fetch: fetch.clone(),
         status,
         keys: RefCell::new(load_keys()),
+        values: values.clone(),
     });
-    // Until there is a config file, start from a local AI.
-    let current = if settings["exists"] == true {
-        Kind::of(values)
-    } else {
-        Kind::Local
-    };
-    if settings["exists"] == true {
-        let api = &values["providers"]["api"];
+    // Until a model is in use, start from a local AI.
+    let mut current = Kind::Local;
+    if let Some((model, provider)) = in_use(values) {
+        let provider = &values["providers"][&provider];
+        current = Kind::of(provider);
         if current == Kind::Local {
             this.address
-                .set_text(api["base_url"].as_str().unwrap_or_default());
+                .set_text(provider["base_url"].as_str().unwrap_or_default());
         }
         this.chat_completions
-            .set_checked(api["wire_api"] == "chat_completions");
-        this.model
-            .set_text(values["agent"]["model"].as_str().unwrap_or_default());
+            .set_checked(provider["wire_api"] == "chat_completions");
+        this.model.set_text(&model);
     }
     select(&kind, KINDS.iter().position(|kind| *kind == current));
     this.kind_changed();
@@ -271,7 +344,14 @@ fn connection(app: &Rc<App>, settings: &Value) -> naui::Result<naui::Group> {
         move || {
             let this = Rc::clone(&this);
             this.app.clone().spawn(async move {
-                if this.save().await {
+                if this.model.text().trim().is_empty() {
+                    this.set_status(
+                        "モデル名を入力するか、一覧から選んでください",
+                        TextColor::Danger,
+                    );
+                    return;
+                }
+                if this.save().await.is_some() {
                     // ano started again: follow it from the start.
                     this.app.reload();
                 }
@@ -309,7 +389,11 @@ impl Connection {
         let key = self
             .keys
             .borrow()
-            .get(kind.key_name())
+            .get(&key_name(
+                &self.values,
+                &provider_for(&self.values, kind),
+                kind,
+            ))
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
@@ -328,116 +412,106 @@ impl Connection {
         self.fetch.set_enabled(!busy);
     }
 
-    /// `values` with the page's connection; what the page does not show is
-    /// kept.
-    fn applied(&self, mut values: Value) -> Result<Value, String> {
+    /// `values` with the page's connection, and the name of its provider;
+    /// what the page does not show is kept.
+    fn applied(&self, mut values: Value) -> Result<(Value, String), String> {
         if !values.is_object() {
             values = json!({});
         }
+        for table in ["providers", "models", "agent"] {
+            if !values[table].is_object() {
+                values[table] = json!({});
+            }
+        }
         let kind = self.selected();
-        // The server gives the provider under `providers.api`, and writes
-        // it back in the file's own spelling.
-        let providers = values
-            .as_object_mut()
-            .map(|values| values.entry("providers").or_insert_with(|| json!({})))
-            .ok_or("the settings are not a table")?;
-        if !providers.is_object() {
-            *providers = json!({});
-        }
-        let api = providers
-            .as_object_mut()
-            .expect("a table")
-            .entry("api")
-            .or_insert_with(|| json!({}));
-        if !api.is_object() {
-            *api = json!({});
-        }
-        let api = api.as_object_mut().expect("a table");
-        api.remove("auth");
-        api.insert("api_key_env".into(), json!(kind.key_name()));
+        let name = provider_for(&values, kind);
+        let mut provider = values["providers"]
+            .get(&name)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        provider.remove("auth");
+        // The connection set here is the one used.
+        provider.remove("enabled");
+        provider.insert("api_key_env".into(), json!(key_name(&values, &name, kind)));
         match kind {
             Kind::Local => {
-                api.insert("base_url".into(), json!(normalized(&self.address.text())?));
+                let url = normalized(&self.address.text())?;
+                provider.insert("base_url".into(), json!(url));
                 if self.chat_completions.is_checked() {
-                    api.insert("wire_api".into(), json!("chat_completions"));
+                    provider.insert("wire_api".into(), json!("chat_completions"));
                 } else {
-                    api.remove("wire_api");
+                    provider.remove("wire_api");
                 }
             }
             Kind::OpenAi => {
-                api.remove("base_url");
-                api.remove("wire_api");
+                provider.remove("base_url");
+                provider.remove("wire_api");
             }
             Kind::Claude => {
-                api.remove("base_url");
-                api.insert("wire_api".into(), json!("anthropic"));
+                provider.remove("base_url");
+                provider.insert("wire_api".into(), json!("anthropic"));
             }
         }
-        let agent = values
-            .as_object_mut()
-            .map(|values| values.entry("agent").or_insert_with(|| json!({})))
-            .expect("a table");
-        if !agent.is_object() {
-            *agent = json!({});
-        }
-        let agent = agent.as_object_mut().expect("a table");
+        values["providers"][&name] = Value::Object(provider);
         let model = self.model.text().trim().to_string();
         if model.is_empty() {
-            agent.remove("model");
+            if let Some(agent) = values["agent"].as_object_mut() {
+                agent.remove("model");
+            }
         } else {
-            agent.insert("model".into(), json!(model));
+            choose_model(&mut values, &name, &model);
         }
-        // The connection set here is the one used.
-        agent.remove("provider");
-        Ok(values)
+        Ok((values, name))
     }
 
     /// Write the config file and the keychain, and start ano again with
-    /// them. Whether it went well.
-    async fn save(&self) -> bool {
+    /// them. The provider it set up, when it went well.
+    async fn save(&self) -> Option<String> {
         self.set_busy(true);
         self.set_status("保存しています…", TextColor::Secondary);
         let saved = self.try_save().await;
         self.set_busy(false);
         match saved {
-            Ok(()) => {
+            Ok(provider) => {
                 self.set_status("保存しました", TextColor::Success);
-                true
+                Some(provider)
             }
             Err(error) => {
                 self.set_status(&error, TextColor::Danger);
-                false
+                None
             }
         }
     }
 
-    async fn try_save(&self) -> Result<(), String> {
+    async fn try_save(&self) -> Result<String, String> {
         let settings = api::get("/api/settings").await?;
-        let values = self.applied(settings["values"].clone())?;
+        let (values, provider) = self.applied(settings["values"].clone())?;
         let body = json!({"revision": settings["revision"], "values": values});
         api::put_detailed("/api/settings", &body)
             .await
             .map_err(|(error, _)| error)?;
-        let kind = self.selected();
+        let key_name = key_name(&values, &provider, self.selected());
         let key = self.key.text().trim().to_string();
         {
             let mut keys = self.keys.borrow_mut();
             if key.is_empty() {
-                keys.remove(kind.key_name());
+                keys.remove(&key_name);
             } else {
-                keys.insert(kind.key_name().into(), json!(key));
+                keys.insert(key_name, json!(key));
             }
         }
         save_keys(&self.keys.borrow())?;
-        restart().await
+        restart().await?;
+        Ok(provider)
     }
 
     async fn fetch_models(&self) {
-        if !self.save().await {
+        let Some(provider) = self.save().await else {
             return;
-        }
+        };
         self.set_busy(true);
-        let models = api::get("/api/models").await;
+        let models = api::get(&format!("/api/models?provider={provider}")).await;
         self.set_busy(false);
         let models = match models {
             Ok(models) => models,

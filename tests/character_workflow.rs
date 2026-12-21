@@ -58,7 +58,7 @@ async fn runs_take_on_the_character_and_change_it_with_approval() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[character]\nenabled = true\ndir = 'character'\n",
+        "[agent]\nmodel = 'test-model'\n[character]\nenabled = true\ndir = 'character'\n",
     )
     .unwrap();
 
@@ -153,7 +153,7 @@ async fn a_disabled_character_stays_out_of_runs() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[character]\ndir = 'character'\n",
+        "[agent]\nmodel = 'test-model'\n[character]\ndir = 'character'\n",
     )
     .unwrap();
     let set = ano(directory.path())
@@ -164,7 +164,7 @@ async fn a_disabled_character_stays_out_of_runs() {
     assert!(set.status.success());
     std::fs::write(
         directory.path().join("config.toml"),
-        "[character]\nenabled = false\ndir = 'character'\n",
+        "[agent]\nmodel = 'test-model'\n[character]\nenabled = false\ndir = 'character'\n",
     )
     .unwrap();
 

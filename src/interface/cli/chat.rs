@@ -505,11 +505,11 @@ fn format_presets(config: &AppConfig, base: &[ModelRequest], selection: &ModelSe
 /// Every provider, marking the current one, with its endpoint and model.
 fn format_providers(config: &AppConfig, selection: &ModelSelection) -> String {
     let current = selection.choice.provider.as_str();
+    // The environment's provider is in no list, but may be the current one.
+    let unlisted = Some(current).filter(|name| !config.providers.contains_key(*name));
     config
         .provider_names()
-        .filter(|name| {
-            *name == current || config.listed_provider_names().any(|listed| listed == *name)
-        })
+        .chain(unlisted)
         .map(|name| {
             let marker = if name == selection.choice.provider {
                 "*"
@@ -524,7 +524,7 @@ fn format_providers(config: &AppConfig, selection: &ModelSelection) -> String {
                 Some(model) => format!("{marker} {name}  {endpoint}  (model {model})"),
                 None => format!("{marker} {name}  {endpoint}"),
             };
-            if config.default_provider() == name {
+            if config.default_provider() == Some(name) {
                 line.push_str("  [default]");
             }
             if !config.provider_enabled(name) {
@@ -661,7 +661,6 @@ mod tests {
             .iter()
             .all(|item| item["type"] != "reasoning"));
         let listing = format_providers(&config, &selection);
-        // OPENAI_BASE_URL of the test environment may redirect [api].
         assert!(listing.contains("  api  ") && listing.contains("(model gpt-main)"));
         assert!(listing.contains("* lan  http://192.168.1.10:1234/v1/  (model qwen)"));
     }

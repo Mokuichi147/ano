@@ -60,7 +60,7 @@ async fn runs_post_ideas_that_the_user_rates() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
         directory.path().join("config.toml"),
-        "[feed]\nenabled = true\ndir = 'feed'\n",
+        "[agent]\nmodel = 'test-model'\n[feed]\nenabled = true\ndir = 'feed'\n",
     )
     .unwrap();
     let output = tokio::time::timeout(

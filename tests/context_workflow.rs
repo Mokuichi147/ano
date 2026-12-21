@@ -108,7 +108,7 @@ fn window() -> Value {
 
 fn workspace() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("agent.toml"), "[api]\nmax_retries=0\n[agent]\nmax_tool_rounds=8\ncompaction='remote'\n[users.default]\nallowed_tools=['workspace_*']\n").unwrap();
+    std::fs::write(directory.path().join("agent.toml"), "[api]\nmax_retries=0\n[agent]\nmodel = 'test-model'\nmax_tool_rounds=8\ncompaction='remote'\n[users.default]\nallowed_tools=['workspace_*']\n").unwrap();
     directory
 }
 
@@ -524,7 +524,7 @@ async fn summary_compaction_replaces_history_on_endpoints_without_the_compact_ap
     let directory = workspace();
     std::fs::write(
         directory.path().join("agent.toml"),
-        "[api]\nmax_retries=0\n[agent]\nmax_tool_rounds=8\ncompaction='summary'\n[users.default]\nallowed_tools=['workspace_*']\n",
+        "[api]\nmax_retries=0\n[agent]\nmodel = 'test-model'\nmax_tool_rounds=8\ncompaction='summary'\n[users.default]\nallowed_tools=['workspace_*']\n",
     )
     .unwrap();
     std::fs::write(directory.path().join("large.txt"), "x".repeat(12_000)).unwrap();
