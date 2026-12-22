@@ -91,6 +91,16 @@ fn without_item(expanded: &HashSet<String>, list: &str, index: usize) -> HashSet
     expanded.iter().filter_map(moved).collect()
 }
 
+/// Take what is kept for the item at `index` out of `kept`, and move what is
+/// for the items after it up by one.
+fn without_index<T>(kept: &mut BTreeMap<usize, T>, index: usize) {
+    *kept = std::mem::take(kept)
+        .into_iter()
+        .filter(|(at, _)| *at != index)
+        .map(|(at, item)| (if at > index { at - 1 } else { at }, item))
+        .collect();
+}
+
 /// The value at `path`, if any.
 fn lookup<'a>(value: &'a Value, path: &Path) -> Option<&'a Value> {
     path.iter().try_fold(value, |value, step| match step {
@@ -156,6 +166,10 @@ pub struct Settings {
     /// The API keys typed and not saved yet, by provider.
     #[cfg(target_os = "ios")]
     keys: RefCell<BTreeMap<String, String>>,
+    /// The tokens of MCP servers typed and not saved yet, by the server's
+    /// index in `mcp_servers`.
+    #[cfg(target_os = "ios")]
+    tokens: RefCell<BTreeMap<usize, String>>,
     /// The provider chosen under `[models]`, and the models it listed
     /// last (`None` when it does not list them), to register one.
     models: RefCell<(String, Option<Option<Vec<String>>>)>,
@@ -335,6 +349,8 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         invalid: RefCell::new(HashSet::new()),
         #[cfg(target_os = "ios")]
         keys: RefCell::new(Default::default()),
+        #[cfg(target_os = "ios")]
+        tokens: RefCell::new(Default::default()),
         models: RefCell::new((String::new(), None)),
         tools: RefCell::new(BTreeMap::new()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -1315,12 +1331,9 @@ impl Settings {
                     }
                     if servers {
                         // The servers after it move up by one.
-                        let mut tools = this.tools.borrow_mut();
-                        *tools = std::mem::take(&mut *tools)
-                            .into_iter()
-                            .filter(|(at, _)| *at != index)
-                            .map(|(at, listed)| (if at > index { at - 1 } else { at }, listed))
-                            .collect();
+                        without_index(&mut this.tools.borrow_mut(), index);
+                        #[cfg(target_os = "ios")]
+                        without_index(&mut this.tokens.borrow_mut(), index);
                         let mut expanded = this.expanded.borrow_mut();
                         *expanded = without_item(&expanded, &key(&path), index);
                     }
@@ -1412,6 +1425,8 @@ impl Settings {
         let ui = &self.app.ui;
         let recognized = self.note("", TextColor::Secondary)?;
         let mut target = None;
+        #[cfg(target_os = "ios")]
+        let mut token = None;
         let mut rows: Vec<(String, Stack)> = Vec::new();
         for field in table["fields"].as_array().into_iter().flatten() {
             let key = field["key"].as_str().unwrap_or_default();
@@ -1422,7 +1437,11 @@ impl Settings {
                     let field = json!({
                         "key": "url",
                         "label": if cfg!(target_os = "ios") { "URL" } else { "URL またはコマンド" },
-                        "help": "URL ならそのサーバーに接続し、それ以外はコマンドとして起動します。URL には ${VAR} で環境変数を埋め込めます",
+                        "help": if cfg!(target_os = "ios") {
+                            "MCP サーバーの URL です"
+                        } else {
+                            "URL ならそのサーバーに接続し、それ以外はコマンドとして起動します。URL には ${VAR} で環境変数を埋め込めます"
+                        },
                     });
                     let (row, input) = self.target_input(&field, path)?;
                     container.append(&row);
@@ -1454,6 +1473,13 @@ impl Settings {
                     row.append(&toggle);
                     row
                 }
+                // A phone has no variables to name: the token is typed in.
+                #[cfg(target_os = "ios")]
+                "authorization_env" => {
+                    let (row, input) = self.token_row(path)?;
+                    token = Some(input);
+                    row
+                }
                 _ if !self.shown(field, &at) => continue,
                 _ => self.field(field, &at, &with(defaults, Step::Key(key.into())))?,
             };
@@ -1467,7 +1493,7 @@ impl Settings {
             rows.push((LOGIN.to_string(), login));
         }
 
-        let update = {
+        let update = Rc::new({
             let this = Rc::clone(self);
             let path = path.clone();
             move || {
@@ -1496,8 +1522,18 @@ impl Settings {
                 });
                 recognized.set_visible(!recognized.text().is_empty());
             }
-        };
+        });
         update();
+        #[cfg(target_os = "ios")]
+        if let (Some(input), [_, Step::Index(index)]) = (token, path.as_slice()) {
+            let this = Rc::clone(self);
+            let update = Rc::clone(&update);
+            let index = *index;
+            input.on_change(move |text| {
+                this.type_token(index, text.trim());
+                update();
+            });
+        }
         if let Some(input) = target {
             let this = Rc::clone(self);
             let path = path.clone();
@@ -1615,6 +1651,8 @@ impl Settings {
         // Only in what is sent: when it is not saved, what was typed stays.
         let mut values = self.values.borrow().clone();
         settle_servers(&mut values);
+        #[cfg(target_os = "ios")]
+        let tokens = typed_tokens(&values, &self.tokens.borrow());
         let mcp_tools: Vec<Value> = self
             .tools
             .borrow()
@@ -1637,7 +1675,9 @@ impl Settings {
             Ok(settings) => {
                 // Under the names the saved file gives the providers.
                 #[cfg(target_os = "ios")]
-                let keys = self.typed_keys();
+                let mut keys = self.typed_keys();
+                #[cfg(target_os = "ios")]
+                keys.extend(tokens);
                 self.load(&settings);
                 #[cfg(target_os = "ios")]
                 if let Err(error) = self.store_keys(keys) {
@@ -2146,7 +2186,15 @@ impl Settings {
                 &format!("「{label}」に接続しています…"),
                 TextColor::Secondary,
             );
-            Some(api::post("/api/mcp/tools", &json!({"label": label})).await)
+            // ano reads the tokens of the keychain only as it starts.
+            #[cfg(target_os = "ios")]
+            let ready = crate::device::restart_for_keys().await;
+            #[cfg(not(target_os = "ios"))]
+            let ready: Result<(), String> = Ok(());
+            Some(match ready {
+                Ok(()) => api::post("/api/mcp/tools", &json!({"label": label})).await,
+                Err(error) => Err(format!("再起動できませんでした: {error}")),
+            })
         } else {
             None
         };
@@ -2456,6 +2504,42 @@ impl Settings {
         Ok(row)
     }
 
+    /// The access token of the MCP server at `server`, kept as the API keys
+    /// are ([`key_row`](Self::key_row)).
+    fn token_row(&self, server: &Path) -> naui::Result<(Stack, naui::PasswordInput)> {
+        let row = self.row(Some(
+            "サーバーがトークンを求めるときに入れます。この端末のキーチェーンに保存し、設定ファイルには書きません",
+        ))?;
+        row.append(&self.row_name("認証トークン")?);
+        let input = self.app.ui.password_input()?;
+        input.set_accessible_label(Some("認証トークン"));
+        input.set_placeholder("必要な場合");
+        let typed = match server.as_slice() {
+            [_, Step::Index(index)] => self.tokens.borrow().get(index).cloned(),
+            _ => None,
+        };
+        let stored = || {
+            let env = self.value(&with(server, Step::Key("authorization_env".into())))?;
+            let keys = crate::device::load_keys();
+            Some(keys.get(env.as_str()?)?.as_str()?.to_string())
+        };
+        input.set_text(&typed.or_else(stored).unwrap_or_default());
+        append_capped(&self.app.ui, &row, &input, 560.0)?;
+        Ok((row, input))
+    }
+
+    /// Take `text` as the token of the MCP server at `index`, for the next
+    /// save, and have the server's entry name its variable: none without a
+    /// token, since ano leaves out a server whose variable is not set.
+    fn type_token(&self, index: usize, text: &str) {
+        let env = (!text.is_empty()).then(|| token_env(&self.values.borrow(), index));
+        self.set(
+            &with(&server_path(index), Step::Key("authorization_env".into())),
+            env.map(|env| json!(env)),
+        );
+        self.tokens.borrow_mut().insert(index, text.to_string());
+    }
+
     /// Write the name of the variable of each provider a key was typed for
     /// and that has none of its own, so that ano reads the key from it.
     fn name_keys(&self) {
@@ -2502,10 +2586,8 @@ impl Settings {
 
     /// Put `keys` in the keychain: an empty one takes the key out.
     fn store_keys(&self, keys: Vec<(String, String)>) -> Result<(), String> {
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let mut stored = crate::device::load_keys();
+        let before = crate::device::load_keys();
+        let mut stored = before.clone();
         for (env, text) in keys {
             if text.is_empty() {
                 stored.remove(&env);
@@ -2513,8 +2595,13 @@ impl Settings {
                 stored.insert(env, json!(text));
             }
         }
-        crate::device::save_keys(&stored)?;
+        // The token of a server that is gone, or takes none any more.
+        stored.retain(|env, _| !is_token_env(env) || uses(&self.values.borrow(), env));
+        if stored != before {
+            crate::device::save_keys(&stored)?;
+        }
         self.keys.borrow_mut().clear();
+        self.tokens.borrow_mut().clear();
         Ok(())
     }
 
@@ -2731,6 +2818,75 @@ fn applies(key: &str, server: &Value) -> bool {
     }
 }
 
+/// The variable a token typed for the MCP server at `index` of `values` is
+/// kept under: the one its entry names, or `MCP_DOCS_TOKEN` for `docs`. Never
+/// one that something else names too, which would get the token as well.
+#[cfg(any(target_os = "ios", test))]
+fn token_env(values: &Value, index: usize) -> String {
+    let server = &values["mcp_servers"][index];
+    let mut others = values.clone();
+    others["mcp_servers"][index] = Value::Null;
+    let named = server["authorization_env"]
+        .as_str()
+        .map(|env| env.trim().to_string())
+        .filter(|env| !env.is_empty());
+    let label: String = server["label"]
+        .as_str()
+        .unwrap_or_default()
+        .chars()
+        .map(|char| match char {
+            'a'..='z' | 'A'..='Z' | '0'..='9' => char.to_ascii_uppercase(),
+            _ => '_',
+        })
+        .collect();
+    let own = format!("{TOKEN_PREFIX}{label}{TOKEN_SUFFIX}");
+    named
+        .into_iter()
+        .chain(std::iter::once(own))
+        .chain((2..).map(|number| format!("{TOKEN_PREFIX}{label}_{number}{TOKEN_SUFFIX}")))
+        .find(|env| !uses(&others, env))
+        .expect("a free name")
+}
+
+#[cfg(any(target_os = "ios", test))]
+const TOKEN_PREFIX: &str = "MCP_";
+#[cfg(any(target_os = "ios", test))]
+const TOKEN_SUFFIX: &str = "_TOKEN";
+
+/// Whether `env` is a name [`token_env`] makes.
+#[cfg(any(target_os = "ios", test))]
+fn is_token_env(env: &str) -> bool {
+    env.starts_with(TOKEN_PREFIX) && env.ends_with(TOKEN_SUFFIX)
+}
+
+/// Whether `value` names the variable `env` anywhere, as `${VAR}` too.
+#[cfg(any(target_os = "ios", test))]
+fn uses(value: &Value, env: &str) -> bool {
+    match value {
+        Value::String(text) => text
+            .split(|char: char| !(char.is_ascii_alphanumeric() || char == '_'))
+            .any(|word| word == env),
+        Value::Array(items) => items.iter().any(|item| uses(item, env)),
+        Value::Object(entries) => entries.values().any(|entry| uses(entry, env)),
+        _ => false,
+    }
+}
+
+/// The tokens `typed` for MCP servers, by index, under the variables that
+/// `values`, as they are saved, name for them. One that is not named any
+/// more, such as of a server that uses OAuth now, is left out.
+#[cfg(any(target_os = "ios", test))]
+fn typed_tokens(values: &Value, typed: &BTreeMap<usize, String>) -> Vec<(String, String)> {
+    typed
+        .iter()
+        .filter(|(_, text)| !text.is_empty())
+        .filter_map(|(index, text)| {
+            let env = values["mcp_servers"][*index]["authorization_env"].as_str()?;
+            Some((env.to_string(), text.clone()))
+        })
+        .collect()
+}
+
 /// Take out of each MCP server what does not apply to it, such as the
 /// arguments of a command that made way for a URL.
 fn settle_servers(values: &mut Value) {
@@ -2934,8 +3090,9 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 #[cfg(test)]
 mod tests {
     use super::{
-        applies, model_choices, model_off, settle_servers, target_key, with_tool, without_item,
-        without_provider, Removed, ServerTools,
+        applies, is_token_env, model_choices, model_off, settle_servers, target_key, token_env,
+        typed_tokens, uses, with_tool, without_index, without_item, without_provider, Removed,
+        ServerTools,
     };
     use serde_json::json;
 
@@ -3101,6 +3258,41 @@ mod tests {
                 {"label": "h", "url": url, "tool_catalog": [{"name": "t"}]},
             ])
         );
+    }
+
+    #[test]
+    fn a_token_is_kept_under_a_variable_of_its_server_alone() {
+        let values = json!({
+            "providers": {"lan": {"api_key_env": "LAN_API_KEY"}},
+            "mcp_servers": [
+                {"label": "a-b", "url": "https://a.test/mcp"},
+                {"label": "a_b", "url": "https://b.test/mcp", "authorization_env": "MCP_A_B_TOKEN"},
+                {"label": "gh", "url": "https://c.test/mcp", "authorization_env": "GITHUB_TOKEN"},
+                {"label": "ci", "url": "https://d.test/mcp", "authorization_env": "CI_TOKEN"},
+                {"label": "ci-2", "url": "https://e.test/${CI_TOKEN}"},
+            ],
+        });
+        assert_eq!(token_env(&values, 0), "MCP_A_B_2_TOKEN");
+        // As it names it, unless something else names it too.
+        assert_eq!(token_env(&values, 1), "MCP_A_B_TOKEN");
+        assert_eq!(token_env(&values, 2), "GITHUB_TOKEN");
+        assert_eq!(token_env(&values, 3), "MCP_CI_TOKEN");
+        assert!(is_token_env("MCP_CI_TOKEN") && !is_token_env("GITHUB_TOKEN"));
+        assert!(uses(&values, "CI_TOKEN") && !uses(&values, "MCP_CI_TOKEN"));
+
+        let typed = [(1, "one"), (2, ""), (4, "unnamed")];
+        let typed = typed.map(|(index, text)| (index, text.to_string())).into();
+        assert_eq!(
+            typed_tokens(&values, &typed),
+            [("MCP_A_B_TOKEN".to_string(), "one".to_string())]
+        );
+    }
+
+    #[test]
+    fn what_is_kept_by_index_moves_with_the_items() {
+        let mut kept = [(0, "a"), (1, "b"), (2, "c")].into();
+        without_index(&mut kept, 1);
+        assert_eq!(kept, [(0, "a"), (1, "c")].into());
     }
 
     #[test]

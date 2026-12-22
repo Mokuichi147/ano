@@ -305,6 +305,37 @@ mod tests {
         CORE.runtime.block_on(start(options.clone()))
     }
 
+    /// The URL of an MCP server that answers only those with `token`.
+    fn mcp_server(token: &'static str) -> String {
+        use axum::{http::HeaderMap, http::StatusCode, response::IntoResponse, Json};
+        use serde_json::{json, Value};
+        let answer = move |headers: HeaderMap, Json(asked): Json<Value>| async move {
+            let sent = headers.get("authorization");
+            if sent.is_none_or(|sent| sent != format!("Bearer {token}").as_str()) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let result = match asked["method"].as_str() {
+                Some("initialize") => json!({
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fake", "version": "1"},
+                }),
+                Some("tools/list") => {
+                    json!({"tools": [{"name": "read", "inputSchema": {"type": "object"}}]})
+                }
+                _ => return StatusCode::ACCEPTED.into_response(),
+            };
+            Json(json!({"jsonrpc": "2.0", "id": asked["id"], "result": result})).into_response()
+        };
+        CORE.runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+            let app = axum::Router::new().route("/mcp", axum::routing::post(answer));
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        })
+    }
+
     // One test, because the app runs one ano.
     #[test]
     fn the_app_starts_asks_cancels_and_restarts() {
@@ -354,6 +385,31 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(ask("GET", &format!("/api/sessions/{id}"), "", false).0, 200);
+
+        // The token of an MCP server, which the settings page of the iOS app
+        // keeps in the keychain, is there once ano starts again with it.
+        let before = std::fs::read_to_string(&config).unwrap();
+        let url = mcp_server("typed-token");
+        std::fs::write(
+            &config,
+            format!("{before}\n[[mcp_servers]]\nlabel = 'notes'\nurl = '{url}'\nauthorization_env = 'MCP_NOTES_TOKEN'\n"),
+        )
+        .unwrap();
+        let list = || ask("POST", "/api/mcp/tools", r#"{"label":"notes"}"#, false);
+        let (status, body) = list();
+        assert_eq!(status, 502);
+        assert!(json(&body)["error"]
+            .as_str()
+            .unwrap()
+            .contains("MCP_NOTES_TOKEN"));
+        let mut typed = options.clone();
+        typed
+            .environment
+            .insert("MCP_NOTES_TOKEN".into(), "typed-token".into());
+        start_with(&typed).unwrap();
+        let (status, body) = list();
+        assert_eq!(status, 200, "{}", json(&body));
+        assert_eq!(json(&body)["tools"][0]["name"], "read");
 
         // A broken config file is reported, and the running ano goes on.
         std::fs::write(&config, "[").unwrap();
