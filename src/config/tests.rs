@@ -340,7 +340,7 @@ fn oauth_requires_streamable_http_without_a_static_token() {
     for text in [
         server("oauth = true\nauthorization_env = 'TOKEN'"),
         server("oauth_scopes = ['read']"),
-        "[[mcp_servers]]\nlabel = 'a'\nurl = 'https://x.test/mcp'\noauth = true".into(),
+        "[[mcp_servers]]\nlabel = 'a'\ntransport = 'responses'\nurl = 'https://x.test/mcp'\noauth = true".into(),
     ] {
         assert!(AppConfig::parse(&text).is_err(), "accepted {text}");
     }
@@ -1776,6 +1776,24 @@ fn the_settings_page_shows_the_history_in_plain_words() {
     );
     assert_eq!(super::schema::defaults()["history"]["mode"], "embedded");
     assert!(AppConfig::default().history.embedded());
+}
+
+#[test]
+fn built_in_tools_turned_off_are_off_for_every_user_and_run() {
+    let config = AppConfig::parse(
+        "[tools]\ndisabled = ['web_fetch', 'feed_post']\n[users.alice]\nallowed_tools = ['web_fetch', 'feed_*', 'mcp:web:*']",
+    )
+    .unwrap();
+    for user in ["default", "alice"] {
+        let policy = config.policy_for(user, &[]);
+        assert!(policy.is_disabled("web_fetch"), "{user}");
+        assert!(policy.is_disabled("feed_post"), "{user}");
+        assert!(!policy.is_disabled("feed_read"), "{user}");
+        assert!(!policy.is_mcp_tool_disabled("web", "web_fetch"), "{user}");
+    }
+    let profile = config.execution_profile("alice", "webhook", &config.webhook.run, &[]);
+    assert!(profile.policy.is_disabled("web_fetch"));
+    assert!(AppConfig::parse("[tools]\ndisabled_tools = ['web_fetch']").is_err());
 }
 
 #[test]

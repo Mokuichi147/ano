@@ -765,7 +765,7 @@ impl Agent {
             ..
         } = scope;
         let server = self.mcp.configs().iter().find(|server| {
-            server.transport == McpTransport::Responses
+            server.transport() == McpTransport::Responses
                 && server.label == request.server_label
                 && !scope.mcp_runtime.is_unavailable(&server.label)
         });

@@ -44,7 +44,16 @@
 | `review_changes` | 未コミットの変更を、新しい会話の読み取り専用のレビュー担当に確認させ、指摘を受け取る（[詳細](agent-runtime.md#変更のレビューreview_changes)） | `allow_writes` |
 | `echo` / `unix_time` | 動作確認用 | なし |
 
-実際に使える tool は、ユーザー（`[users.<id>]`）と、無人の実行では `run` の `allowed_tools` / `disabled_tools` で決まります。allowlist を書いたうえで検索を使うには `allowed_tools` に `workspace_search`・`workspace_find` を加えてください。`workspace_*` は移動・削除・コマンド実行（`allow_exec` のとき）も許可する点に注意してください。
+使わない tool は、`[tools]` で1つずつオフにできます。すべてのユーザーと実行に効きます。`ano web` とアプリでは、設定の「ツール」のチェックで切り替えます。
+
+```toml
+[tools]
+disabled = ["web_fetch", "feed_post"]
+```
+
+名前は完全一致です。組み込みの tool だけに効くので、同じ名前の MCP tool はそのまま使えます（MCP tool は各 server の [`disabled_tools`](mcp.md#tool-の確認と有効化) で選びます）。`tool_search` をオフにすると、ほかの tool を読み込めなくなるため、画面には出しません。
+
+そのうえで実際に使える tool は、ユーザー（`[users.<id>]`）と、無人の実行では `run` の `allowed_tools` / `disabled_tools` で決まります。allowlist を書いたうえで検索を使うには `allowed_tools` に `workspace_search`・`workspace_find` を加えてください。`workspace_*` は移動・削除・コマンド実行（`allow_exec` のとき）も許可する点に注意してください。
 
 - **workspace の外には出ません。** 絶対パスや `..` を拒否し、既存の親ディレクトリを1階層ずつ正規化して workspace 内であることを確認します。シンボリックリンクを経由した書き込みも拒否し、リンクの削除・移動ではリンク先に触れません。
 - **`.git` の中は書き込み・移動・削除できません。** hook や `.git/config` の書き換えで、次の git 操作時にコマンドが実行されるのを防ぐためです。workspace ルートも移動・削除できません。
@@ -86,7 +95,6 @@ GitHub の操作は [GitHub MCP Server](https://github.com/github/github-mcp-ser
 ```toml
 [[mcp_servers]]
 label = "github"
-transport = "streamable_http"
 url = "https://api.githubcopilot.com/mcp/"
 authorization_env = "GITHUB_MCP_TOKEN"
 description = "GitHub の Issue・Pull Request・リポジトリを操作します"

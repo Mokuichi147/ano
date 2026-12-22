@@ -243,7 +243,7 @@ fn warn_unoffered(server: &McpServerConfig, enabled: &[&str]) {
 }
 
 fn server_heading(server: &McpServerConfig) -> String {
-    let transport = match server.transport {
+    let transport = match server.transport() {
         McpTransport::Responses => "responses",
         McpTransport::Stdio => "stdio",
         McpTransport::StreamableHttp if server.oauth => "streamable_http, OAuth",
@@ -308,7 +308,7 @@ fn print_tools(
             unknown.join(", ")
         );
     }
-    if server.transport == McpTransport::Responses
+    if server.transport() == McpTransport::Responses
         && server.tool_catalog.is_none()
         && server.allowed_tools.is_none()
     {

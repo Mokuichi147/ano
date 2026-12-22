@@ -26,6 +26,7 @@
 | `[agent.roles]` | メインのエージェント・サブエージェント・レビュー担当・承認の判定に使うモデル（`[models]` の名前） | [モデルとロール](providers.md#モデルとロール) |
 | `[agent]` | モデル・instructions・推論設定・プロジェクト指示・承認モード・実行ラウンド数・並行数・tool 出力の上限・圧縮・トークン上限 | [docs/agent-runtime.md](agent-runtime.md) |
 | `[users.<id>]` | ユーザーごとの `allowed_tools` / `disabled_tools` | [ポリシーの名前空間](mcp.md#ポリシーの名前空間) |
+| `[tools]` | 使わない組み込み tool（`disabled`） | [組み込み tool](tools.md) |
 | `[checks.<name>]` | `ano run`・`ano chat` の `workspace_check` で実行する検証コマンド | [権限と検証コマンド](cli.md#権限と検証コマンド) |
 | `[[mcp_servers]]` | MCP server の接続方式・許可する tool・承認 | [docs/mcp.md](mcp.md) |
 | `[webhook]` | 待ち受けアドレス・署名・ジョブ数とタイムアウト・ジョブの権限（`[webhook.run]`） | [docs/webhook.md](webhook.md) |
@@ -110,7 +111,7 @@ provider = "chat"
 
 - 要求と応答を Responses API の形式との間で変換するため、tool の実行・ストリーミング表示・セッション・要約による圧縮はそのまま使えます。サーバーは応答を保存しないので、毎回履歴全体を送ります。
 - 推論（`reasoning_content` または `reasoning`）は進捗として表示し、次の要求で assistant メッセージの `reasoning_content` として返します。推論の強さは `reasoning_effort` として送ります。
-- 使えるのは function tool（ano の tool と、stdio / Streamable HTTP で直接接続した MCP）だけです。Responses API 管理方式の MCP（既定の `transport`）は使えません。
+- 使えるのは function tool（ano の tool と、stdio / Streamable HTTP で直接接続した MCP）だけです。Responses API 管理方式の MCP（`transport = "responses"` か `tunnel_id`）は使えません。
 
 ## Claude（Anthropic API）
 
@@ -139,7 +140,7 @@ ano model list --provider claude   # /v1/models の一覧
 - `tool_search` で読み込んだ tool は遅延読み込み（`defer_loading`）として送り、その検索の結果を `tool_reference`（読み込んだ tool の参照）にします。常に送っている tool と、前の検索で読み込み済みの tool は参照しません（参照するものがない検索の結果は、テキストのまま送ります）。遅延読み込みの tool は参照されるまで前置きに含まれないので、tool を読み込んでも、それまでの思考とプロンプトキャッシュはそのまま使えます。そのために、Claude では読み込んだ tool を同じ会話の間は外しません（`tool_discovery_limit` の2倍を超えても、次のターンでも残します）。会話で最初に遅延読み込みの tool を加えた要求だけは、キャッシュを読めません（思考は外れません）。
 - 出力の上限（`max_tokens`）は `agent.max_output_tokens`、未指定なら 64,000（ストリームしない要求は 16,000）です。古いモデルなど上限の小さいモデルでは `max_output_tokens` を指定してください。
 - コンテキストの長さは `/v1/models/{model}` の `max_input_tokens` から取得し、その手前で履歴を圧縮します。上限を超えた要求（`prompt is too long`）も圧縮して送り直します。
-- 使えるのは function tool（ano の tool と、stdio / Streamable HTTP で直接接続した MCP）だけです。Responses API 管理方式の MCP（既定の `transport`）と音声の入力は使えません。画像は使えます。
+- 使えるのは function tool（ano の tool と、stdio / Streamable HTTP で直接接続した MCP）だけです。Responses API 管理方式の MCP（`transport = "responses"` か `tunnel_id`）と音声の入力は使えません。画像は使えます。
 - `auth = "chatgpt"` とは組み合わせられません。Anthropic 互換の `/v1/messages` を提供するほかのサーバーにも、`base_url` を指定すれば接続できます（キーは任意）。
 
 ロードしたモデル名は `agent.model` または `--model` で指定します。tool calling の品質はモデルの tool use 対応に依存します（native tool use 対応モデルを推奨）。URL 形式の MCP は `url` で登録できますが、Secure MCP Tunnel（`tunnel_id`）は OpenAI Responses API の機能で、LM Studio では使えません。

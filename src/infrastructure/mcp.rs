@@ -183,7 +183,7 @@ impl McpPool {
             .iter()
             .enumerate()
             .filter(|(_, config)| {
-                config.transport != McpTransport::Responses
+                config.transport() != McpTransport::Responses
                     && !policy.is_mcp_server_disabled(&config.label)
             })
             .map(|(index, _)| self.server(index));
@@ -205,7 +205,7 @@ impl McpPool {
             .iter()
             .enumerate()
             .filter(|(_, config)| {
-                config.transport != McpTransport::Responses
+                config.transport() != McpTransport::Responses
                     && !policy.is_mcp_server_disabled(&config.label)
             })
             .map(|(index, _)| index)
@@ -227,7 +227,7 @@ impl McpPool {
             }
         }
         for config in self.configs.iter().filter(|config| {
-            config.transport == McpTransport::Responses
+            config.transport() == McpTransport::Responses
                 && !policy.is_mcp_server_disabled(&config.label)
         }) {
             if let Err(error) = check_responses_server(config) {
@@ -403,7 +403,7 @@ fn given_headers(config: &McpServerConfig) -> Result<HashMap<HeaderName, HeaderV
 async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<McpClient> {
     config.validate()?;
     config.ensure_usable()?;
-    let service = match config.transport {
+    let service = match config.transport() {
         McpTransport::Responses => {
             anyhow::bail!(
                 "MCP server '{}' is managed by the Responses API",
@@ -493,14 +493,14 @@ pub async fn list_server_tools(
     oauth: &OAuthStore,
 ) -> Result<Vec<McpToolCatalog>> {
     let mut config = config.clone();
-    if config.transport == McpTransport::Responses {
+    if config.transport() == McpTransport::Responses {
         if config.url.is_none() {
             anyhow::bail!(
                 "MCP server '{}' is reached through a tunnel that only the Responses API can use",
                 config.label
             );
         }
-        config.transport = McpTransport::StreamableHttp;
+        config.transport = Some(McpTransport::StreamableHttp);
     }
     let list = async {
         let mut service = open_service(&config, oauth).await?;
@@ -634,7 +634,7 @@ mod tests {
         McpServerConfig {
             label: label.into(),
             enabled: true,
-            transport: McpTransport::Stdio,
+            transport: Some(McpTransport::Stdio),
             url: None,
             tunnel_id: None,
             command: Some("ano-test-command-that-does-not-exist".into()),
@@ -708,7 +708,7 @@ mod tests {
         direct.enabled = false;
         let mut responses = stdio_server("github");
         responses.enabled = false;
-        responses.transport = McpTransport::Responses;
+        responses.transport = Some(McpTransport::Responses);
         responses.unavailable = Some("invalid url".into());
         let pool = McpPool::new(vec![direct, responses, stdio_server("docs")]);
 
@@ -728,7 +728,7 @@ mod tests {
         let mut direct = stdio_server("files");
         direct.unavailable = Some("invalid url: environment variable 'X' is not set".into());
         let mut responses = stdio_server("github");
-        responses.transport = McpTransport::Responses;
+        responses.transport = Some(McpTransport::Responses);
         responses.command = None;
         responses.url = Some("https://example.test/mcp".into());
         responses.authorization_env = Some("ANO_TEST_UNSET_RESPONSES_TOKEN".into());
@@ -789,7 +789,7 @@ mod tests {
             .with_state(Arc::clone(&seen));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = stdio_server("mock");
-        config.transport = McpTransport::StreamableHttp;
+        config.transport = Some(McpTransport::StreamableHttp);
         config.command = None;
         config.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -908,7 +908,7 @@ mod tests {
     async fn stalled_http_server() -> (McpServerConfig, JoinHandle<()>, oneshot::Receiver<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut config = stdio_server("stalled");
-        config.transport = McpTransport::StreamableHttp;
+        config.transport = Some(McpTransport::StreamableHttp);
         config.command = None;
         config.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
         let (accepted, ready) = oneshot::channel();

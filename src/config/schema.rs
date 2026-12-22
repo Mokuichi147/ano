@@ -330,25 +330,13 @@ const MCP_SERVER: &[Field] = &[
         Kind::Bool,
     ),
     field("label", "名前", "", Kind::Text),
-    field(
-        "transport",
-        "接続方法",
-        "responses は API 側が接続、stdio と streamable_http は ano が接続します",
-        Kind::Choice {
-            options: &["responses", "stdio", "streamable_http"],
-        },
-    ),
+    // The page asks for these two in one field, and tells them apart.
     field("url", "URL", "${VAR} で環境変数を埋め込めます", Kind::Text),
+    field("command", "コマンド", "", Kind::Text),
     detail(
         "tunnel_id",
         "トンネル ID",
         "Secure MCP Tunnel を使うとき（url の代わり）",
-        Kind::Text,
-    ),
-    field(
-        "command",
-        "コマンド",
-        "stdio で起動するコマンド",
         Kind::Text,
     ),
     field("args", "引数", "", Kind::Strings),
@@ -360,6 +348,16 @@ const MCP_SERVER: &[Field] = &[
         Kind::Pairs,
     ),
     detail("description", "説明", "", Kind::Text),
+    // Told from the URL or the command, so the page offers only the
+    // exception, `responses`, as a switch.
+    detail(
+        "transport",
+        "API 側で接続する",
+        "ふつうは ano が URL に接続します。OpenAI の Responses API に接続を任せるときだけオンにします",
+        Kind::Choice {
+            options: &["responses", "stdio", "streamable_http"],
+        },
+    ),
     field(
         "authorization_env",
         "認証トークンの環境変数",
@@ -637,6 +635,7 @@ pub const SCHEMA: &[Field] = &[
     field("models", "モデル", "使うモデルと、その接続先・推論の強さ。名前はモデルの名前で、エージェント・セッション・役割はこの名前で選びます。同じモデルを接続先ごとに登録するときは「モデル名@接続先」と書きます", Kind::Named { fields: MODEL }),
     field("agent", "エージェント", "モデル・承認・実行の上限", Kind::Table { fields: AGENT }),
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
+    field("tools", "内蔵のツール", "", Kind::Table { fields: &[field("disabled", "使わないツール", "", Kind::Strings)] }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
     field("history", "会話の履歴", "会話の原文を保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
     field("skills", "スキル", "", Kind::Table { fields: feature!("上手くいった手順をスキルとして保存し、以後の実行で参照します") }),
@@ -687,7 +686,6 @@ pub fn defaults() -> Value {
         "checks": {"*": {"timeout_secs": 90}},
         "mcp_servers": {"*": {
             "enabled": true,
-            "transport": "responses",
             "require_approval": "always",
             "oauth": false,
             "reuse_connection": true,

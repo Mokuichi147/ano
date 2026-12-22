@@ -239,7 +239,7 @@ tool や MCP server を大量に登録しても、初回の Responses 要求へ�
 - Anthropic の接続先（`wire_api = "anthropic"`）では、読み込んだ tool を同じ会話の間は外しません。Claude は送る tool の一覧が変わると、それまでの思考とプロンプトキャッシュを使えなくなるためです。読み込んだ tool は遅延読み込みとして送るので、参照されるまで前置きに含まれません（[Claude（Anthropic API）](configuration.md#claudeanthropic-api)）。
 - 同じ応答内で `tool_search` を呼んだ場合、その結果は次の要求から有効になります。同時に呼ばれた他の tool は、モデルがその応答を生成した時点の tool 一覧で判定します。
 - 同じ tool だけを3回続けて呼ぶと、別の方法を取るよう実行時の通知を返します。その tool と同じ MCP server の tool、またはローカル tool なら同じ接頭辞（`workspace_` など）の tool のうち、まだ読み込まれていないものの名前も伝えます。読みたいのに `workspace_read` が読み込まれておらず、`workspace_search` を繰り返すような空回りを止めるためです。ファイルを順に読む・編集する・コマンドを実行するのは前進なので、`workspace_read`・`workspace_edit`・`workspace_write`・`workspace_exec` は、直前のラウンドとまったく同じ引数で呼び直した場合だけを数えます。通知を3回出しても（同じ呼び出しが9回続いても）変わらない場合は、上限を待たずに tool を外して報告を求め、`stop_reason: "no_progress"` で止めます。
-- ユーザーの `disabled_tools` に含まれる tool は要求から除外します。万一モデルが直接呼び出しても、実行前にもう一度確認して `tool_disabled` を返します。
+- ユーザーの `disabled_tools` と `[tools]` の `disabled` に含まれる tool は要求から除外します。万一モデルが直接呼び出しても、実行前にもう一度確認して `tool_disabled` を返します。
 
 MCP tool の検索対象は [MCP の設定](mcp.md#検索カタログtool_catalog) を参照してください。
 

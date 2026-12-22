@@ -12,6 +12,7 @@ pub mod schema;
 mod selection;
 #[cfg(test)]
 mod tests;
+pub mod tools;
 
 pub use edit::{
     choose_mcp_tools, read_settings, remove_preset, remove_provider, rename_provider,
@@ -19,6 +20,7 @@ pub use edit::{
     SettingValue, SettingsConflict, SettingsFile,
 };
 pub use selection::{ModelRequest, ModelSelection, ModelSettings, PresetSettings, DEFAULT_PRESET};
+pub use tools::ToolSettings;
 
 use crate::{
     application::settings::validate_reasoning_effort,
@@ -140,6 +142,8 @@ pub struct AppConfig {
     pub agent: AgentConfig,
     pub mcp_servers: Vec<McpServerConfig>,
     pub users: HashMap<String, UserPolicy>,
+    /// The built-in tools that are turned off, for every user and run.
+    pub tools: ToolSettings,
     /// Trusted validation programs that `ano run` and `ano chat` offer
     /// through `workspace_check`. Unattended runs have their own in `run`.
     pub checks: BTreeMap<String, CheckConfig>,
@@ -186,6 +190,7 @@ impl Default for AppConfig {
             agent: Default::default(),
             mcp_servers: Default::default(),
             users: Default::default(),
+            tools: Default::default(),
             checks: Default::default(),
             webhook: Default::default(),
             automation: Default::default(),
@@ -515,6 +520,7 @@ impl AppConfig {
             .cloned()
             .unwrap_or_default()
             .with_extra_disabled(extra_disabled.iter().cloned())
+            .without_built_in(&self.tools.disabled)
     }
 
     /// The settings of every unattended run the file sets up, each with

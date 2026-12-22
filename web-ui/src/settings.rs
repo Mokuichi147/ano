@@ -127,6 +127,8 @@ pub struct Settings {
     scroll: naui::Scroll,
     schema: Value,
     defaults: Value,
+    /// The built-in tools, in groups, as `/api/settings` lists them.
+    built_in: Value,
     values: RefCell<Value>,
     revision: RefCell<String>,
     /// Where the sections are built.
@@ -341,6 +343,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         scroll,
         schema: settings["schema"].clone(),
         defaults: settings["defaults"].clone(),
+        built_in: settings["tools"].clone(),
         values: RefCell::new(Value::Null),
         revision: RefCell::new(String::new()),
         body,
@@ -445,30 +448,34 @@ impl Settings {
     }
 
     /// The tables under headings of what they are about, folded, with the
-    /// features as a row of switches where `GROUPS` puts them.
+    /// built-in tools in groups where `GROUPS` puts `[tools]`.
     fn build_groups(self: &Rc<Self>) -> naui::Result<()> {
         let fields = self.schema.as_array().cloned().unwrap_or_default();
         let find = |key: &str| fields.iter().find(|field| field["key"] == key);
         let mut placed: HashSet<&str> = HashSet::new();
 
-        let features: Vec<&Value> = FEATURES.iter().filter_map(|key| find(key)).collect();
-        placed.extend(FEATURES);
+        let groups = self.built_in.as_array().into_iter().flatten();
+        placed.extend(
+            groups
+                .filter(|group| group["feature"] == true)
+                .filter_map(|group| group["key"].as_str()),
+        );
 
         for (heading, keys) in GROUPS {
-            if keys.is_empty() {
-                self.body.append(&self.heading(heading)?);
-                self.body.append(&self.features(&features)?);
-                continue;
-            }
             placed.extend(*keys);
+            let built_in = keys.contains(&BUILT_IN);
             let shown: Vec<(&Value, Path)> = keys
                 .iter()
+                .filter(|key| **key != BUILT_IN)
                 .filter_map(|key| Some((find(key)?, vec![Step::Key((*key).into())])))
                 .filter(|(field, path)| self.shown(field, path))
                 .collect();
             // No heading over nothing.
-            if !shown.is_empty() {
+            if built_in || !shown.is_empty() {
                 self.body.append(&self.heading(heading)?);
+            }
+            if built_in {
+                self.body.append(&self.built_in_tools()?);
             }
             for (field, path) in shown {
                 self.body.append(&self.section(field, &path)?);
@@ -491,86 +498,155 @@ impl Settings {
         self.all.get() || field["advanced"] != true || self.value(path).is_some()
     }
 
-    /// The features: a switch each, and their other settings folded below.
-    fn features(self: &Rc<Self>, features: &[&Value]) -> naui::Result<Stack> {
+    /// The built-in tools in the groups `/api/settings` lists, each folded:
+    /// the switch of the feature the group belongs to, a switch for each
+    /// tool, and the feature's other settings.
+    fn built_in_tools(self: &Rc<Self>) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let card = ui.stack(Orientation::Vertical)?;
         card.set_spacing(8.0);
         card.set_padding(Padding::all(10.0));
         card.set_align(Align::Fill);
-        let switches = ui.flow()?;
-        switches.set_spacing(20.0, 6.0);
-        let details = ui.stack(Orientation::Vertical)?;
-        details.set_spacing(10.0);
-        details.set_padding(Padding::all(8.0));
-        details.set_align(Align::Fill);
-        let mut detailed = false;
-        for feature in features {
-            let key = feature["key"].as_str().unwrap_or_default();
-            let path = vec![Step::Key(key.into())];
-            let fields = feature["fields"].as_array().cloned().unwrap_or_default();
-            for field in &fields {
-                let name = field["key"].as_str().unwrap_or_default();
-                let inner = with(&path, Step::Key(name.into()));
-                if name == "enabled" {
-                    let toggle = self.checkbox(
-                        feature["label"].as_str().unwrap_or_default(),
-                        &inner,
-                        &inner,
-                        // Others follow it, so they are shown again.
-                        NEEDS.iter().any(|(_, needs)| needs.contains(&key)),
-                    )?;
-                    toggle.set_tooltip(field["help"].as_str());
-                    // Off while what it needs is off, whatever it says.
-                    if let Some((_, needs)) = NEEDS.iter().find(|(name, _)| *name == key) {
-                        toggle.set_enabled(needs.iter().all(|need| self.enabled(need)));
-                    }
-                    switches.append(&toggle);
-                }
-            }
-            let rest: Vec<Value> = fields
-                .into_iter()
-                .filter(|field| field["key"] != "enabled")
-                .collect();
-            let alone = rest.len() == 1;
-            let rest: Vec<Value> = rest
-                .into_iter()
-                .filter(|field| {
-                    // What a feature needs to work shows while it is on.
-                    let name = field["key"].as_str().unwrap_or_default();
-                    let at = with(&path, Step::Key(name.into()));
-                    self.shown(field, &at)
-                        && (self.all.get() || self.value(&at).is_some() || self.enabled(key))
-                })
-                .collect();
-            detailed |= !rest.is_empty();
-            if let ([only], true) = (rest.as_slice(), alone) {
-                // One key, such as the folder: a row named after the feature.
-                let mut row = only.clone();
-                row["label"] = feature["label"].clone();
-                let name = only["key"].as_str().unwrap_or_default();
-                let inner = with(&path, Step::Key(name.into()));
-                details.append(&self.field(&row, &inner, &inner)?);
-            } else if !rest.is_empty() {
-                let group = json!({
-                    "key": key,
-                    "label": feature["label"],
-                    "kind": "table",
-                    "fields": rest,
-                });
-                details.append(&self.field(&group, &path, &path)?);
-            }
+        for group in self.built_in.as_array().into_iter().flatten() {
+            card.append(&self.tool_group(group)?);
         }
-        card.append(&switches);
-        // Where the features keep their files: nothing most people set.
-        if detailed {
-            let expander = ui.expander("保存先と接続")?;
-            expander.set_sizing(Sizing::fill_width());
-            expander.set_child(&details);
-            self.remember(&expander, &vec![Step::Key("features".into())]);
-            card.append(&expander);
+        let unknown: Vec<String> = self
+            .disabled_tools()
+            .into_iter()
+            .filter(|name| {
+                let groups = self.built_in.as_array().into_iter().flatten();
+                !groups.flat_map(tool_names).any(|known| known == name)
+            })
+            .collect();
+        if !unknown.is_empty() {
+            card.append(&self.note(
+                &format!("設定でオフにしているのに無いツール: {}", unknown.join("、")),
+                TextColor::Warning,
+            )?);
         }
         self.framed(&card)
+    }
+
+    fn tool_group(self: &Rc<Self>, group: &Value) -> naui::Result<naui::Expander> {
+        let ui = &self.app.ui;
+        let expander = ui.expander(&self.group_title(group))?;
+        expander.set_sizing(Sizing::fill_width());
+        let inner = ui.stack(Orientation::Vertical)?;
+        inner.set_spacing(10.0);
+        inner.set_padding(Padding::all(8.0));
+        inner.set_align(Align::Fill);
+
+        let key = group["key"].as_str().unwrap_or_default();
+        let path = vec![Step::Key(key.into())];
+        let feature = self
+            .schema
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|field| group["feature"] == true && field["key"] == key);
+        let fields = || {
+            feature
+                .and_then(|feature| feature["fields"].as_array())
+                .into_iter()
+                .flatten()
+        };
+        if let Some(field) = fields().find(|field| field["key"] == "enabled") {
+            let at = with(&path, Step::Key("enabled".into()));
+            // The titles, and the features that need it, follow it.
+            let toggle =
+                self.checkbox(field["label"].as_str().unwrap_or_default(), &at, &at, true)?;
+            // Off while what it needs is off, whatever it says.
+            toggle.set_enabled(self.has_needs(key));
+            inner.append(&toggle);
+            if let Some(help) = field["help"].as_str() {
+                inner.append(&self.note(help, TextColor::Secondary)?);
+            }
+        }
+
+        // While the feature is off its tools show what they go back to, and
+        // cannot be changed.
+        let usable = feature.is_none() || (self.enabled(key) && self.has_needs(key));
+        let disabled = self.disabled_tools();
+        for tool in group["tools"].as_array().into_iter().flatten() {
+            let name = tool["name"].as_str().unwrap_or_default().to_string();
+            let item = ui.stack(Orientation::Vertical)?;
+            item.set_spacing(2.0);
+            item.set_align(Align::Fill);
+            let toggle = ui.checkbox(&name)?;
+            toggle.set_checked(!disabled.contains(&name));
+            toggle.set_enabled(usable);
+            toggle.on_toggle({
+                let this = Rc::clone(self);
+                move |on| {
+                    let names = with_tool(&this.disabled_tools(), &name, on);
+                    this.set(&disabled_path(), names.map(|names| json!(names)));
+                }
+            });
+            item.append(&toggle);
+            if let Some(description) = tool["description"].as_str() {
+                item.append(&self.note(description, TextColor::Secondary)?);
+            }
+            inner.append(&item);
+        }
+
+        // Where the feature keeps its files, and what it needs to work,
+        // which shows while it is on.
+        for field in fields().filter(|field| field["key"] != "enabled") {
+            let at = with(
+                &path,
+                Step::Key(field["key"].as_str().unwrap_or_default().into()),
+            );
+            if self.shown(field, &at)
+                && (self.all.get() || self.value(&at).is_some() || self.enabled(key))
+            {
+                inner.append(&self.field(field, &at, &at)?);
+            }
+        }
+        expander.set_child(&inner);
+        self.remember(
+            &expander,
+            &with(&vec![Step::Key(BUILT_IN.into())], path[0].clone()),
+        );
+        Ok(expander)
+    }
+
+    /// The name of a group of built-in tools, and whether its feature is off.
+    fn group_title(&self, group: &Value) -> String {
+        let label = group["label"].as_str().unwrap_or_default();
+        let key = group["key"].as_str().unwrap_or_default();
+        if group["feature"] == true && !(self.enabled(key) && self.has_needs(key)) {
+            format!("{label}（オフ）")
+        } else {
+            label.to_string()
+        }
+    }
+
+    /// The built-in tools `[tools]` turns off.
+    fn disabled_tools(&self) -> Vec<String> {
+        self.value(&disabled_path())
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect()
+    }
+
+    /// Whether the features that `key` needs are on.
+    fn has_needs(&self, key: &str) -> bool {
+        NEEDS
+            .iter()
+            .filter(|(name, _)| *name == key)
+            .all(|(_, needs)| needs.iter().all(|need| self.enabled(need)))
+    }
+
+    /// A line of small text that explains what is above it.
+    fn note(&self, text: &str, color: TextColor) -> naui::Result<Label> {
+        let label = self.app.ui.label(text)?;
+        label.set_style(TextStyle::Caption);
+        label.set_color(color);
+        label.set_wrap(true);
+        Ok(label)
     }
 
     /// A checkbox for the switch at `path`, which leaves the key out of the
@@ -603,6 +679,15 @@ impl Settings {
             }
         });
         Ok(checkbox)
+    }
+
+    /// Whether the MCP server at `index` is used, as the page sets it now.
+    fn server_enabled(&self, index: usize) -> bool {
+        self.value(&vec![
+            Step::Key("mcp_servers".into()),
+            Step::Index(index),
+            Step::Key("enabled".into()),
+        ]) != Some(json!(false))
     }
 
     /// Whether the feature `key` is on, as the page sets it now.
@@ -756,31 +841,48 @@ impl Settings {
                 self.framed(&group)
             }
             kind => {
-                // The name to the left of the input, above it on a narrow
-                // screen.
-                let row = ui.stack(Orientation::Vertical)?;
-                row.set_spacing(4.0);
-                row.set_align(Align::Fill);
-                row.set_sizing(Sizing::fill_width());
-                row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
-                row.set_tooltip(help);
-                let name = ui.label(label)?;
-                name.set_color(TextColor::Secondary);
-                name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
+                let row = self.row(help)?;
+                let name = self.row_name(label)?;
                 // A switch says its name itself.
                 name.set_visible(kind != "bool");
                 row.append(&name);
                 if kind == "bool" {
-                    // The models to choose say when their provider is off.
-                    let provider =
-                        matches!(path.as_slice(), [Step::Key(table), ..] if table == "providers");
-                    row.append(&self.checkbox(label, path, defaults, provider)?);
+                    // The models to choose say when their provider is off,
+                    // and an MCP server takes no token along with OAuth.
+                    let render = match path.as_slice() {
+                        [Step::Key(table), ..] if table == "providers" => true,
+                        [Step::Key(table), _, Step::Key(key)] => {
+                            // A server that is off keeps its tools as they are.
+                            table == "mcp_servers" && (key == "oauth" || key == "enabled")
+                        }
+                        _ => false,
+                    };
+                    row.append(&self.checkbox(label, path, defaults, render)?);
                 } else {
                     self.input(&row, kind, field, path, value, default)?;
                 }
                 Ok(row)
             }
         }
+    }
+
+    /// The row of a key: its name to the left of the input, above it on a
+    /// narrow screen.
+    fn row(&self, help: Option<&str>) -> naui::Result<Stack> {
+        let row = self.app.ui.stack(Orientation::Vertical)?;
+        row.set_spacing(4.0);
+        row.set_align(Align::Fill);
+        row.set_sizing(Sizing::fill_width());
+        row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
+        row.set_tooltip(help);
+        Ok(row)
+    }
+
+    fn row_name(&self, label: &str) -> naui::Result<Label> {
+        let name = self.app.ui.label(label)?;
+        name.set_color(TextColor::Secondary);
+        name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
+        Ok(name)
     }
 
     /// The input of a key that holds a value.
@@ -1201,8 +1303,11 @@ impl Settings {
             [Step::Key(table), Step::Index(index)] if table == "mcp_servers" => Some(*index),
             _ => None,
         };
-        // The checklist stands for these while it is shown.
-        if server.is_some_and(|index| self.tools.borrow().contains_key(&index)) {
+        // The checklist stands for these while it is shown, and they cannot
+        // be changed while the server is off.
+        if server.is_some_and(|index| {
+            self.tools.borrow().contains_key(&index) || !self.server_enabled(index)
+        }) {
             if let Some(fields) = table["fields"].as_array_mut() {
                 fields.retain(|field| {
                     field["key"] != "allowed_tools" && field["key"] != "disabled_tools"
@@ -1234,16 +1339,12 @@ impl Settings {
             inner.append(&self.tools_row(index)?);
             let folded = ui.expander("登録の設定")?;
             folded.set_sizing(Sizing::fill_width());
-            folded.set_tooltip(Some(
-                "名前・接続方法・認証など、登録するときに決める設定です",
-            ));
+            folded.set_tooltip(Some("名前・接続先・認証など、登録するときに決める設定です"));
             end = ui.stack(Orientation::Vertical)?;
             end.set_spacing(10.0);
             end.set_padding(Padding::all(8.0));
             end.set_align(Align::Fill);
-            self.fill(&end, &registration, path, defaults)?;
-            #[cfg(not(target_arch = "wasm32"))]
-            end.append(&self.login_row(path)?);
+            self.registration(&end, &registration, path, defaults)?;
             folded.set_child(&end);
             self.remember(&folded, &registration_of(path));
             let part = ui.stack(Orientation::Vertical)?;
@@ -1263,6 +1364,142 @@ impl Settings {
         self.remember(&expander, path);
         wrapper.append(&expander);
         self.framed(&wrapper)
+    }
+
+    /// What registers the MCP server at `path`: one field for its URL or
+    /// command, which tells how to connect, and below it only the keys that
+    /// apply to that connection.
+    fn registration(
+        self: &Rc<Self>,
+        container: &Stack,
+        table: &Value,
+        path: &Path,
+        defaults: &Path,
+    ) -> naui::Result<()> {
+        let ui = &self.app.ui;
+        let recognized = self.note("", TextColor::Secondary)?;
+        let mut target = None;
+        let mut rows: Vec<(String, Stack)> = Vec::new();
+        for field in table["fields"].as_array().into_iter().flatten() {
+            let key = field["key"].as_str().unwrap_or_default();
+            let at = with(path, Step::Key(key.into()));
+            let row = match key {
+                "command" => continue,
+                "url" => {
+                    let field = json!({
+                        "key": "url",
+                        "label": if cfg!(target_os = "ios") { "URL" } else { "URL またはコマンド" },
+                        "help": "URL ならそのサーバーに接続し、それ以外はコマンドとして起動します。URL には ${VAR} で環境変数を埋め込めます",
+                    });
+                    let (row, input) = self.target_input(&field, path)?;
+                    container.append(&row);
+                    container.append(&recognized);
+                    target = Some(input);
+                    continue;
+                }
+                "transport" => {
+                    let server = self.value(path).unwrap_or_default();
+                    let through_api =
+                        server["url"].is_string() && Connection::of(&server) == Connection::Api;
+                    if !self.all.get() && !through_api {
+                        continue;
+                    }
+                    let toggle = ui.checkbox(field["label"].as_str().unwrap_or_default())?;
+                    toggle.set_checked(through_api);
+                    toggle.on_toggle({
+                        let this = Rc::clone(self);
+                        move |on| {
+                            // A tool catalog alone stands for the API.
+                            let direct = (!server["tool_catalog"].is_null())
+                                .then(|| json!("streamable_http"));
+                            this.set(&at, if on { Some(json!("responses")) } else { direct });
+                            this.render();
+                        }
+                    });
+                    let row = ui.stack(Orientation::Vertical)?;
+                    row.set_tooltip(field["help"].as_str());
+                    row.append(&toggle);
+                    row
+                }
+                _ if !self.shown(field, &at) => continue,
+                _ => self.field(field, &at, &with(defaults, Step::Key(key.into())))?,
+            };
+            container.append(&row);
+            rows.push((key.to_string(), row));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let login = self.login_row(path)?;
+            container.append(&login);
+            rows.push((LOGIN.to_string(), login));
+        }
+
+        let update = {
+            let this = Rc::clone(self);
+            let path = path.clone();
+            move || {
+                let server = this.value(&path).unwrap_or_default();
+                for (key, row) in &rows {
+                    row.set_visible(if key == LOGIN {
+                        // Not to one that takes a token instead.
+                        applies("oauth", &server)
+                            && (server["oauth"] == true || server["authorization_env"].is_null())
+                    } else {
+                        applies(key, &server)
+                    });
+                }
+                let spaced = server["args"].is_null()
+                    && server["command"]
+                        .as_str()
+                        .is_some_and(|command| command.trim().contains(char::is_whitespace));
+                recognized.set_text(match Connection::of(&server) {
+                    Connection::Unset => "",
+                    Connection::Command if spaced => {
+                        "コマンドとして起動します。引数は下の「引数」に1行に1つずつ書いてください"
+                    }
+                    Connection::Command => "コマンドとして起動します",
+                    Connection::Url => "URL に接続します",
+                    Connection::Api => "OpenAI の Responses API が接続します",
+                });
+                recognized.set_visible(!recognized.text().is_empty());
+            }
+        };
+        update();
+        if let Some(input) = target {
+            let this = Rc::clone(self);
+            let path = path.clone();
+            input.on_change(move |text| {
+                let text = text.trim();
+                for key in ["url", "command"] {
+                    let own = !text.is_empty() && key == target_key(text);
+                    this.set(
+                        &with(&path, Step::Key(key.into())),
+                        own.then(|| json!(text)),
+                    );
+                }
+                update();
+            });
+        }
+        Ok(())
+    }
+
+    /// The row with the URL or command of the MCP server at `path`.
+    fn target_input(&self, field: &Value, path: &Path) -> naui::Result<(Stack, naui::TextInput)> {
+        let ui = &self.app.ui;
+        let label = field["label"].as_str().unwrap_or_default();
+        let row = self.row(field["help"].as_str())?;
+        row.append(&self.row_name(label)?);
+        let value = self.value(path).unwrap_or_default();
+        let text = value["command"].as_str().or(value["url"].as_str());
+        let input = ui.text_input(text.unwrap_or_default())?;
+        input.set_accessible_label(Some(label));
+        input.set_placeholder(if cfg!(target_os = "ios") {
+            "https://example.com/mcp"
+        } else {
+            "https://example.com/mcp または npx"
+        });
+        append_capped(ui, &row, &input, 560.0)?;
+        Ok((row, input))
     }
 
     /// The heading of a group of tables.
@@ -1342,6 +1579,9 @@ impl Settings {
         }
         #[cfg(target_os = "ios")]
         self.name_keys();
+        // Only in what is sent: when it is not saved, what was typed stays.
+        let mut values = self.values.borrow().clone();
+        settle_servers(&mut values);
         let sent: Vec<(usize, Vec<bool>)> = self
             .tools
             .borrow()
@@ -1366,7 +1606,7 @@ impl Settings {
             .collect();
         let body = json!({
             "revision": *self.revision.borrow(),
-            "values": *self.values.borrow(),
+            "values": values,
             "mcp_tools": mcp_tools,
         });
         match api::put_detailed("/api/settings", &body).await {
@@ -1799,6 +2039,8 @@ impl Settings {
                     .spawn(async move { this.list_tools(index).await });
             }
         });
+        let usable = self.server_enabled(index);
+        list.set_enabled(usable);
         line.append(&list);
         let Some(listed) = listed else {
             row.append(&line);
@@ -1825,7 +2067,7 @@ impl Settings {
             item.set_align(Align::Fill);
             let toggle = ui.checkbox(&tool.name)?;
             toggle.set_checked(tool.enabled);
-            toggle.set_enabled(tool.available);
+            toggle.set_enabled(usable && tool.available);
             let description = tool.description.trim();
             toggle.set_tooltip((!description.is_empty()).then_some(description));
             toggle.on_toggle({
@@ -1950,7 +2192,7 @@ impl Settings {
         row.set_align(Align::Center);
         let login = ui.button("OAuth でログイン")?;
         login.set_tooltip(Some(
-            "「OAuth」をオンにしたサーバーに使います。設定を保存してから認可のページを開き、許可されたら接続を確かめます。認可が切れたときもここから入り直します。待っている間にもう一度押すと、ログインをやめます",
+            "このサーバーに OAuth で入ります。設定を保存してから認可のページを開き、許可されたら接続を確かめます。認可が切れたときもここから入り直します。待っている間にもう一度押すと、ログインをやめます",
         ));
         let this = Rc::clone(self);
         let server = server.clone();
@@ -1986,16 +2228,23 @@ impl Settings {
         let Some(label) = label else {
             return self.set_status("サーバーの名前を入れてください", TextColor::Danger);
         };
-        if self.value(&with(server, Step::Key("oauth".into()))) != Some(json!(true)) {
-            return self.set_status(
-                &format!("「{label}」の「OAuth」をオンにしてください"),
-                TextColor::Danger,
-            );
-        }
+        let oauth = with(server, Step::Key("oauth".into()));
+        let before = self.value(&oauth);
+        self.set(&oauth, Some(json!(true)));
         self.set_busy(true);
         let cancelled = Rc::new(Cell::new(false));
         let finished = self.authorize(&label, &cancelled).await;
         *self.logging_in.borrow_mut() = None;
+        // One that OAuth was only turned on for to log in goes on without
+        // it when that failed: it may not need any.
+        if before != Some(json!(true)) && !matches!(finished, Some(Ok(_))) {
+            self.set(&oauth, before);
+            if finished.is_some() && !self.store().await {
+                // The status says why the file still has OAuth on.
+                self.set_busy(false);
+                return;
+            }
+        }
         self.set_busy(false);
         match finished {
             None => {}
@@ -2314,21 +2563,6 @@ fn query_text(text: &str) -> String {
         .collect()
 }
 
-/// The features, shown as switches, in this order.
-const FEATURES: &[&str] = &[
-    "memory",
-    "objectives",
-    "routines",
-    "agenda",
-    "feed",
-    "spaces",
-    "sessions",
-    "skills",
-    "character",
-    "history",
-    "events",
-];
-
 /// What went with a provider taken off the page.
 #[derive(Debug, Default, PartialEq)]
 struct Removed {
@@ -2338,6 +2572,23 @@ struct Removed {
     agent: bool,
     /// The roles of `[agent.roles]`, which the model of `[agent]` plays now.
     roles: Vec<String>,
+}
+
+/// The row of the OAuth login among those of an MCP server. No key of the
+/// file is spelled so.
+const LOGIN: &str = "#login";
+
+fn disabled_path() -> Path {
+    vec![Step::Key(BUILT_IN.into()), Step::Key("disabled".into())]
+}
+
+/// The names of the tools in a group of `/api/settings`.
+fn tool_names(group: &Value) -> impl Iterator<Item = &str> {
+    group["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["name"].as_str())
 }
 
 /// The keys of an MCP server changed while using it; the others register it.
@@ -2402,16 +2653,127 @@ fn without_provider(values: &mut Value, name: &str) -> Removed {
     removed
 }
 
+/// How an MCP server is reached, told from what its entry sets.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Connection {
+    /// Neither a URL nor a command yet.
+    Unset,
+    /// ano starts the command.
+    Command,
+    /// ano connects to the URL.
+    Url,
+    /// The Responses API connects, to the URL or a tunnel.
+    Api,
+}
+
+impl Connection {
+    fn of(server: &Value) -> Self {
+        let set = |key: &str| {
+            server[key]
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty())
+        };
+        // As `McpServerConfig::transport` tells it.
+        let through_api = server["transport"] == "responses"
+            || (server["transport"].is_null()
+                && !server["tool_catalog"].is_null()
+                && server["oauth"] != true);
+        if set("command") {
+            Self::Command
+        } else if set("url") && !through_api {
+            Self::Url
+        } else if set("url") || set("tunnel_id") {
+            Self::Api
+        } else {
+            Self::Unset
+        }
+    }
+}
+
+/// The key of an MCP server that holds `target`, a URL or a command. An app
+/// on a phone cannot start commands.
+fn target_key(target: &str) -> &'static str {
+    if cfg!(target_os = "ios") || target.contains("://") || target.starts_with('$') {
+        "url"
+    } else {
+        "command"
+    }
+}
+
+/// Whether `key` means anything to an MCP server as `server` sets it up. The
+/// page shows only those keys, and leaves the others out of the file.
+fn applies(key: &str, server: &Value) -> bool {
+    let connection = Connection::of(server);
+    let oauth = connection == Connection::Url && server["oauth"] == true;
+    match key {
+        "args" | "cwd" | "env_vars" => connection == Connection::Command,
+        "oauth" => connection == Connection::Url,
+        "oauth_scopes" => oauth,
+        "authorization_env" => {
+            connection == Connection::Api || (connection == Connection::Url && !oauth)
+        }
+        "transport" => server["url"].is_string() && connection != Connection::Command,
+        "tunnel_id" => server["url"].is_null() && connection != Connection::Command,
+        "reuse_connection" => connection != Connection::Api,
+        _ => true,
+    }
+}
+
+/// Take out of each MCP server what does not apply to it, such as the
+/// arguments of a command that made way for a URL.
+fn settle_servers(values: &mut Value) {
+    let servers = values.get_mut("mcp_servers").and_then(Value::as_array_mut);
+    for server in servers.into_iter().flatten() {
+        let connection = Connection::of(server);
+        let before = server.clone();
+        let Some(entry) = server.as_object_mut() else {
+            continue;
+        };
+        // Nothing is known of one without a target: saving says so.
+        if connection == Connection::Unset {
+            continue;
+        }
+        entry.retain(|key, value| match key.as_str() {
+            // One that says what the target does stays as written.
+            "transport" => {
+                *value
+                    == match connection {
+                        Connection::Command => "stdio",
+                        Connection::Url => "streamable_http",
+                        _ => "responses",
+                    }
+            }
+            key => applies(key, &before),
+        });
+    }
+}
+
+/// `disabled`, the names of `[tools]`, with `name` turned on or off; `None`
+/// once no tool is off.
+fn with_tool(disabled: &[String], name: &str, on: bool) -> Option<Vec<String>> {
+    let mut names: Vec<String> = disabled
+        .iter()
+        .filter(|other| *other != name)
+        .cloned()
+        .collect();
+    if !on {
+        names.push(name.to_string());
+    }
+    (!names.is_empty()).then_some(names)
+}
+
 /// Features that work only while others are on.
 const NEEDS: &[(&str, &[&str])] = &[("events", &["history"]), ("agenda", &["feed", "routines"])];
 
+/// The table of the built-in tools, which the page shows in groups, with
+/// the features they belong to.
+const BUILT_IN: &str = "tools";
+
 /// The tables under the heading of what they are about, in the order of
-/// the page. The group without tables is where the features go: nearly all
-/// of them are on and stay on, so they come after what people set.
+/// the page.
 const GROUPS: &[(&str, &[&str])] = &[
     ("モデル", &["providers", "models", "agent"]),
-    ("ツール", &["mcp_servers", "checks", "users"]),
-    ("機能", &[]),
+    ("ツール", &[BUILT_IN, "mcp_servers", "checks", "users"]),
     ("ano serve", &["webhook", "automation"]),
 ];
 
@@ -2559,7 +2921,10 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 
 #[cfg(test)]
 mod tests {
-    use super::{model_choices, model_off, without_item, without_provider, Removed, ServerTools};
+    use super::{
+        applies, model_choices, model_off, settle_servers, target_key, with_tool, without_item,
+        without_provider, Removed, ServerTools,
+    };
     use serde_json::json;
 
     #[test]
@@ -2666,6 +3031,98 @@ mod tests {
         assert!(tools.holds_for(&with("require_approval", "never")));
         assert!(!tools.holds_for(&with("url", "https://b.test/mcp")));
         assert!(!tools.holds_for(&with("transport", "streamable_http")));
+    }
+
+    #[test]
+    fn a_target_is_a_url_or_a_command() {
+        for url in ["https://a.test/mcp", "http://127.0.0.1:3000", "${HOST}/mcp"] {
+            assert_eq!(target_key(url), "url", "{url}");
+        }
+        for command in ["npx", "~/bin/server", "/usr/bin/env", "C:\\tools\\mcp.exe"] {
+            assert_eq!(target_key(command), "command", "{command}");
+        }
+    }
+
+    #[test]
+    fn a_server_takes_only_what_its_connection_uses() {
+        let shown = |server: serde_json::Value| -> Vec<&str> {
+            [
+                "args",
+                "authorization_env",
+                "oauth",
+                "oauth_scopes",
+                "transport",
+                "tunnel_id",
+                "label",
+            ]
+            .into_iter()
+            .filter(|key| applies(key, &server))
+            .collect()
+        };
+        let url = "https://a.test/mcp";
+        assert_eq!(shown(json!({})), ["tunnel_id", "label"]);
+        assert_eq!(shown(json!({"command": "npx"})), ["args", "label"]);
+        assert_eq!(
+            shown(json!({"url": url})),
+            ["authorization_env", "oauth", "transport", "label"]
+        );
+        assert_eq!(
+            shown(json!({"url": url, "oauth": true})),
+            ["oauth", "oauth_scopes", "transport", "label"]
+        );
+        assert_eq!(
+            shown(json!({"url": url, "transport": "responses"})),
+            ["authorization_env", "transport", "label"]
+        );
+        assert_eq!(
+            shown(json!({"tunnel_id": "t"})),
+            ["authorization_env", "tunnel_id", "label"]
+        );
+    }
+
+    #[test]
+    fn a_server_that_connects_otherwise_now_drops_what_it_no_longer_uses() {
+        let url = "https://a.test/mcp";
+        let mut values = json!({"mcp_servers": [
+            // A URL took the place of a command, and the other way round.
+            {"label": "a", "url": url, "transport": "stdio", "args": ["x"], "env_vars": {"A": "B"}},
+            {"label": "b", "command": "npx", "transport": "streamable_http", "oauth": true, "oauth_scopes": ["s"]},
+            // OAuth instead of a token.
+            {"label": "c", "url": url, "oauth": true, "authorization_env": "T"},
+            // As they were.
+            {"label": "d", "url": url, "transport": "streamable_http", "authorization_env": "T"},
+            {"label": "e", "url": url, "transport": "responses", "authorization_env": "T"},
+            {"label": "f", "tunnel_id": "t"},
+            {"label": "g", "args": ["x"]},
+            {"label": "h", "url": url, "tool_catalog": [{"name": "t"}], "reuse_connection": true},
+        ]});
+        settle_servers(&mut values);
+        assert_eq!(
+            values["mcp_servers"],
+            json!([
+                {"label": "a", "url": url},
+                {"label": "b", "command": "npx"},
+                {"label": "c", "url": url, "oauth": true},
+                {"label": "d", "url": url, "transport": "streamable_http", "authorization_env": "T"},
+                {"label": "e", "url": url, "transport": "responses", "authorization_env": "T"},
+                {"label": "f", "tunnel_id": "t"},
+                {"label": "g", "args": ["x"]},
+                {"label": "h", "url": url, "tool_catalog": [{"name": "t"}]},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_built_in_tool_is_turned_off_and_on() {
+        let off = with_tool(&[], "web_fetch", false).unwrap();
+        assert_eq!(off, ["web_fetch"]);
+        let both = with_tool(&off, "echo", false).unwrap();
+        assert_eq!(
+            with_tool(&both, "echo", false).unwrap(),
+            ["web_fetch", "echo"]
+        );
+        assert_eq!(with_tool(&both, "web_fetch", true).unwrap(), ["echo"]);
+        assert_eq!(with_tool(&off, "web_fetch", true), None);
     }
 
     #[test]
