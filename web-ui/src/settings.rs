@@ -571,7 +571,7 @@ impl Settings {
             toggle.set_enabled(self.has_needs(key));
             inner.append(&toggle);
             if let Some(help) = field["help"].as_str() {
-                inner.append(&self.note(help, TextColor::Secondary)?);
+                inner.append(&self.under_checkbox(help, TextColor::Secondary)?);
             }
         }
 
@@ -596,7 +596,7 @@ impl Settings {
             });
             item.append(&toggle);
             if let Some(description) = tool["description"].as_str() {
-                item.append(&self.note(description, TextColor::Secondary)?);
+                item.append(&self.under_checkbox(description, TextColor::Secondary)?);
             }
             inner.append(&item);
         }
@@ -712,6 +712,20 @@ impl Settings {
         label.set_color(color);
         label.set_wrap(true);
         Ok(label)
+    }
+
+    /// A [`note`](Self::note) on the checkbox above it, in line with its text.
+    fn under_checkbox(&self, text: &str, color: TextColor) -> naui::Result<Stack> {
+        let indented = self.app.ui.stack(Orientation::Vertical)?;
+        indented.set_align(Align::Fill);
+        indented.set_padding(Padding {
+            top: 0.0,
+            bottom: 0.0,
+            start: CHECKBOX_INDENT,
+            end: 0.0,
+        });
+        indented.append(&self.note(text, color)?);
+        Ok(indented)
     }
 
     /// A checkbox for the switch at `path`, which leaves the key out of the
@@ -2078,15 +2092,17 @@ impl Settings {
             });
             item.append(&toggle);
             if let Some(line) = description.lines().next() {
-                item.append(&caption(line, TextColor::Secondary)?);
+                item.append(&self.under_checkbox(line, TextColor::Secondary)?);
             }
             if !tool.available {
-                item.append(&caption(
-                    "「tool の目録」に無いため使えません",
-                    TextColor::Warning,
-                )?);
+                item.append(
+                    &self.under_checkbox(
+                        "「tool の目録」に無いため使えません",
+                        TextColor::Warning,
+                    )?,
+                );
             } else if !tool.allowed {
-                item.append(&caption(
+                item.append(&self.under_checkbox(
                     "オンにしても、「ユーザー」の設定で使えません",
                     TextColor::Warning,
                 )?);
@@ -2583,6 +2599,9 @@ fn tool_names(group: &Value) -> impl Iterator<Item = &str> {
         .flatten()
         .filter_map(|tool| tool["name"].as_str())
 }
+
+/// How far the text of a checkbox is from its start.
+const CHECKBOX_INDENT: f64 = if cfg!(target_os = "ios") { 28.0 } else { 26.0 };
 
 /// The keys of an MCP server changed while using it; the others register it.
 const MCP_USE: &[&str] = &[
