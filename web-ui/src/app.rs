@@ -45,6 +45,8 @@ pub struct App {
     entries: RefCell<Vec<Entry>>,
     /// The sessions, most recently used first.
     sessions: RefCell<Vec<Value>>,
+    /// The sessions are to be listed again soon; see `watch_sessions`.
+    watching: Cell<bool>,
     /// What `/api/home` returned last.
     home: RefCell<Value>,
     /// The id of the character whose voice replies are read in: that of
@@ -190,6 +192,9 @@ fn toolbar_items(
 /// The widest the pages other than the conversation get.
 pub const PAGE_WIDTH: f64 = 760.0;
 
+/// Between two looks at the sessions while one runs out of sight.
+const SESSIONS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Put `child` in the vertical `parent` as wide as it, up to `max_width`.
 ///
 /// naui's AppKit backend holds a child that fills and has a maximum to its
@@ -323,6 +328,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         sidebar: sidebar.clone(),
         entries: RefCell::new(Vec::new()),
         sessions: RefCell::new(Vec::new()),
+        watching: Cell::new(false),
         home: RefCell::new(Value::Null),
         speaking_as: RefCell::new(String::new()),
         editing_character: RefCell::new(None),
@@ -430,9 +436,18 @@ impl App {
 
     /// Let go of the conversation shown, and of its layout for the
     /// window's width.
-    fn close_chat(&self) {
+    fn close_chat(self: &Rc<Self>) {
+        self.watch_left();
         if self.chat.borrow_mut().take().is_some() {
             self.window.on_resize(|_| {});
+        }
+    }
+
+    /// The session shown is about to be left: while its turn runs, only the
+    /// sidebar tells how it goes from now on.
+    fn watch_left(self: &Rc<Self>) {
+        if self.chat().is_some_and(|chat| chat.is_running()) {
+            self.watch_sessions();
         }
     }
 
@@ -487,7 +502,7 @@ impl App {
     /// Start a view of the app's own, in place of what the content shows.
     /// The settings over the content go, or they would hide it.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn begin_view(&self) -> u64 {
+    pub fn begin_view(self: &Rc<Self>) -> u64 {
         let view = self.next_view();
         self.close_settings();
         self.close_chat();
@@ -525,6 +540,7 @@ impl App {
                 *self.sessions.borrow_mut() = sessions;
                 self.fill_sidebar();
                 self.open_session(&open);
+                self.watch_running();
             }
             Ok(_) => {
                 self.sessions.borrow_mut().clear();
@@ -546,6 +562,53 @@ impl App {
             self.set_home(home);
         }
         self.fill_sidebar();
+        self.watch_running();
+    }
+
+    /// List the sessions again now and then while one that is not shown runs,
+    /// so that the sidebar tells when it ends or waits for the user. The one
+    /// shown says so itself.
+    pub fn watch_sessions(self: &Rc<Self>) {
+        if self.watching.replace(true) {
+            return;
+        }
+        let app = Rc::clone(self);
+        self.tasks.after(SESSIONS_INTERVAL, move || {
+            app.clone().spawn(async move {
+                let listed = api::get("/api/sessions").await;
+                app.watching.set(false);
+                let Ok(Value::Array(sessions)) = listed else {
+                    // Out of reach for a moment, or asleep: look again.
+                    app.watch_sessions();
+                    return;
+                };
+                // Built again only for what it shows, not to disturb it.
+                let changed = {
+                    let before = app.sessions.borrow();
+                    before.len() != sessions.len()
+                        || before
+                            .iter()
+                            .zip(&sessions)
+                            .any(|(before, now)| shown_of(before) != shown_of(now))
+                };
+                *app.sessions.borrow_mut() = sessions;
+                if changed {
+                    app.fill_sidebar();
+                }
+                app.watch_running();
+            });
+        });
+    }
+
+    /// `watch_sessions` while a session that is not shown runs.
+    fn watch_running(self: &Rc<Self>) {
+        let shown = self.chat().map(|chat| chat.id().to_string());
+        let running = self.sessions.borrow().iter().any(|session| {
+            session["running"] == true && session["id"].as_str() != shown.as_deref()
+        });
+        if running {
+            self.watch_sessions();
+        }
     }
 
     /// Put what ano keeps, the characters, and starting a session above
@@ -648,7 +711,7 @@ impl App {
     }
 
     /// Show `page`, from the sidebar's item `key`, as the content.
-    pub fn show_page(&self, key: String, page: naui::Result<Stack>) {
+    pub fn show_page(self: &Rc<Self>, key: String, page: naui::Result<Stack>) {
         self.next_view();
         self.close_chat();
         self.show(Some(key));
@@ -928,6 +991,7 @@ impl App {
     }
 
     fn open_session_with(self: &Rc<Self>, status: &Value, carried: Option<&chat::Carried>) {
+        self.watch_left();
         self.next_view();
         if carried.is_none() {
             self.content.clear();
@@ -1108,18 +1172,28 @@ fn session_entry(session: &Value, character: Option<String>) -> Entry {
         .filter(|title| !title.is_empty())
         .unwrap_or("（まだ会話なし）");
     let running = session["running"] == true;
+    let doing = match (session["waiting_approval"] == true, running) {
+        (true, _) => Some("承認待ち"),
+        (_, true) => Some("実行中"),
+        _ => None,
+    };
     let id = session["id"].as_str().unwrap_or_default().to_string();
     let opened = session.clone();
     let entry = Entry::new(session_key(&id), title, move |app| {
         app.open_session(&opened)
     });
-    let entry = match (running, character) {
-        (true, Some(name)) => entry.detail(format!("{name} · 実行中")),
-        (true, None) => entry.detail("実行中"),
-        (false, Some(name)) => entry.detail(name),
-        (false, None) => entry,
+    let entry = match (doing, character) {
+        (Some(doing), Some(name)) => entry.detail(format!("{name} · {doing}")),
+        (Some(doing), None) => entry.detail(doing),
+        (None, Some(name)) => entry.detail(name),
+        (None, None) => entry,
     };
     entry.action("削除", move |app| app.confirm_delete(&id, running))
+}
+
+/// What the sidebar shows of `session`.
+fn shown_of(session: &Value) -> [&Value; 5] {
+    ["id", "title", "running", "waiting_approval", "character"].map(|key| &session[key])
 }
 
 /// The last part of `path`, the folder's own name.

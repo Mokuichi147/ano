@@ -22,6 +22,7 @@ pub mod provider;
 pub mod routine;
 pub mod run;
 pub mod session;
+pub mod session_tools;
 pub mod skill;
 pub mod space;
 pub mod text;

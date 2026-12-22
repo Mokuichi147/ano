@@ -338,6 +338,11 @@ impl Chat {
         &self.id
     }
 
+    /// A turn runs, or its message is on the way.
+    pub fn is_running(&self) -> bool {
+        self.running.get() || self.sending.get()
+    }
+
     fn set_running(&self, running: bool) {
         self.running.set(running);
         if !running {
@@ -717,7 +722,7 @@ impl Chat {
                         crate::device::begin_reply();
                     }
                 }
-                if let Ok(message) = user_message(&app, text) {
+                if let Ok(message) = user_message(&app, text, event["from"].as_str()) {
                     self.append(&message);
                 }
             }
@@ -910,7 +915,7 @@ impl Chat {
         self.add_work(app, &expander);
     }
 
-    fn agent_event(&self, app: &App, event: &Value) {
+    fn agent_event(&self, app: &Rc<App>, event: &Value) {
         let field = |name: &str| event[name].as_str().unwrap_or_default();
         let target = || match event["server_label"].as_str() {
             Some(server) => format!("{server}:{}", field("tool_name")),
@@ -925,11 +930,17 @@ impl Chat {
                 &format!("{}  {}", target(), one_line(&event["arguments"], 120)),
                 &pretty(&event["arguments"]),
             ),
-            "local_tool_result" | "mcp_tool_result" => self.detail(
-                app,
-                &format!("↳ {}  {}", target(), one_line(&event["output"], 120)),
-                &pretty(&event["output"]),
-            ),
+            "local_tool_result" | "mcp_tool_result" => {
+                self.detail(
+                    app,
+                    &format!("↳ {}  {}", target(), one_line(&event["output"], 120)),
+                    &pretty(&event["output"]),
+                );
+                // Another session started, or runs again.
+                if matches!(field("name"), "session_start" | "session_send") {
+                    app.watch_sessions();
+                }
+            }
             "local_tool_blocked" | "mcp_tool_blocked" => self.work_notice(
                 app,
                 &format!("{} は許可されていないため実行しませんでした", target()),
@@ -1286,8 +1297,9 @@ fn bubble(app: &App) -> naui::Result<Stack> {
 const USER_MESSAGE_WIDTH: f64 = 520.0;
 
 /// A message the user sent: in a frame, which the replies have not, on the
-/// right and as wide as its text.
-fn user_message(app: &App, text: &str) -> naui::Result<Stack> {
+/// right and as wide as its text. One that the agent of another session
+/// sent has the title of that session, `from`, above it.
+fn user_message(app: &App, text: &str, from: Option<&str>) -> naui::Result<Stack> {
     let label = app.ui.label(text)?;
     label.set_wrap(true);
     label.set_selectable(true);
@@ -1303,6 +1315,15 @@ fn user_message(app: &App, text: &str) -> naui::Result<Stack> {
         start: 48.0,
         ..Padding::ZERO
     });
+    if let Some(from) = from {
+        let sender = app
+            .ui
+            .label(&format!("セッション「{from}」のエージェントから"))?;
+        sender.set_style(TextStyle::Caption);
+        sender.set_color(TextColor::Secondary);
+        sender.set_wrap(true);
+        row.append(&sender);
+    }
     row.append(&frame);
     Ok(row)
 }

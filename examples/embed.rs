@@ -88,6 +88,7 @@ async fn main() -> Result<()> {
         goal: None,
         approval_request: None,
         instructions: None,
+        from_agent: false,
     };
     let result = agent.run(request).await;
     mcp.shutdown().await;

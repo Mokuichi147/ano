@@ -666,6 +666,7 @@ impl Agent {
             user_id: parent.user_id.clone(),
             character: parent.character.clone(),
             environment: parent.environment.clone(),
+            session: parent.session.clone(),
             workspace: parent.workspace.clone(),
             allow_writes: spec.context.allow_writes && parent.allow_writes,
             allow_exec: spec.context.allow_exec && parent.allow_exec,
@@ -683,6 +684,7 @@ impl Agent {
             goal: None,
             approval_request: None,
             instructions: None,
+            from_agent: true,
         };
         let origin = RunOrigin {
             parent_conversation: scope.conversation.map(str::to_string),

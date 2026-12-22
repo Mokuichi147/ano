@@ -646,6 +646,7 @@ pub const SCHEMA: &[Field] = &[
     field("routines", "ルーティン", "", Kind::Table { fields: feature!("会話で頼んだリマインダーや定期作業を保存します（実行するのは ano serve）") }),
     field("feed", "フィード", "", Kind::Table { fields: feature!("エージェントが残す提案・記事・報告の置き場です") }),
     field("spaces", "スペース", "", Kind::Table { fields: feature!("頼まれてエージェントが作る小さなページです") }),
+    field("sessions", "セッションの管理", "", Kind::Table { fields: &[field("enabled", "使う", "会話で頼むと、別のタスクを新しいセッションで始めたり、ほかのセッションの様子を見て返信したりします（始める・返信する・止めるは承認が必要）。ano web とアプリで使えます", Kind::Bool)] }),
     field("events", "記事の出来事", "", Kind::Table { fields: feature!("記事が告げる日付の決まった出来事を保存します。会話の履歴が無効の間は動きません") }),
     field("agenda", "予定の候補", "", Kind::Table { fields: &[field("enabled", "使う", "会話で話した予定をリマインダーの候補としてフィードに残します。フィードかルーティンが無効の間は動きません", Kind::Bool)] }),
     detail("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }),
@@ -704,6 +705,7 @@ pub fn defaults() -> Value {
         "routines": feature(config.routines.enabled),
         "feed": feature(config.feed.enabled),
         "spaces": feature(config.spaces.enabled),
+        "sessions": feature(config.sessions.enabled),
         // Their own defaults: they wait for what they need.
         "events": feature(crate::infrastructure::events::EventSettings::default().enabled),
         "agenda": feature(crate::infrastructure::agenda::AgendaSettings::default().enabled),

@@ -28,7 +28,7 @@ use crate::{
         compaction::{
             cleared_tool_results, compacted_history, compaction_due, recent_user_requests, shorten,
             summarized_history, summary_split, summary_transcript, CompactionMethod,
-            CompactionRecord,
+            CompactionRecord, FROM_AGENT_NOTICE,
         },
         plan::{RunOutcome, TaskGoal, TaskPlan, TASK_PLAN_NAME},
         policy::UserPolicy,
@@ -72,6 +72,10 @@ pub struct RunRequest {
     /// Appended to the agent's instructions for this run only, for example
     /// how the reply will be presented. Not kept in the conversation.
     pub instructions: Option<String>,
+    /// The input was written by an agent, such as that of another of the
+    /// user's sessions, and is kept in the history as an agent's words
+    /// rather than the user's.
+    pub from_agent: bool,
 }
 
 impl RunRequest {
@@ -83,6 +87,7 @@ impl RunRequest {
             goal: None,
             approval_request: None,
             instructions: None,
+            from_agent: false,
         }
     }
 
@@ -708,14 +713,12 @@ impl Agent {
             .local_time
             .filter(|_| origin.depth == 0)
             .map(|now| local_time_notice(&now()));
-        let user_input = match &time_notice {
-            Some(notice) => {
-                let mut sent = input.clone();
-                sent.push(InputPart::Text(notice.clone()));
-                build_user_input(&sent).await?
-            }
-            None => build_user_input(&input).await?,
-        };
+        let author_notice =
+            (request.from_agent && origin.depth == 0).then(|| FROM_AGENT_NOTICE.to_string());
+        let notices: Vec<String> = author_notice.into_iter().chain(time_notice).collect();
+        let mut sent = input.clone();
+        sent.extend(notices.iter().cloned().map(InputPart::Text));
+        let user_input = build_user_input(&sent).await?;
         // Shown to approval handlers to judge whether a call fits the request.
         let mut user_request = origin
             .user_request
@@ -748,12 +751,16 @@ impl Agent {
         let delegated_usage = Mutex::new(UsageSummary::default());
         if let Some(session) = session.as_deref_mut() {
             let (original, runtime) =
-                source_input(&request, goal.as_ref(), time_notice.as_deref(), &user_input).await?;
+                source_input(&request, goal.as_ref(), &notices, &user_input).await?;
             session.begin_turn_with_source(
                 &user_input,
                 &original,
                 &runtime,
-                if origin.depth > 0 { "agent" } else { "human" },
+                if origin.depth > 0 || request.from_agent {
+                    "agent"
+                } else {
+                    "human"
+                },
             )?;
         }
         // A transcript-only store records the run; requests are still built
@@ -1350,23 +1357,23 @@ fn report_progress(items: &[Value], round: usize, streamed: bool, events: &Event
 async fn source_input(
     request: &RunRequest,
     goal: Option<&TaskGoal>,
-    time_notice: Option<&str>,
+    notices: &[String],
     user_input: &Value,
 ) -> Result<(Value, Value)> {
-    let notices: Vec<InputPart> = goal
+    let added: Vec<InputPart> = goal
         .map(goal_notice)
         .into_iter()
-        .chain(time_notice.map(str::to_string))
+        .chain(notices.iter().cloned())
         .map(InputPart::Text)
         .collect();
-    let runtime = if notices.is_empty() {
+    let runtime = if added.is_empty() {
         json!([])
     } else {
-        build_user_input(&notices).await?
+        build_user_input(&added).await?
     };
     let original = match (&request.raw_input, goal) {
         (Some(parts), _) if !parts.is_empty() => build_user_input(parts).await?,
-        (_, None) if time_notice.is_none() => user_input.clone(),
+        (_, None) if notices.is_empty() => user_input.clone(),
         (_, None) => build_user_input(&request.input).await?,
         (_, Some(goal)) => {
             let mut parts = request.input.clone();

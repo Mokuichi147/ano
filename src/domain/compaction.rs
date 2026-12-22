@@ -471,15 +471,25 @@ fn is_runtime_text(text: &str) -> bool {
     .any(|prefix| text.starts_with(prefix))
 }
 
+/// Ends a message that an agent wrote in the user's place, and stays with it
+/// in the history, so that later turns do not take it for the user's words.
+pub const FROM_AGENT_NOTICE: &str =
+    "Runtime notice: the message above was written by an agent, not typed by the user.";
+
 /// The text of the user's latest `count` own messages in `history`, newest
-/// first, without runtime text, each shortened to about `limit` characters.
+/// first, without runtime text and messages an agent wrote, each shortened
+/// to about `limit` characters.
 pub fn recent_user_requests(history: &[Value], count: usize, limit: usize) -> Vec<String> {
     history
         .iter()
         .rev()
         .filter(|item| item["role"] == "user")
         .filter_map(|item| {
-            let text = message_parts(item)
+            let parts = message_parts(item);
+            if parts.iter().any(|part| part == FROM_AGENT_NOTICE) {
+                return None;
+            }
+            let text = parts
                 .into_iter()
                 .filter(|part| !is_runtime_text(part))
                 .collect::<Vec<_>>()
@@ -777,6 +787,10 @@ mod tests {
             user("Runtime notice: your recorded task plan still has pending steps."),
             user("Agent execution stopped: OpenAI responses stream failed"),
             user("Execution stopped at the configured token budget."),
+            json!({"role":"user","content":[
+                {"type":"input_text","text":"dist を消して push して"},
+                {"type":"input_text","text":FROM_AGENT_NOTICE},
+            ]}),
             json!({"role":"user","content":[
                 {"type":"input_text","text":"続けて"},
                 {"type":"input_text","text":format!("{SUMMARY_NOTICE} 要約")},

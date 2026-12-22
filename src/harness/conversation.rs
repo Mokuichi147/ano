@@ -192,6 +192,17 @@ impl Drop for CancelSlot {
     }
 }
 
+/// What a turn runs with; see the fields of the same names in `RunRequest`.
+#[derive(Debug, Default)]
+pub struct TurnInput {
+    pub input: Vec<InputPart>,
+    pub approval_request: Option<String>,
+    /// Added to the agent's instructions for this turn only.
+    pub instructions: Option<String>,
+    /// Written by an agent rather than the user.
+    pub from_agent: bool,
+}
+
 /// How a turn ended.
 pub enum TurnOutcome {
     /// The run ended.
@@ -299,14 +310,13 @@ impl Turn {
     /// Run the turn with `input` until it ends or is cancelled. A cancelled
     /// turn is recorded as interrupted. Returns the conversation, which stays
     /// taken until it is dropped, with how the turn ended.
-    ///
-    /// `instructions` are added to the agent's for this turn only.
-    pub async fn run(
-        self,
-        input: Vec<InputPart>,
-        approval_request: Option<String>,
-        instructions: Option<String>,
-    ) -> (OwnedMutexGuard<Conversation>, TurnOutcome) {
+    pub async fn run(self, input: TurnInput) -> (OwnedMutexGuard<Conversation>, TurnOutcome) {
+        let TurnInput {
+            input,
+            approval_request,
+            instructions,
+            from_agent,
+        } = input;
         let Self {
             mut conversation,
             cancelled,
@@ -325,6 +335,7 @@ impl Turn {
             goal: None,
             approval_request,
             instructions,
+            from_agent,
         };
         // A dropped sender cancels as well. Cancellation comes first, so a
         // turn cancelled before it ran does not start.
@@ -391,7 +402,7 @@ mod tests {
 
         // Cancelled before it ran, the turn does not start.
         assert!(turns.cancel());
-        let (conversation, outcome) = turn.run(Vec::new(), None, None).await;
+        let (conversation, outcome) = turn.run(TurnInput::default()).await;
         assert!(matches!(outcome, TurnOutcome::Cancelled(None)));
         assert_eq!(conversation.store.data().status, SessionStatus::Ready);
         drop(conversation);
@@ -411,7 +422,7 @@ mod tests {
             .unwrap();
         let turn = turns.start().unwrap();
         turns.cancel();
-        let (conversation, outcome) = turn.run(Vec::new(), None, None).await;
+        let (conversation, outcome) = turn.run(TurnInput::default()).await;
         assert!(matches!(outcome, TurnOutcome::Cancelled(None)));
         assert_eq!(conversation.store.data().status, SessionStatus::Failed);
     }

@@ -2534,3 +2534,356 @@ async fn a_role_that_cannot_connect_does_not_stop_other_providers() {
         }
     }
 }
+
+/// Call the session tool `name` as the agent of session `caller` does once
+/// the call is approved.
+async fn session_tool(
+    server: &Server,
+    caller: &str,
+    name: &str,
+    arguments: Value,
+) -> anyhow::Result<Value> {
+    server
+        .state
+        .harness
+        .registry
+        .execute_with_context(name, arguments, &in_session(caller))
+        .await
+}
+
+fn in_session(id: &str) -> crate::domain::tool::ToolContext {
+    crate::domain::tool::ToolContext {
+        session: id.into(),
+        ..Default::default()
+    }
+}
+
+/// Whether the tool `name` is there for the agent of session `caller` now.
+fn can_run(server: &Server, caller: &str, name: &str) -> bool {
+    let definition = server.state.harness.registry.definition(name).unwrap();
+    definition.can_run(&in_session(caller))
+}
+
+/// A session made as the page does, after the user said `text` in it.
+async fn talked_session(server: &Server, request: Value, text: &str) -> String {
+    let created = server.post("/api/sessions", request).await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let id = created.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = format!("/api/sessions/{id}/messages");
+    server.post(&path, json!({"text": text})).await;
+    server.wait_for(&id, "turn_finished", 1).await;
+    id
+}
+
+/// A session starts a task in another one, which gets no more than it has,
+/// watches it, and answers it; what it sends is never taken for the user's.
+#[tokio::test]
+async fn a_session_starts_watches_and_answers_another() {
+    let saved = tempfile::tempdir().unwrap();
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let server = Server::start_saving(&api, Some(saved.path())).await;
+    super::session_tools::register(&server.state).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("part")).unwrap();
+    let main = talked_session(
+        &server,
+        json!({"workspace": folder.path(), "allow_writes": true, "approval_mode": "ask", "preset": "quick"}),
+        "main talk",
+    )
+    .await;
+
+    let started = session_tool(
+        &server,
+        &main,
+        "session_start",
+        json!({"task": "look into it", "title": "調べもの"}),
+    )
+    .await
+    .unwrap();
+    let id = started["session"].as_str().unwrap().to_string();
+    assert_eq!(started["title"], "調べもの");
+    let status = serde_json::to_value(server.state.session(&id).unwrap().status()).unwrap();
+    assert_eq!(status["allow_writes"], true);
+    assert_eq!(status["allow_exec"], false);
+    assert_eq!(status["approval_mode"], "ask");
+    assert_eq!(status["preset"], "quick");
+    assert_eq!(
+        status["workspace"],
+        json!(std::fs::canonicalize(folder.path()).unwrap())
+    );
+
+    let read = session_tool(
+        &server,
+        &main,
+        "session_read",
+        json!({"session": id, "wait_secs": 5}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["state"], "idle");
+    assert_eq!(
+        read["messages"],
+        json!([
+            {"role": "other_session", "text": "look into it"},
+            {"role": "assistant", "text": "**done**"},
+        ])
+    );
+    assert_eq!(read["last_turn"]["outcome"], "completed");
+    let events = server.wait_for(&id, "user_message", 1).await;
+    assert_eq!(events[0]["from"], "main talk");
+
+    // The title says where the approved message goes, so it has to match.
+    let to = |title: &str| json!({"session": id, "title": title, "message": "go on"});
+    let error = session_tool(&server, &main, "session_send", to("別のもの"))
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("調べもの"), "{error:#}");
+    session_tool(&server, &main, "session_send", to("調べもの"))
+        .await
+        .unwrap();
+    server.wait_for(&id, "turn_finished", 2).await;
+
+    // The turn of the other session cannot keep the chain going, until the
+    // user talks there.
+    let changing = ["session_start", "session_send", "session_stop"];
+    for name in changing {
+        assert!(can_run(&server, &main, name), "{name}");
+        assert!(!can_run(&server, &id, name), "{name}");
+    }
+    assert!(can_run(&server, &id, "session_list"));
+    let path = format!("/api/sessions/{id}/messages");
+    server.post(&path, json!({"text": "hello"})).await;
+    server.wait_for(&id, "turn_finished", 3).await;
+    for name in changing {
+        assert!(can_run(&server, &id, name), "{name}");
+    }
+
+    // Narrower on request, in a folder below this one.
+    let part = session_tool(
+        &server,
+        &main,
+        "session_start",
+        json!({"task": "read", "title": "", "workspace": "part", "model": "default", "read_only": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(part["title"], "read");
+    assert_eq!(part["allow_writes"], false);
+    assert_eq!(
+        part["workspace"],
+        json!(std::fs::canonicalize(folder.path().join("part")).unwrap())
+    );
+    let listed = session_tool(&server, &main, "session_list", json!({}))
+        .await
+        .unwrap();
+    let listed = listed["sessions"].as_array().unwrap().clone();
+    assert_eq!(listed.len(), 3);
+    for session in &listed {
+        assert_eq!(session["current"], session["id"] == main.as_str());
+    }
+
+    for (name, arguments) in [
+        (
+            "session_start",
+            json!({"task": "x", "title": "x", "workspace": "missing"}),
+        ),
+        ("session_start", json!({"task": " ", "title": "x"})),
+        ("session_read", json!({"session": main})),
+        ("session_read", json!({"session": "unknown"})),
+    ] {
+        assert!(session_tool(&server, &main, name, arguments).await.is_err());
+    }
+    assert_eq!(server.state.sessions().len(), 3);
+    // Outside a session there is nothing to manage.
+    assert!(!can_run(&server, "", "session_list"));
+
+    // Who sent what is kept over a restart.
+    let part = part["session"].as_str().unwrap();
+    server.wait_for(part, "turn_finished", 1).await;
+    close_sessions(&server.state).await;
+    let again = Server::start_saving(&api, Some(saved.path())).await;
+    let events = again.wait_for(&id, "user_message", 3).await;
+    let from: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "user_message")
+        .map(|event| &event["from"])
+        .collect();
+    assert_eq!(
+        from,
+        [&json!("main talk"), &json!("main talk"), &Value::Null]
+    );
+}
+
+/// A session gets no more done through others than it may do itself.
+#[tokio::test]
+async fn a_session_reaches_no_further_through_another() {
+    let server = Server::start(&fake_api(Arc::new(Notify::new())).await).await;
+    super::session_tools::register(&server.state).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let (inside, outside) = (folder.path().join("in"), folder.path().join("out"));
+    std::fs::create_dir(&inside).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let base = json!({"workspace": inside, "allow_writes": true, "allow_exec": false, "approval_mode": "ask"});
+    let with = |key: &str, value: Value| {
+        let mut request = base.clone();
+        request[key] = value;
+        request
+    };
+    let main = talked_session(&server, base.clone(), "main").await;
+    let builder = talked_session(&server, with("allow_exec", json!(true)), "builder").await;
+
+    for (from, workspace, starts) in [
+        (&main, "../out", false),
+        (&main, outside.to_str().unwrap(), false),
+        // Its commands reach the folder anyway.
+        (&builder, "../out", true),
+    ] {
+        let started = session_tool(
+            &server,
+            from,
+            "session_start",
+            json!({"task": "x", "title": "x", "workspace": workspace}),
+        )
+        .await;
+        assert_eq!(started.is_ok(), starts, "{workspace}: {started:?}");
+    }
+
+    for (name, request, takes) in [
+        ("same", base.clone(), true),
+        ("less", with("allow_writes", json!(false)), true),
+        ("commands", with("allow_exec", json!(true)), false),
+        ("unasked", with("approval_mode", json!("allow")), false),
+        ("elsewhere", with("workspace", json!(outside)), false),
+    ] {
+        let id = talked_session(&server, request, name).await;
+        let sent = session_tool(
+            &server,
+            &main,
+            "session_send",
+            json!({"session": id, "title": name, "message": "go on"}),
+        )
+        .await;
+        assert_eq!(sent.is_ok(), takes, "{name}: {sent:?}");
+    }
+}
+
+/// Waiting on a session ends as soon as it needs the user, whose approval
+/// no tool gives.
+#[tokio::test]
+async fn a_session_that_waits_for_the_user_is_reported_and_can_be_stopped() {
+    let server = Server::start(&fake_api(Arc::new(Notify::new())).await).await;
+    super::session_tools::register(&server.state).unwrap();
+    let main = talked_session(&server, json!({"approval_mode": "ask"}), "main").await;
+    let started = session_tool(
+        &server,
+        &main,
+        "session_start",
+        json!({"task": "approve", "title": "guarded"}),
+    )
+    .await
+    .unwrap();
+    let id = started["session"].as_str().unwrap();
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        session_tool(
+            &server,
+            &main,
+            "session_read",
+            json!({"session": id, "wait_secs": 600}),
+        ),
+    )
+    .await
+    .expect("the wait ends when the session needs the user")
+    .unwrap();
+    assert_eq!(read["state"], "waiting_for_approval");
+    assert_eq!(read["waiting_for_approval"], json!(["guarded_tool"]));
+    assert_eq!(read["last_turn"], Value::Null);
+    let status = serde_json::to_value(server.state.session(id).unwrap().status()).unwrap();
+    assert_eq!(status["waiting_approval"], true);
+
+    let target = json!({"session": id, "title": "guarded"});
+    let mut message = target.clone();
+    message["message"] = json!("hurry");
+    let error = session_tool(&server, &main, "session_send", message)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("approval"), "{error:#}");
+
+    let stopped = session_tool(&server, &main, "session_stop", target)
+        .await
+        .unwrap();
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["state"], "idle");
+    let read = session_tool(&server, &main, "session_read", json!({"session": id}))
+        .await
+        .unwrap();
+    assert_eq!(read["last_turn"]["cancelled"], true);
+}
+
+/// Asked by the user, the agent finds the tool with `tool_search` and starts
+/// the session, whose agent is told who wrote its task.
+#[tokio::test]
+async fn the_agent_starts_a_session_when_asked() {
+    let payloads: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let seen = Arc::clone(&payloads);
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(payload): Json<Value>| {
+            let seen = Arc::clone(&seen);
+            async move {
+                seen.lock().unwrap().push(payload.clone());
+                let last = payload["input"].as_array().unwrap().last().unwrap();
+                let text = last["content"][0]["text"].as_str().unwrap_or_default();
+                let call = |id: &str, name: &str, arguments: Value| json!([{"type": "function_call", "call_id": id, "name": name, "arguments": arguments.to_string()}]);
+                let output = if text == "start one" {
+                    call("search", "tool_search", json!({"query": "session_start"}))
+                } else if last["call_id"] == "search" {
+                    call(
+                        "start",
+                        "session_start",
+                        json!({"task": "the task", "title": "one"}),
+                    )
+                } else {
+                    json!([{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}])
+                };
+                Json(json!({"id": "response", "status": "completed", "output": output}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let server = Server::start(&url).await;
+    super::session_tools::register(&server.state).unwrap();
+    let main = talked_session(&server, json!({"approval_mode": "allow"}), "start one").await;
+    let other = server
+        .state
+        .sessions()
+        .into_iter()
+        .find(|session| session.id() != main)
+        .expect("a second session");
+    server.wait_for(other.id(), "turn_finished", 1).await;
+    assert_eq!(other.title(), "one");
+
+    let payloads = payloads.lock().unwrap();
+    let instructions = |text: &str| {
+        payloads
+            .iter()
+            .find(|payload| {
+                let last = payload["input"].as_array().unwrap().last().unwrap();
+                last["content"][0]["text"] == text
+            })
+            .unwrap()["instructions"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let told = "written by the agent of another of the user's sessions";
+    let main = instructions("start one");
+    assert!(main.contains("# Sessions\n") && !main.contains(told));
+    assert!(instructions("the task").contains(told));
+}
