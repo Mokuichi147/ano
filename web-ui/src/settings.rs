@@ -1485,8 +1485,8 @@ impl Settings {
                 // A phone has no variables to name: the token is typed in.
                 #[cfg(target_os = "ios")]
                 "authorization_env" => {
-                    let (row, input) = self.token_row(path)?;
-                    token = Some(input);
+                    let (row, input, delete) = self.token_row(path)?;
+                    token = Some((input, delete));
                     row
                 }
                 _ if !self.shown(field, &at) => continue,
@@ -1534,13 +1534,26 @@ impl Settings {
         });
         update();
         #[cfg(target_os = "ios")]
-        if let (Some(input), [_, Step::Index(index)]) = (token, path.as_slice()) {
-            let this = Rc::clone(self);
-            let update = Rc::clone(&update);
+        if let (Some((input, delete)), [_, Step::Index(index)]) = (token, path.as_slice()) {
             let index = *index;
-            input.on_change(move |text| {
-                this.type_token(index, text.trim());
-                update();
+            let changed = {
+                let this = Rc::clone(self);
+                let update = Rc::clone(&update);
+                let delete = delete.clone();
+                move |text: &str| {
+                    this.type_token(index, text);
+                    delete.set_visible(!text.is_empty());
+                    update();
+                }
+            };
+            input.on_change({
+                let changed = changed.clone();
+                move |text| changed(text.trim())
+            });
+            delete.on_click(move || {
+                input.set_text("");
+                input.set_placeholder(NO_TOKEN);
+                changed("");
             });
         }
         if let Some(input) = target {
@@ -2516,27 +2529,45 @@ impl Settings {
     }
 
     /// The access token of the MCP server at `server`, kept as the API keys
-    /// are ([`key_row`](Self::key_row)).
-    fn token_row(&self, server: &Path) -> naui::Result<(Stack, naui::PasswordInput)> {
+    /// are ([`key_row`](Self::key_row)), and the button that takes it away.
+    fn token_row(&self, server: &Path) -> naui::Result<(Stack, naui::PasswordInput, naui::Button)> {
+        let ui = &self.app.ui;
         let row = self.row(Some(
             "サーバーがトークンを求めるときに入れます。この端末のキーチェーンに保存し、設定ファイルには書きません",
         ))?;
         row.append(&self.row_name("認証トークン")?);
-        let input = self.app.ui.password_input()?;
-        input.set_accessible_label(Some("認証トークン"));
-        input.set_placeholder("必要な場合");
+        let env = self.value(&with(server, Step::Key("authorization_env".into())));
         let typed = match server.as_slice() {
             [_, Step::Index(index)] => self.tokens.borrow().get(index).cloned(),
             _ => None,
         };
         let stored = || {
-            let env = self.value(&with(server, Step::Key("authorization_env".into())))?;
             let keys = crate::device::load_keys();
-            Some(keys.get(env.as_str()?)?.as_str()?.to_string())
+            Some(keys.get(env.as_ref()?.as_str()?)?.as_str()?.to_string())
         };
-        input.set_text(&typed.or_else(stored).unwrap_or_default());
-        append_capped(&self.app.ui, &row, &input, 560.0)?;
-        Ok((row, input))
+        let text = typed.or_else(stored).unwrap_or_default();
+        let input = ui.password_input()?;
+        input.set_accessible_label(Some("認証トークン"));
+        // The file may name a variable that this device has no value for,
+        // which keeps the server from being used until it is taken away.
+        input.set_placeholder(if env.is_some() && text.is_empty() {
+            "この端末には保存されていません"
+        } else {
+            NO_TOKEN
+        });
+        input.set_text(&text);
+        input.set_sizing(Sizing::fill_width());
+        let delete = ui.button("削除")?;
+        delete.set_accessible_label(Some("認証トークンを削除"));
+        delete.set_tooltip(Some("保存すると、この端末のキーチェーンから消えます"));
+        delete.set_visible(env.is_some());
+        let held = ui.stack(Orientation::Horizontal)?;
+        held.set_spacing(8.0);
+        held.set_align(Align::Center);
+        held.append(&input);
+        held.append(&delete);
+        append_capped(ui, &row, &held, 560.0)?;
+        Ok((row, input, delete))
     }
 
     /// Take `text` as the token of the MCP server at `index`, for the next
@@ -2850,6 +2881,10 @@ fn token_env(values: &Value, index: usize) -> String {
         .find(|env| !uses(&others, env))
         .expect("a free name")
 }
+
+/// What the field of a token says while the server has none.
+#[cfg(target_os = "ios")]
+const NO_TOKEN: &str = "必要な場合";
 
 #[cfg(any(target_os = "ios", test))]
 const TOKEN_PREFIX: &str = "MCP_";
