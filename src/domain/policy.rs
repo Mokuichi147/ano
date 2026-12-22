@@ -21,6 +21,11 @@ pub struct UserPolicy {
     /// must be allowed by every layer.
     #[serde(skip)]
     extra_allowlists: Vec<Vec<String>>,
+    /// Built-in tools turned off for everyone (`[tools] disabled`), by their
+    /// exact names. Unlike a bare deny rule, they leave MCP tools of the same
+    /// name alone.
+    #[serde(skip)]
+    disabled_built_in: Vec<String>,
 }
 
 impl UserPolicy {
@@ -29,7 +34,14 @@ impl UserPolicy {
             disabled_tools,
             allowed_tools,
             extra_allowlists: Vec::new(),
+            disabled_built_in: Vec::new(),
         }
+    }
+
+    /// Turn off the built-in tools `names` too.
+    pub fn without_built_in(mut self, names: &[String]) -> Self {
+        self.disabled_built_in.extend(names.iter().cloned());
+        self
     }
 
     pub fn with_extra_disabled<I, S>(&self, extra: I) -> Self
@@ -62,10 +74,16 @@ impl UserPolicy {
         self.allowed_tools.is_some() || !self.extra_allowlists.is_empty()
     }
 
+    /// Whether the local tool `tool_name` is turned off.
     pub fn is_disabled(&self, tool_name: &str) -> bool {
+        self.is_denied(tool_name) || self.disabled_built_in.iter().any(|name| name == tool_name)
+    }
+
+    /// Whether a deny rule matches `name`, of a local or an MCP tool.
+    fn is_denied(&self, name: &str) -> bool {
         self.disabled_tools
             .iter()
-            .any(|rule| rule_matches(rule, tool_name))
+            .any(|rule| rule_matches(rule, name))
     }
 
     pub fn is_allowed(&self, tool_name: &str) -> bool {
@@ -77,9 +95,9 @@ impl UserPolicy {
         let prefixed = format!("mcp:{server_label}:{tool_name}");
 
         self.is_mcp_server_disabled(server_label)
-            || self.is_disabled(tool_name)
-            || self.is_disabled(&qualified)
-            || self.is_disabled(&prefixed)
+            || self.is_denied(tool_name)
+            || self.is_denied(&qualified)
+            || self.is_denied(&prefixed)
     }
 
     pub fn is_mcp_tool_allowed(&self, server_label: &str, tool_name: &str) -> bool {
@@ -96,9 +114,9 @@ impl UserPolicy {
         let prefixed_server = format!("mcp:{server_label}");
         let prefixed_wildcard = format!("mcp:{server_label}:*");
 
-        self.is_disabled(&server_wildcard)
-            || self.is_disabled(&prefixed_server)
-            || self.is_disabled(&prefixed_wildcard)
+        self.is_denied(&server_wildcard)
+            || self.is_denied(&prefixed_server)
+            || self.is_denied(&prefixed_wildcard)
     }
 
     fn allowed_by_every_layer(&self, names: &[&str], valid_rule: impl Fn(&str) -> bool) -> bool {
@@ -169,6 +187,19 @@ mod tests {
         let policy = UserPolicy::new(vec!["delete_*".into()], None);
 
         assert!(policy.is_mcp_tool_disabled("github", "delete_issue"));
+    }
+
+    #[test]
+    fn a_built_in_tool_turned_off_leaves_mcp_tools_of_its_name() {
+        let policy = UserPolicy::default().without_built_in(&["web_fetch".into()]);
+
+        assert!(policy.is_disabled("web_fetch"));
+        assert!(!policy.is_disabled("web_fetch_all"));
+        assert!(!policy.is_mcp_tool_disabled("browser", "web_fetch"));
+        // It stays off in what a run narrows further.
+        assert!(policy
+            .with_restrictions(Some(&["*".into()]), &[])
+            .is_disabled("web_fetch"));
     }
 
     #[test]

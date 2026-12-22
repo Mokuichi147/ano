@@ -196,7 +196,7 @@ impl Agent {
         mcp_runtime: &'a McpRuntime,
     ) -> impl Iterator<Item = &'a McpServerConfig> + 'a {
         self.mcp.configs().iter().filter(|server| {
-            server.transport == McpTransport::Responses
+            server.transport() == McpTransport::Responses
                 && !mcp_runtime.is_unavailable(&server.label)
         })
     }
@@ -663,7 +663,7 @@ pub(super) fn responses_mcp_tool(
     policy: &UserPolicy,
     selected_tools: &[String],
 ) -> Result<Option<Value>> {
-    if server.transport != McpTransport::Responses {
+    if server.transport() != McpTransport::Responses {
         bail!(
             "MCP server '{}' uses a direct transport and cannot be delegated to the Responses API",
             server.label

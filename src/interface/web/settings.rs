@@ -30,6 +30,7 @@ fn settings_json(state: &WebState, file: &config::SettingsFile) -> Value {
         "values": file.values,
         "schema": schema::SCHEMA,
         "defaults": schema::defaults(),
+        "tools": config::tools::BUILT_IN,
     })
 }
 

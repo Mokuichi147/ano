@@ -12,11 +12,10 @@ pub struct McpToolCatalog {
     pub description: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum McpTransport {
     /// Let the Responses API provider connect to the remote MCP server.
-    #[default]
     Responses,
     /// Launch a local MCP server process and communicate over stdio.
     Stdio,
@@ -53,8 +52,9 @@ pub struct McpServerConfig {
     /// still be listed and chosen.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
-    #[serde(default)]
-    pub transport: McpTransport,
+    /// How to connect, when it is not what the other settings tell: see
+    /// [`McpServerConfig::transport`].
+    pub transport: Option<McpTransport>,
     pub url: Option<String>,
     pub tunnel_id: Option<String>,
     pub command: Option<String>,
@@ -114,6 +114,21 @@ fn default_reuse_connection() -> bool {
 }
 
 impl McpServerConfig {
+    /// How to connect to the server: as `transport` says, or else a
+    /// `command` is started, a `url` is connected to directly, and a
+    /// `tunnel_id` is for the Responses API. So is a `url` with a
+    /// `tool_catalog`, which only the Responses API needs: connecting
+    /// directly would offer the tools the catalog leaves out.
+    pub fn transport(&self) -> McpTransport {
+        self.transport.unwrap_or(if self.command.is_some() {
+            McpTransport::Stdio
+        } else if self.tunnel_id.is_some() || (self.tool_catalog.is_some() && !self.oauth) {
+            McpTransport::Responses
+        } else {
+            McpTransport::StreamableHttp
+        })
+    }
+
     pub fn validate(&self) -> Result<()> {
         let label = &self.label;
         if label.is_empty()
@@ -127,19 +142,26 @@ impl McpServerConfig {
             || !self.args.is_empty()
             || self.cwd.is_some()
             || !self.env_vars.is_empty();
+        if self.transport.is_none()
+            && self.command.is_none()
+            && self.url.is_none()
+            && self.tunnel_id.is_none()
+        {
+            bail!("MCP server '{label}' must set `url` or `command`");
+        }
         if self.oauth_scopes.is_some() && !self.oauth {
             bail!("MCP server '{label}' sets `oauth_scopes` without `oauth = true`");
         }
         if self.oauth {
-            if self.transport != McpTransport::StreamableHttp {
-                bail!("MCP server '{label}' can use `oauth` only with `transport = \"streamable_http\"`");
+            if self.transport() != McpTransport::StreamableHttp {
+                bail!("MCP server '{label}' can use `oauth` only when ano connects to its `url` (`transport = \"streamable_http\"`)");
             }
             if self.authorization_env.is_some() {
                 bail!("MCP server '{label}' must not set both `oauth` and `authorization_env`");
             }
         }
 
-        match self.transport {
+        match self.transport() {
             McpTransport::Responses => {
                 if self.url.is_some() == self.tunnel_id.is_some() {
                     bail!("MCP server '{label}' must set exactly one of `url` or `tunnel_id`");
@@ -201,7 +223,7 @@ impl McpServerConfig {
     /// Whether enabling `tool_name` makes the model find it: a
     /// Responses-managed server with a `tool_catalog` offers no other tools.
     pub fn can_offer_tool(&self, tool_name: &str) -> bool {
-        self.transport != McpTransport::Responses
+        self.transport() != McpTransport::Responses
             || self
                 .tool_catalog
                 .as_ref()
@@ -226,7 +248,7 @@ impl McpServerConfig {
     pub fn offers_tool(&self, tool_name: &str) -> bool {
         self.is_tool_enabled(tool_name)
             && self.can_offer_tool(tool_name)
-            && (self.transport != McpTransport::Responses
+            && (self.transport() != McpTransport::Responses
                 || self.tool_catalog.is_some()
                 || self.allowed_tools.is_some())
     }
@@ -247,7 +269,7 @@ impl McpServerConfig {
                 // the tools named in `allowed_tools`, so enabling one needs
                 // an allowlist.
                 let needs_allowlist =
-                    self.transport == McpTransport::Responses && self.tool_catalog.is_none();
+                    self.transport() == McpTransport::Responses && self.tool_catalog.is_none();
                 if self.allowed_tools.is_none() && needs_allowlist {
                     self.allowed_tools = Some(Vec::new());
                 }
@@ -308,6 +330,43 @@ mod tests {
     }
 
     #[test]
+    fn the_transport_is_told_from_the_other_settings() {
+        let transport = |text: &str| {
+            let server: McpServerConfig = toml::from_str(&format!("label = 'a'\n{text}")).unwrap();
+            server.validate().map(|()| server.transport())
+        };
+        for (text, expected) in [
+            ("command = 'npx'\nargs = ['server']", McpTransport::Stdio),
+            ("url = 'https://a.test/mcp'", McpTransport::StreamableHttp),
+            (
+                "url = 'https://a.test/mcp'\noauth = true",
+                McpTransport::StreamableHttp,
+            ),
+            ("tunnel_id = 't'", McpTransport::Responses),
+            (
+                "url = 'https://a.test/mcp'\ntool_catalog = [{ name = 'search' }]",
+                McpTransport::Responses,
+            ),
+            (
+                "transport = 'responses'\nurl = 'https://a.test/mcp'",
+                McpTransport::Responses,
+            ),
+        ] {
+            assert_eq!(transport(text).unwrap(), expected, "{text}");
+        }
+        for text in [
+            "",
+            "url = 'https://a.test/mcp'\ncommand = 'npx'",
+            "url = 'https://a.test/mcp'\ntunnel_id = 't'",
+            "command = 'npx'\noauth = true",
+            "tunnel_id = 't'\noauth = true",
+            "transport = 'responses'\nurl = 'https://a.test/mcp'\noauth = true",
+        ] {
+            assert!(transport(text).is_err(), "accepted {text}");
+        }
+    }
+
+    #[test]
     fn disabling_without_an_allowlist_uses_disabled_tools() {
         let mut server = server("");
         server.set_tools_enabled(["delete", "move"], false);
@@ -340,7 +399,7 @@ mod tests {
     #[test]
     fn responses_servers_offer_only_catalog_or_allowlisted_tools() {
         let mut remote = server("");
-        remote.transport = McpTransport::Responses;
+        remote.transport = Some(McpTransport::Responses);
         remote.command = None;
         remote.url = Some("https://example.test/mcp".into());
         assert!(!remote.offers_tool("search"));
@@ -351,7 +410,7 @@ mod tests {
         assert!(!remote.offers_tool("delete"));
 
         let mut catalog: McpServerConfig = toml::from_str(
-            "label = 'docs'\nurl = 'https://example.test/mcp'\ntool_catalog = [{ name = 'search' }]",
+            "label = 'docs'\ntransport = 'responses'\nurl = 'https://example.test/mcp'\ntool_catalog = [{ name = 'search' }]",
         )
         .unwrap();
         assert!(catalog.offers_tool("search"));

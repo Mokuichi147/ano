@@ -308,6 +308,82 @@ mod tests {
         assert!(!none.settings.instructions.contains("# Past conversations"));
     }
 
+    /// The settings page turns the built-in tools on and off one by one, so
+    /// its list has to name every one, with the features under the names of
+    /// their switches.
+    #[test]
+    fn the_settings_list_every_built_in_tool() {
+        use crate::{
+            config::{schema::SCHEMA, tools::BUILT_IN},
+            domain::{
+                plan::TASK_PLAN_NAME,
+                session_tools::{
+                    SESSION_READ_NAME, SESSION_SEND_NAME, SESSION_START_NAME, SESSION_STOP_NAME,
+                },
+                tool::DELEGATE_TASK_NAME,
+            },
+            infrastructure::tools::names::REVIEW_CHANGES_NAME,
+        };
+        use std::collections::BTreeSet;
+
+        let root = tempfile::tempdir().unwrap();
+        let at = |name: &str| root.path().join(name).display().to_string();
+        let mut text = format!(
+            "[history]\nenabled = true\ndata_dir = '{}'\nstore_dir = '{}'\n",
+            at("unsent"),
+            at("history")
+        );
+        for feature in [
+            "skills",
+            "character",
+            "memory",
+            "objectives",
+            "routines",
+            "feed",
+            "spaces",
+            "events",
+        ] {
+            text += &format!("[{feature}]\nenabled = true\ndir = '{}'\n", at(feature));
+        }
+        let harness = Harness::new(&AppConfig::parse(&text).unwrap()).unwrap();
+        let mut built_in: BTreeSet<String> = harness.registry.names().into_iter().collect();
+        // Those of the run loop, and of `ano web`.
+        built_in.extend(
+            [
+                TASK_PLAN_NAME,
+                DELEGATE_TASK_NAME,
+                REVIEW_CHANGES_NAME,
+                SESSION_LIST_NAME,
+                SESSION_READ_NAME,
+                SESSION_START_NAME,
+                SESSION_SEND_NAME,
+                SESSION_STOP_NAME,
+            ]
+            .map(String::from),
+        );
+
+        let listed: Vec<String> = BUILT_IN
+            .iter()
+            .flat_map(|group| group.tools)
+            .map(|tool| tool.name.to_string())
+            .collect();
+        assert_eq!(
+            listed.len(),
+            listed.iter().collect::<BTreeSet<_>>().len(),
+            "a tool is listed twice"
+        );
+        assert_eq!(listed.into_iter().collect::<BTreeSet<_>>(), built_in);
+        for group in BUILT_IN.iter().filter(|group| group.feature) {
+            let field = SCHEMA.iter().find(|field| field.key == group.key);
+            assert_eq!(
+                field.map(|field| field.label),
+                Some(group.label),
+                "{}",
+                group.key
+            );
+        }
+    }
+
     #[test]
     fn a_broken_character_file_is_left_out_with_a_warning() {
         let characters = tempfile::tempdir().unwrap();

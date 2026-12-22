@@ -70,7 +70,7 @@ pub(super) fn list_tools(
             println!("  {} (disabled)", server.label);
             continue;
         }
-        let filtered = if server.transport == McpTransport::Responses {
+        let filtered = if server.transport() == McpTransport::Responses {
             Some(
                 server
                     .discoverable_tools(&policy)
@@ -90,7 +90,7 @@ pub(super) fn list_tools(
         println!(
             "  {} ({:?}) -> {}",
             server.label,
-            server.transport,
+            server.transport(),
             mcp_target(server)
         );
         if let Some(reason) = &server.unavailable {
@@ -119,7 +119,7 @@ pub(super) fn list_tools(
 fn mcp_target(server: &McpServerConfig) -> String {
     // The url may carry an API key expanded from the environment.
     let url = server.url.as_deref().map(redact_url);
-    match server.transport {
+    match server.transport() {
         McpTransport::Responses => url
             .as_deref()
             .or(server.tunnel_id.as_deref())
@@ -151,6 +151,7 @@ mod tests {
         let remote = server(
             r#"
             label = "tavily"
+            transport = "responses"
             url = "https://user:pw@mcp.example/mcp?apiKey=tvly-secret"
             "#,
         );

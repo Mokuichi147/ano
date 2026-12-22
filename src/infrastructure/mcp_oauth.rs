@@ -332,7 +332,7 @@ mod tests {
         McpServerConfig {
             label: label.into(),
             enabled: true,
-            transport: McpTransport::StreamableHttp,
+            transport: Some(McpTransport::StreamableHttp),
             url: Some(url.into()),
             tunnel_id: None,
             command: None,

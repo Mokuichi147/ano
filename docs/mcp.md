@@ -1,16 +1,19 @@
 # MCP の設定
 
-`[[mcp_servers]]` で MCP server を登録します。接続方式（`transport`）は3種類です。
+`[[mcp_servers]]` で MCP server を登録します。接続方式は、書いた項目から決まります。
 
-| transport | 接続する主体 | 必須項目 | 用途 |
+| 書く項目 | 接続方式（`transport`） | 接続する主体 | 用途 |
 | --- | --- | --- | --- |
-| `responses`（既定） | Responses API（OpenAI 側） | `url` または `tunnel_id` のどちらか一方 | リモート MCP、Secure MCP Tunnel |
-| `streamable_http` | ano | `url` | ano から直接接続する HTTP の MCP server |
-| `stdio` | ano | `command` | ano が子プロセスとして起動するローカル MCP server |
+| `url` | `streamable_http` | ano | ano から直接接続する HTTP の MCP server |
+| `command` | `stdio` | ano | ano が子プロセスとして起動するローカル MCP server |
+| `tunnel_id` | `responses` | Responses API（OpenAI 側） | Secure MCP Tunnel |
+| `url` と `tool_catalog`、または `url` と `transport = "responses"` | `responses` | Responses API（OpenAI 側） | OpenAI 側から接続させるリモート MCP |
+
+`transport` は、`url` の server に Responses API から接続させるときだけ書きます（ほかの値も書けます）。以前は `transport` を省くと、`url` の server はすべて `responses` になりました。`tool_catalog` を書いた server は今までどおりです。`tool_catalog` を書かずに OpenAI 側から接続させていた server には、`transport = "responses"` を書き足してください（省くと ano が直接接続し、`allowed_tools` で絞っていなければ server の tool をすべて使えるようになります）。
 
 MCP server の `label` は ASCII 英数字・`_`・`-` だけが使え、重複は起動時にエラーになります。
 
-`enabled = false` を書いた server は、設定を残したまま使わなくなります（既定は `true`）。実行は接続せず、tool もモデルに見せません。`ano mcp tools` などで tool を確認・選択することはできます。`ano web` とアプリでは、設定の「MCP サーバー」の各 server にある「使う」で切り替えます。名前・接続方法・認証など登録するときに決める項目は、各 server の「登録の設定」に折りたたんであります。
+`enabled = false` を書いた server は、設定を残したまま使わなくなります（既定は `true`）。実行は接続せず、tool もモデルに見せません。`ano mcp tools` などで tool を確認・選択することはできます。`ano web` とアプリでは、設定の「MCP サーバー」の各 server にある「使う」で切り替えます。名前・接続先・認証など登録するときに決める項目は、各 server の「登録の設定」に折りたたんであります。「URL またはコマンド」に入れたものから接続方式を見分け、その方式で使う項目だけを出します（URL なら認証トークンの環境変数と「OAuth」、コマンドなら引数）。URL からコマンドに変えるなどして使わなくなった項目は、保存するときに設定ファイルから消します。
 
 ## Responses API 管理方式
 
@@ -19,6 +22,7 @@ Responses API がリモート MCP server の tool 一覧取得と実行を担当
 ```toml
 [[mcp_servers]]
 label = "github"
+transport = "responses"
 url = "https://example.invalid/mcp"
 allowed_tools = ["list_issues", "delete_issue"]
 require_approval = "always"
@@ -36,14 +40,12 @@ Secure MCP Tunnel を使う場合は `url` の代わりに `tunnel_id` を指定
 ```toml
 [[mcp_servers]]
 label = "docs_http"
-transport = "streamable_http"
 url = "https://mcp.example.invalid/mcp"
 authorization_env = "DOCS_MCP_TOKEN"
 allowed_tools = ["search_docs", "read_page"]
 
 [[mcp_servers]]
 label = "local_files"
-transport = "stdio"
 command = "node"
 args = ["./server.js"]
 cwd = "./mcp-servers/files"
@@ -69,7 +71,6 @@ OAuth（MCP Authorization）が必要な Streamable HTTP の server は、`oauth
 ```toml
 [[mcp_servers]]
 label = "annict"
-transport = "streamable_http"
 url = "https://mcp.example.invalid/mcp"
 oauth = true
 # oauth_scopes = ["read"]   # 省略時は server が公開している scope
@@ -88,8 +89,8 @@ ano mcp logout annict    # 保存したトークンを削除
 - 以前のバージョンが `~/.ano/oauth` に保存したトークンは、初回の利用時に新しい場所へ移動するため、再ログインは不要です。
 - 実行時は保存したアクセストークンを送り、期限切れや server に拒否された場合はリフレッシュトークンで自動更新します。更新にも失敗した場合は接続エラーになるので、`ano mcp login` をやり直してください。
 - `ano serve` でも同じ保存先を使います。サーバーを起動するユーザーで事前に `ano mcp login` を実行してください。
-- アプリ（[app/](../app/README.md)）では、設定の「MCP サーバー」の各 server の「登録の設定」にある「OAuth でログイン」で同じ認可を行います。設定を保存してから認可のページを開き（iOS ではアプリに重ねたシートで開くので、サインインの間もアプリは止まりません）、許可したら接続を確かめてツールの数を表示します。認可が切れたときも、このボタンでやり直します。
-- `oauth` は `transport = "streamable_http"` でだけ使え、`authorization_env` とは併用できません。Responses API 管理方式（既定の `transport`）では OpenAI 側が接続するため ano の OAuth は使えません。
+- アプリ（[app/](../app/README.md)）では、設定の「MCP サーバー」の各 server の「登録の設定」にある「OAuth でログイン」で同じ認可を行います（「OAuth」がオフならオンにし、ログインできなければオフに戻します）。設定を保存してから認可のページを開き（iOS ではアプリに重ねたシートで開くので、サインインの間もアプリは止まりません）、許可したら接続を確かめてツールの数を表示します。認可が切れたときも、このボタンでやり直します。
+- `oauth` は ano が `url` に接続する server でだけ使え、`authorization_env` とは併用できません。Responses API 管理方式では OpenAI 側が接続するため ano の OAuth は使えません。
 
 ### 接続の再利用
 
@@ -222,6 +223,7 @@ tool_discovery_limit = 12
 
 [[mcp_servers]]
 label = "github"
+transport = "responses"
 url = "https://example.invalid/mcp"
 allowed_tools = ["list_issues", "create_issue", "delete_issue"]
 
