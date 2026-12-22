@@ -1,8 +1,10 @@
 //! Directly connected MCP servers (`stdio` and `streamable_http`).
 //!
 //! An [`McpPool`] owns the connections and shares them between runs, so a
-//! stdio server process is started once rather than once per task. The
-//! application applies each run's user policy to the borrowed connections.
+//! stdio server process is started once rather than once per task. A server
+//! is connected only when one of its tools is called: what it offers is kept
+//! in an [`McpToolStore`] from the last connection. The application applies
+//! each run's user policy to the borrowed servers.
 
 use crate::{
     application::ports::{DirectMcpServer, DirectMcpTool, McpGateway, McpServerFailure},
@@ -12,14 +14,22 @@ use crate::{
         text::cut,
         tool::DIRECT_MCP_PREFIX,
     },
-    infrastructure::{mcp_oauth::OAuthStore, tools::CAN_START_PROCESSES},
+    infrastructure::{
+        mcp_oauth::OAuthStore,
+        mcp_tools::{McpTool, McpToolStore},
+        tools::CAN_START_PROCESSES,
+    },
 };
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use futures::{
+    future::{BoxFuture, Shared},
+    FutureExt,
+};
 use reqwest::header::{HeaderName, HeaderValue};
 use rmcp::{
     model::{CallToolRequestParams, ClientConfig, ProtocolVersion},
-    service::RunningService,
+    service::{Peer, RunningService},
     transport::{
         child_process::TokioChildProcess,
         streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
@@ -29,6 +39,7 @@ use rmcp::{
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
+    future::Future,
     process::Stdio,
     sync::Arc,
     time::Duration,
@@ -98,16 +109,44 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Shared connections to the directly connected MCP servers in a config.
 ///
-/// Servers are connected lazily on first use. A connection whose transport
-/// has closed (for example, a crashed stdio process) is replaced the next
-/// time a run needs it. Servers with `reuse_connection = false` get a fresh
-/// connection for every run instead.
+/// A server is connected when one of its tools is first called, or at the
+/// start of a run when its tools are not known yet. A connection whose
+/// transport has closed (for example, a crashed stdio process) is replaced
+/// at the next call. Servers with `reuse_connection = false` get a
+/// connection of its own for every run that calls them instead.
 pub struct McpPool {
     configs: Vec<McpServerConfig>,
     /// One slot per entry in `configs`.
-    slots: Vec<Mutex<Option<Arc<ConnectedMcpServer>>>>,
+    slots: Vec<Arc<Mutex<Slot>>>,
     oauth: OAuthStore,
+    tool_store: McpToolStore,
     shutdown_signal: watch::Sender<bool>,
+}
+
+/// What is held of one server between calls.
+#[derive(Default)]
+struct Slot {
+    client: Option<Arc<McpClient>>,
+    /// The connection being made, or how the last one went. It is made in a
+    /// task of its own: calls that wait for it together share its failure,
+    /// and one that gives up waiting leaves it to the next.
+    attempt: Option<Attempt>,
+    /// Whether the tools were asked for over `client`.
+    listing: Listing,
+    /// Whether they were asked for since ano started.
+    asked: bool,
+    /// The tools the server offers, when they could not be saved.
+    unsaved: Option<Vec<McpTool>>,
+}
+
+type Attempt = Shared<BoxFuture<'static, std::result::Result<(), String>>>;
+
+#[derive(Default, PartialEq)]
+enum Listing {
+    #[default]
+    Needed,
+    UnderWay,
+    Done,
 }
 
 impl McpPool {
@@ -115,12 +154,13 @@ impl McpPool {
     /// here, so that no run connects to them or offers their tools.
     pub fn new(mut configs: Vec<McpServerConfig>) -> Self {
         configs.retain(|config| config.enabled);
-        let slots = configs.iter().map(|_| Mutex::new(None)).collect();
+        let slots = configs.iter().map(|_| Default::default()).collect();
         let (shutdown_signal, _) = watch::channel(false);
         Self {
             configs,
             slots,
             oauth: OAuthStore::default_location(),
+            tool_store: McpToolStore::default_location(),
             shutdown_signal,
         }
     }
@@ -128,6 +168,12 @@ impl McpPool {
     /// Use `store` for the credentials of servers with `oauth = true`.
     pub fn with_oauth_store(mut self, store: OAuthStore) -> Self {
         self.oauth = store;
+        self
+    }
+
+    /// Keep what the servers offer in `store`.
+    pub fn with_tool_store(mut self, store: McpToolStore) -> Self {
+        self.tool_store = store;
         self
     }
 
@@ -139,12 +185,7 @@ impl McpPool {
     pub async fn connected_servers(&self) -> Vec<String> {
         let mut labels = Vec::new();
         for (config, slot) in self.configs.iter().zip(&self.slots) {
-            if slot
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|server| server.is_healthy())
-            {
+            if slot.lock().await.client.as_deref().is_some_and(is_healthy) {
                 labels.push(config.label.clone());
             }
         }
@@ -159,22 +200,27 @@ impl McpPool {
         // unresponsive server could prevent shutdown from acquiring the lock.
         self.shutdown_signal.send_replace(true);
         for slot in &self.slots {
-            let server = match tokio::time::timeout(CLOSE_TIMEOUT, slot.lock()).await {
-                Ok(mut slot) => slot.take(),
+            let client = match tokio::time::timeout(CLOSE_TIMEOUT, slot.lock()).await {
+                Ok(mut slot) => slot.client.take(),
                 // A caller can retain a suspended connection future without
                 // polling it. It will observe cancellation when polled again;
                 // shutdown must not wait indefinitely for that caller.
                 Err(_) => continue,
             };
-            if let Some(server) = server {
-                server.close().await;
+            if let Some(client) = client {
+                match Arc::try_unwrap(client) {
+                    Ok(mut client) => {
+                        client.close_with_timeout(CLOSE_TIMEOUT).await.ok();
+                    }
+                    Err(shared) => shared.cancellation_token().cancel(),
+                }
             }
         }
     }
 
-    /// Connect the direct servers a run with `policy` may use, reusing live
-    /// shared connections. Servers disabled for the policy are not connected.
-    async fn connect_for(&self, policy: &UserPolicy) -> Result<Vec<Arc<ConnectedMcpServer>>> {
+    /// The direct servers a run with `policy` may use. Only those whose tools
+    /// are not known are connected, and none disabled for the policy.
+    async fn connect_for(&self, policy: &UserPolicy) -> Result<Vec<Arc<LazyMcpServer>>> {
         if *self.shutdown_signal.borrow() {
             anyhow::bail!("MCP pool is shutting down");
         }
@@ -190,13 +236,13 @@ impl McpPool {
         futures::future::try_join_all(wanted).await
     }
 
-    /// Like `connect_for`, but servers that fail to connect are reported by
+    /// Like `connect_for`, but servers that cannot be used are reported by
     /// label instead of failing the rest. Responses-managed servers whose
     /// settings cannot be resolved are reported the same way.
     async fn connect_available_for(
         &self,
         policy: &UserPolicy,
-    ) -> Result<(Vec<Arc<ConnectedMcpServer>>, Vec<McpServerFailure>)> {
+    ) -> Result<(Vec<Arc<LazyMcpServer>>, Vec<McpServerFailure>)> {
         if *self.shutdown_signal.borrow() {
             anyhow::bail!("MCP pool is shutting down");
         }
@@ -230,7 +276,7 @@ impl McpPool {
             config.transport() == McpTransport::Responses
                 && !policy.is_mcp_server_disabled(&config.label)
         }) {
-            if let Err(error) = check_responses_server(config) {
+            if let Err(error) = check_ready(config, &self.oauth) {
                 failures.push(McpServerFailure {
                     label: config.label.clone(),
                     error: redact_error(&format!("{error:#}")),
@@ -240,87 +286,228 @@ impl McpPool {
         Ok((servers, failures))
     }
 
-    async fn server(&self, index: usize) -> Result<Arc<ConnectedMcpServer>> {
-        let mut shutdown = self.shutdown_signal.subscribe();
-        if *shutdown.borrow() {
-            anyhow::bail!("MCP pool is shutting down");
-        }
-        tokio::select! {
-            biased;
-            _ = shutdown.changed() => anyhow::bail!("MCP pool is shutting down"),
-            result = self.connect_server(index) => result,
-        }
-    }
-
-    async fn connect_server(&self, index: usize) -> Result<Arc<ConnectedMcpServer>> {
+    async fn server(&self, index: usize) -> Result<Arc<LazyMcpServer>> {
         let config = &self.configs[index];
-        if !config.reuse_connection {
-            return Ok(Arc::new(
-                ConnectedMcpServer::connect(index, config, &self.oauth, CONNECTION_TIMEOUT).await?,
-            ));
-        }
-
-        // Holding the slot lock while connecting makes concurrent runs wait
-        // for one connection instead of starting several.
-        let mut slot = self.slots[index].lock().await;
-        if let Some(server) = slot.as_ref().filter(|server| server.is_healthy()) {
-            return Ok(Arc::clone(server));
-        }
-        let server = Arc::new(
-            ConnectedMcpServer::connect(index, config, &self.oauth, CONNECTION_TIMEOUT).await?,
-        );
-        *slot = Some(Arc::clone(&server));
-        Ok(server)
+        let connector = Connector {
+            config: config.clone(),
+            oauth: self.oauth.clone(),
+            tool_store: self.tool_store.clone(),
+            shutdown: self.shutdown_signal.subscribe(),
+            slot: if config.reuse_connection {
+                Arc::clone(&self.slots[index])
+            } else {
+                Default::default()
+            },
+        };
+        let offered = connector.until_shutdown(connector.offered_tools()).await?;
+        let tools = direct_tools(index, config, &offered);
+        Ok(Arc::new(LazyMcpServer { connector, tools }))
     }
 }
 
-pub(crate) struct ConnectedMcpServer {
-    config: McpServerConfig,
-    service: McpClient,
+fn is_healthy(client: &McpClient) -> bool {
+    !client.is_closed() && !client.peer().is_transport_closed()
+}
+
+/// A direct server as one run uses it: its tools are known from the start,
+/// and it is connected when the first of them is called.
+pub(crate) struct LazyMcpServer {
+    connector: Connector,
     /// Tools permitted by the server config. User policy is applied per run.
     tools: Vec<DirectMcpTool>,
 }
 
-impl ConnectedMcpServer {
-    async fn connect(
-        server_index: usize,
-        config: &McpServerConfig,
-        oauth: &OAuthStore,
-        timeout: Duration,
-    ) -> Result<Self> {
-        tokio::time::timeout(timeout, Self::connect_inner(server_index, config, oauth))
-            .await
-            .with_context(|| {
-                format!(
-                    "MCP server '{}' connection and tool discovery timed out after {} seconds",
-                    config.label,
-                    timeout.as_secs_f64()
-                )
-            })?
+/// What it takes to reach a direct server.
+#[derive(Clone)]
+struct Connector {
+    config: McpServerConfig,
+    oauth: OAuthStore,
+    tool_store: McpToolStore,
+    shutdown: watch::Receiver<bool>,
+    /// The pool's, or the run's own with `reuse_connection = false`.
+    slot: Arc<Mutex<Slot>>,
+}
+
+impl Connector {
+    /// `work`, given up once the pool shuts down.
+    async fn until_shutdown<T>(&self, work: impl Future<Output = Result<T>>) -> Result<T> {
+        let mut shutdown = self.shutdown.clone();
+        let stopped = async {
+            // A pool that is gone was not shut down.
+            if shutdown.wait_for(|stopped| *stopped).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stopped => anyhow::bail!("MCP pool is shutting down"),
+            result = work => result,
+        }
     }
 
-    async fn connect_inner(
-        server_index: usize,
-        config: &McpServerConfig,
-        oauth: &OAuthStore,
-    ) -> Result<Self> {
-        let service = open_service(config, oauth).await?;
-        let listed_tools =
-            service.peer().list_all_tools().await.with_context(|| {
-                format!("failed to list tools from MCP server '{}'", config.label)
-            })?;
-        let mut tools = Vec::new();
-        let mut function_names = HashSet::new();
-        for (tool_index, tool) in listed_tools.into_iter().enumerate() {
-            let name = tool.name.to_string();
-            if !config.is_tool_enabled(&name) {
-                continue;
+    /// Every tool the server offers: as it said last, or asked now when that
+    /// is not known.
+    async fn offered_tools(&self) -> Result<Vec<McpTool>> {
+        check_ready(&self.config, &self.oauth)?;
+        let (known, asked) = {
+            let slot = self.slot.lock().await;
+            let known = slot.unsaved.clone();
+            (
+                known.or_else(|| self.tool_store.load(&self.config)),
+                slot.asked,
+            )
+        };
+        if let Some(tools) = known {
+            // Without a tool to call the server would never be asked again,
+            // and one the config names may have been added since.
+            let named = self.config.allowed_tools.iter().flatten();
+            let complete = !tools.is_empty()
+                && named
+                    .into_iter()
+                    .all(|name| tools.iter().any(|tool| tool.name == *name));
+            if complete || asked {
+                return Ok(tools);
             }
-            let description = tool
-                .description
-                .as_deref()
-                .unwrap_or("No description provided by the MCP server.")
-                .to_string();
+        }
+        let client = self.client().await?;
+        let fetching = fetch_tools(client.peer(), &self.config);
+        let tools = within(CONNECTION_TIMEOUT, &self.config, fetching).await?;
+        self.keep_tools(&client, tools.clone()).await;
+        Ok(tools)
+    }
+
+    /// Keep `tools`, which the server offers over `client`, for the runs
+    /// that follow.
+    async fn keep_tools(&self, client: &Arc<McpClient>, tools: Vec<McpTool>) {
+        let saved = save_tools(&self.tool_store, &self.config, &tools);
+        let mut slot = self.slot.lock().await;
+        slot.asked = true;
+        slot.unsaved = (!saved).then_some(tools);
+        if slot
+            .client
+            .as_ref()
+            .is_some_and(|own| Arc::ptr_eq(own, client))
+        {
+            slot.listing = Listing::Done;
+        }
+    }
+
+    /// The live connection, made now when there is none.
+    async fn client(&self) -> Result<Arc<McpClient>> {
+        let attempt = {
+            let mut slot = self.slot.lock().await;
+            if let Some(client) = &slot.client {
+                if is_healthy(client) {
+                    return Ok(Arc::clone(client));
+                }
+                // A new connection would not have the state this one is kept
+                // for.
+                if !self.config.reuse_connection {
+                    anyhow::bail!("its connection was lost; a new one is made for the next task");
+                }
+            }
+            match &slot.attempt {
+                Some(attempt) if attempt.peek().is_none() => attempt.clone(),
+                _ => slot.attempt.insert(self.attempt()).clone(),
+            }
+        };
+        attempt.await.map_err(|error| anyhow::anyhow!(error))?;
+        let slot = self.slot.lock().await;
+        slot.client
+            .clone()
+            .context("the connection was closed as it was made")
+    }
+
+    /// Start to connect, into the slot.
+    fn attempt(&self) -> Attempt {
+        let connector = self.clone();
+        let connecting = tokio::spawn(async move {
+            let connected = connector.until_shutdown(connector.connect()).await;
+            connected.map_err(|error| format!("{error:#}"))
+        });
+        connecting
+            .map(|connected| connected.unwrap_or_else(|error| Err(error.to_string())))
+            .boxed()
+            .shared()
+    }
+
+    async fn connect(&self) -> Result<()> {
+        let opening = open_service(&self.config, &self.oauth);
+        let client = within(CONNECTION_TIMEOUT, &self.config, opening).await?;
+        let mut slot = self.slot.lock().await;
+        // The pool closes what is in the slot after it says that it stops.
+        if *self.shutdown.borrow() {
+            anyhow::bail!("MCP pool is shutting down");
+        }
+        slot.client = Some(Arc::new(client));
+        slot.listing = Listing::Needed;
+        Ok(())
+    }
+
+    /// Have the next runs offer what the server offers now, without making
+    /// the call that uses `client` wait for it. Once for a connection, or
+    /// again at the next call when it failed.
+    async fn refresh_tools(&self, client: &Arc<McpClient>) {
+        {
+            let mut slot = self.slot.lock().await;
+            if slot.listing != Listing::Needed {
+                return;
+            }
+            slot.listing = Listing::UnderWay;
+        }
+        let connector = self.clone();
+        // Not the connection itself, which closes with the run or the pool.
+        let peer = client.peer().clone();
+        let client = Arc::downgrade(client);
+        tokio::spawn(async move {
+            let config = &connector.config;
+            let fetched = within(CONNECTION_TIMEOUT, config, fetch_tools(&peer, config)).await;
+            // Closed meanwhile: the next connection asks again.
+            let Some(client) = client.upgrade() else {
+                return;
+            };
+            match fetched {
+                Ok(tools) => connector.keep_tools(&client, tools).await,
+                Err(error) => {
+                    eprintln!(
+                        "warning: the tools of MCP server '{}' may be out of date: {}",
+                        config.label,
+                        redact_error(&format!("{error:#}"))
+                    );
+                    let mut slot = connector.slot.lock().await;
+                    if slot.listing == Listing::UnderWay {
+                        slot.listing = Listing::Needed;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// `work` on the server `config`, given up after `timeout`.
+async fn within<T>(
+    timeout: Duration,
+    config: &McpServerConfig,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    tokio::time::timeout(timeout, work).await.with_context(|| {
+        format!(
+            "connecting to MCP server '{}' timed out after {} seconds",
+            config.label,
+            timeout.as_secs_f64()
+        )
+    })?
+}
+
+/// Every tool the server behind `peer` offers.
+async fn fetch_tools(peer: &Peer<RoleClient>, config: &McpServerConfig) -> Result<Vec<McpTool>> {
+    let listed = peer
+        .list_all_tools()
+        .await
+        .with_context(|| format!("failed to list tools from MCP server '{}'", config.label))?;
+    Ok(listed
+        .into_iter()
+        .map(|tool| {
             let mut input_schema = tool.schema_as_json_value();
             if !input_schema.is_object() {
                 input_schema = json!({
@@ -328,52 +515,90 @@ impl ConnectedMcpServer {
                     "properties": {},
                 });
             }
-            tools.push(DirectMcpTool {
-                function_name: function_name(
-                    &config.label,
-                    &name,
-                    server_index,
-                    tool_index,
-                    &mut function_names,
-                ),
-                name,
-                description,
+            McpTool {
+                name: tool.name.to_string(),
+                description: tool.description.map(|description| description.to_string()),
                 input_schema,
-            });
-        }
-
-        Ok(Self {
-            config: config.clone(),
-            service,
-            tools,
-        })
-    }
-
-    fn is_healthy(&self) -> bool {
-        !self.service.is_closed() && !self.service.peer().is_transport_closed()
-    }
-
-    async fn close(self: Arc<Self>) {
-        match Arc::try_unwrap(self) {
-            Ok(mut server) => {
-                server.service.close_with_timeout(CLOSE_TIMEOUT).await.ok();
             }
-            Err(shared) => shared.service.cancellation_token().cancel(),
+        })
+        .collect())
+}
+
+/// Whether `tools` could be saved. Without them ano only connects earlier,
+/// so a failure is no more than a warning.
+fn save_tools(store: &McpToolStore, config: &McpServerConfig, tools: &[McpTool]) -> bool {
+    match store.save(config, tools) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "warning: failed to save the tools of MCP server '{}': {error:#}",
+                config.label
+            );
+            false
         }
     }
 }
 
-/// Check the settings ano fills in for a Responses-managed server, which the
-/// provider connects to: a missing value would otherwise fail the request.
-fn check_responses_server(config: &McpServerConfig) -> Result<()> {
+/// The tools among `offered` that `config` permits, as runs offer them.
+fn direct_tools(
+    server_index: usize,
+    config: &McpServerConfig,
+    offered: &[McpTool],
+) -> Vec<DirectMcpTool> {
+    let mut function_names = HashSet::new();
+    offered
+        .iter()
+        .enumerate()
+        .filter(|(_, tool)| config.is_tool_enabled(&tool.name))
+        .map(|(tool_index, tool)| DirectMcpTool {
+            function_name: function_name(
+                &config.label,
+                &tool.name,
+                server_index,
+                tool_index,
+                &mut function_names,
+            ),
+            name: tool.name.clone(),
+            description: tool
+                .description
+                .clone()
+                .unwrap_or_else(|| "No description provided by the MCP server.".into()),
+            input_schema: tool.input_schema.clone(),
+        })
+        .collect()
+}
+
+/// The value of the environment variable `name`, which `config` refers to.
+fn variable(config: &McpServerConfig, name: &str) -> Result<String> {
+    std::env::var(name).with_context(|| {
+        format!(
+            "MCP server '{}' requires environment variable '{name}'",
+            config.label
+        )
+    })
+}
+
+/// Check what can be told without connecting, so that a run does not offer
+/// tools it could never call: that the settings are complete, that the
+/// variables they refer to are set, and that the user has logged in.
+fn check_ready(config: &McpServerConfig, oauth: &OAuthStore) -> Result<()> {
+    config.validate()?;
     config.ensure_usable()?;
-    if let Some(authorization_env) = &config.authorization_env {
-        std::env::var(authorization_env).with_context(|| {
-            format!(
-                "MCP server '{}' requires environment variable '{}'",
-                config.label, authorization_env
-            )
-        })?;
+    if config.transport() == McpTransport::Stdio && !CAN_START_PROCESSES {
+        anyhow::bail!(
+            "MCP server '{}' cannot be started on this device; use one with transport = \"streamable_http\"",
+            config.label
+        );
+    }
+    for name in config
+        .authorization_env
+        .iter()
+        .chain(config.env_vars.values())
+    {
+        variable(config, name)?;
+    }
+    if config.oauth {
+        oauth.ensure_logged_in(config)?;
     }
     Ok(())
 }
@@ -401,18 +626,11 @@ fn given_headers(config: &McpServerConfig) -> Result<HashMap<HeaderName, HeaderV
 
 /// Start and initialize an MCP session with a directly connected server.
 async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<McpClient> {
-    config.validate()?;
-    config.ensure_usable()?;
+    check_ready(config, oauth)?;
     let service = match config.transport() {
         McpTransport::Responses => {
             anyhow::bail!(
                 "MCP server '{}' is managed by the Responses API",
-                config.label
-            )
-        }
-        McpTransport::Stdio if !CAN_START_PROCESSES => {
-            anyhow::bail!(
-                "MCP server '{}' cannot be started on this device; use one with transport = \"streamable_http\"",
                 config.label
             )
         }
@@ -427,12 +645,7 @@ async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<Mc
                 command.current_dir(cwd);
             }
             for (child_name, source_name) in &config.env_vars {
-                let value = std::env::var(source_name).with_context(|| {
-                    format!(
-                        "MCP server '{}' requires environment variable '{}'",
-                        config.label, source_name
-                    )
-                })?;
+                let value = variable(config, source_name)?;
                 command.env(child_name, value);
             }
             command.envs(config.given.env.iter().map(|(name, value)| (name, value)));
@@ -448,12 +661,7 @@ async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<Mc
             let mut transport_config =
                 StreamableHttpClientTransportConfig::with_uri(url.to_string());
             if let Some(authorization_env) = &config.authorization_env {
-                let token = std::env::var(authorization_env).with_context(|| {
-                    format!(
-                        "MCP server '{}' requires environment variable '{}'",
-                        config.label, authorization_env
-                    )
-                })?;
+                let token = variable(config, authorization_env)?;
                 transport_config = transport_config.auth_header(token);
             }
             if !config.given.headers.is_empty() {
@@ -488,9 +696,11 @@ async fn open_service(config: &McpServerConfig, oauth: &OAuthStore) -> Result<Mc
 /// Connect to `config` once and list every tool the server offers, including
 /// tools that `allowed_tools` or `disabled_tools` turn off. A Responses-managed
 /// server with a `url` is reached over Streamable HTTP, as the provider would.
+/// The list is kept in `store` for the runs that follow.
 pub async fn list_server_tools(
     config: &McpServerConfig,
     oauth: &OAuthStore,
+    store: &McpToolStore,
 ) -> Result<Vec<McpToolCatalog>> {
     let mut config = config.clone();
     if config.transport() == McpTransport::Responses {
@@ -502,31 +712,33 @@ pub async fn list_server_tools(
         }
         config.transport = Some(McpTransport::StreamableHttp);
     }
-    let list = async {
+    let tools = within(CONNECTION_TIMEOUT, &config, async {
         let mut service = open_service(&config, oauth).await?;
-        let listed =
-            service.peer().list_all_tools().await.with_context(|| {
-                format!("failed to list tools from MCP server '{}'", config.label)
-            });
+        let tools = fetch_tools(service.peer(), &config).await;
         service.close_with_timeout(CLOSE_TIMEOUT).await.ok();
-        listed
-    };
-    let listed = tokio::time::timeout(CONNECTION_TIMEOUT, list)
-        .await
-        .with_context(|| {
-            format!(
-                "MCP server '{}' connection and tool discovery timed out after {} seconds",
-                config.label,
-                CONNECTION_TIMEOUT.as_secs()
-            )
-        })??;
-    Ok(listed
-        .into_iter()
+        tools
+    })
+    .await?;
+    save_tools(store, &config, &tools);
+    Ok(catalog(&tools))
+}
+
+/// The tools `config` offered when ano last connected to it, if it has.
+pub fn saved_server_tools(
+    config: &McpServerConfig,
+    store: &McpToolStore,
+) -> Option<Vec<McpToolCatalog>> {
+    store.load(config).map(|tools| catalog(&tools))
+}
+
+fn catalog(tools: &[McpTool]) -> Vec<McpToolCatalog> {
+    tools
+        .iter()
         .map(|tool| McpToolCatalog {
-            name: tool.name.to_string(),
-            description: tool.description.map(|description| description.to_string()),
+            name: tool.name.clone(),
+            description: tool.description.clone(),
         })
-        .collect())
+        .collect()
 }
 
 /// The function name the model calls a tool by: `mcp__<label>__<tool>`, so
@@ -561,22 +773,25 @@ fn function_name(
 }
 
 #[async_trait]
-impl DirectMcpServer for ConnectedMcpServer {
+impl DirectMcpServer for LazyMcpServer {
     fn config(&self) -> &McpServerConfig {
-        &self.config
+        &self.connector.config
     }
 
     fn tools(&self) -> &[DirectMcpTool] {
         &self.tools
     }
 
-    fn is_healthy(&self) -> bool {
-        ConnectedMcpServer::is_healthy(self)
-    }
-
     async fn call_tool(&self, tool_name: &str, arguments: Map<String, Value>) -> Result<Value> {
-        let result = self
-            .service
+        // The model reads why it failed, which may name a URL with a key.
+        let connector = &self.connector;
+        let client = connector
+            .until_shutdown(connector.client())
+            .await
+            .map_err(|error| anyhow::anyhow!("{}", redact_error(&format!("{error:#}"))))
+            .context("cannot connect to the server")?;
+        connector.refresh_tools(&client).await;
+        let result = client
             .call_tool(CallToolRequestParams::new(tool_name.to_string()).with_arguments(arguments))
             .await?;
         serde_json::to_value(result).context("failed to serialize MCP tool result")
@@ -619,13 +834,17 @@ impl McpGateway for McpPool {
 
 #[cfg(test)]
 mod tests {
-    use super::{function_name, ConnectedMcpServer, McpPool};
+    use super::{function_name, list_server_tools, open_service, within, LazyMcpServer, McpPool};
     use crate::{
+        application::ports::DirectMcpServer,
         domain::{
             mcp::{McpApprovalMode, McpServerConfig, McpTransport},
             policy::UserPolicy,
         },
-        infrastructure::mcp_oauth::OAuthStore,
+        infrastructure::{
+            mcp_oauth::OAuthStore,
+            mcp_tools::{McpTool, McpToolStore},
+        },
     };
     use std::{collections::HashSet, sync::Arc, time::Duration};
     use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
@@ -683,7 +902,7 @@ mod tests {
         let pool = McpPool::new(vec![stdio_server("files")]);
 
         assert!(pool.connect_for(&UserPolicy::default()).await.is_err());
-        assert!(pool.slots[0].lock().await.is_none());
+        assert!(pool.slots[0].lock().await.client.is_none());
     }
 
     #[tokio::test]
@@ -696,7 +915,7 @@ mod tests {
         assert_eq!(failures.len(), 1, "disabled servers are not connected");
         assert_eq!(failures[0].label, "files");
         assert!(failures[0].error.contains("files"), "{}", failures[0].error);
-        assert!(pool.slots[0].lock().await.is_none());
+        assert!(pool.slots[0].lock().await.client.is_none());
 
         pool.shutdown().await;
         assert!(pool.connect_available_for(&policy).await.is_err());
@@ -794,7 +1013,8 @@ mod tests {
         config.url = Some(format!("http://{}/mcp", listener.local_addr().unwrap()));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-        let pool = McpPool::new(vec![config]);
+        let saved = tempfile::tempdir().unwrap();
+        let pool = McpPool::new(vec![config]).with_tool_store(McpToolStore::new(saved.path()));
         let servers = pool.connect_for(&UserPolicy::default()).await.unwrap();
         assert_eq!(servers.len(), 1);
         let seen = seen.lock().unwrap().clone();
@@ -805,6 +1025,307 @@ mod tests {
             .any(|message| message["method"] == "notifications/initialized"));
         pool.shutdown().await;
         server.abort();
+    }
+
+    /// An MCP server that offers the tools in `offered` and answers a call
+    /// with the tool's name, and the methods it was asked for.
+    struct CountingServer {
+        url: String,
+        offered: Arc<std::sync::Mutex<Vec<&'static str>>>,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+        task: JoinHandle<()>,
+    }
+
+    impl CountingServer {
+        async fn start(offered: &[&'static str]) -> Self {
+            use axum::{http::StatusCode, response::IntoResponse, routing::post, Json};
+            use serde_json::{json, Value};
+            let offered = Arc::new(std::sync::Mutex::new(offered.to_vec()));
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let handle = {
+                let (offered, seen) = (Arc::clone(&offered), Arc::clone(&seen));
+                move |Json(body): Json<Value>| async move {
+                    let method = body["method"].as_str().unwrap_or_default().to_string();
+                    seen.lock().unwrap().push(method.clone());
+                    let result = match method.as_str() {
+                        "initialize" => json!({
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "mock", "version": "1"}
+                        }),
+                        "tools/list" => {
+                            let offered = offered.lock().unwrap();
+                            let tools: Vec<_> = offered
+                                .iter()
+                                .map(
+                                    |name| json!({"name": name, "inputSchema": {"type": "object"}}),
+                                )
+                                .collect();
+                            json!({"tools": tools})
+                        }
+                        "tools/call" => json!({
+                            "content": [{"type": "text", "text": body["params"]["name"]}]
+                        }),
+                        _ => return StatusCode::ACCEPTED.into_response(),
+                    };
+                    Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": result}))
+                        .into_response()
+                }
+            };
+            let app = axum::Router::new().route("/mcp", post(handle));
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/mcp?key=secret", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            Self {
+                url,
+                offered,
+                seen,
+                task,
+            }
+        }
+
+        fn config(&self) -> McpServerConfig {
+            let mut config = stdio_server("mock");
+            config.transport = None;
+            config.command = None;
+            config.url = Some(self.url.clone());
+            config
+        }
+
+        fn count(&self, method: &str) -> usize {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().filter(|seen| *seen == method).count()
+        }
+    }
+
+    fn names(server: &LazyMcpServer) -> Vec<&str> {
+        server.tools.iter().map(|tool| tool.name.as_str()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_known_server_is_connected_only_when_a_tool_is_called() {
+        let mock = CountingServer::start(&["read", "write"]).await;
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let policy = UserPolicy::default();
+        let mut config = mock.config();
+        // Its tools are not known yet, so the first run has to ask.
+        let first = McpPool::new(vec![config.clone()]).with_tool_store(store.clone());
+        assert_eq!(
+            names(&first.connect_for(&policy).await.unwrap()[0]),
+            ["read", "write"]
+        );
+        assert_eq!(mock.count("initialize"), 1);
+        first.shutdown().await;
+
+        // Later ones offer the same, less what is turned off since.
+        config.disabled_tools = vec!["write".into()];
+        let pool = McpPool::new(vec![config.clone()]).with_tool_store(store.clone());
+        let servers = pool.connect_for(&policy).await.unwrap();
+        assert_eq!(names(&servers[0]), ["read"]);
+        assert!(pool.connected_servers().await.is_empty());
+        assert_eq!(mock.count("initialize"), 1);
+
+        // The first call connects, and those after it use that connection.
+        *mock.offered.lock().unwrap() = vec!["read", "search"];
+        for _ in 0..2 {
+            let result = servers[0]
+                .call_tool("read", Default::default())
+                .await
+                .unwrap();
+            assert_eq!(result["content"][0]["text"], "read");
+        }
+        assert_eq!(pool.connected_servers().await, ["mock"]);
+        assert_eq!(mock.count("initialize"), 2);
+
+        // It also told what the server offers by now, for the next run.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while names(&pool.connect_for(&policy).await.unwrap()[0]) != ["read", "search"] {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(mock.count("initialize"), 2);
+        pool.shutdown().await;
+        assert!(servers[0]
+            .call_tool("read", Default::default())
+            .await
+            .is_err());
+        mock.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_server_not_shared_is_connected_once_by_each_run_that_calls_it() {
+        let mock = CountingServer::start(&["read"]).await;
+        let saved = tempfile::tempdir().unwrap();
+        let mut config = mock.config();
+        config.reuse_connection = false;
+        let pool = McpPool::new(vec![config]).with_tool_store(McpToolStore::new(saved.path()));
+        // Asking for the tools made the connection of the first run.
+        for (run, connected) in [(1, 1), (2, 2), (3, 3)] {
+            let servers = pool.connect_for(&UserPolicy::default()).await.unwrap();
+            for _ in 0..2 {
+                servers[0]
+                    .call_tool("read", Default::default())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(mock.count("initialize"), connected, "run {run}");
+        }
+        assert!(pool.connected_servers().await.is_empty());
+        mock.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_known_server_that_cannot_be_reached_fails_the_call_without_its_key() {
+        let mock = CountingServer::start(&["read"]).await;
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let config = mock.config();
+        list_server_tools(&config, &OAuthStore::default_location(), &store)
+            .await
+            .unwrap();
+        mock.task.abort();
+        mock.task.await.ok();
+
+        let pool = McpPool::new(vec![config]).with_tool_store(store);
+        let (servers, failures) = pool
+            .connect_available_for(&UserPolicy::default())
+            .await
+            .unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+        let error = servers[0]
+            .call_tool("read", Default::default())
+            .await
+            .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("cannot connect"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+        assert!(pool.slots[0].lock().await.client.is_none());
+    }
+
+    /// What was saved is not enough to never ask the server again.
+    #[tokio::test]
+    async fn a_known_server_is_asked_again_for_a_tool_the_config_names() {
+        let mock = CountingServer::start(&["read"]).await;
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let oauth = OAuthStore::default_location();
+        let policy = UserPolicy::default();
+        let mut config = mock.config();
+        list_server_tools(&config, &oauth, &store).await.unwrap();
+
+        *mock.offered.lock().unwrap() = vec!["read", "search"];
+        config.allowed_tools = Some(vec!["search".into(), "misspelled".into()]);
+        let pool = McpPool::new(vec![config.clone()]).with_tool_store(store.clone());
+        assert_eq!(
+            names(&pool.connect_for(&policy).await.unwrap()[0]),
+            ["search"]
+        );
+        // Once: the other name may be wrong.
+        pool.connect_for(&policy).await.unwrap();
+        assert_eq!(mock.count("initialize"), 2);
+        assert_eq!(mock.count("tools/list"), 2);
+
+        config.allowed_tools = None;
+        store.save(&config, &[]).unwrap();
+        let pool = McpPool::new(vec![config]).with_tool_store(store);
+        let servers = pool.connect_for(&policy).await.unwrap();
+        assert_eq!(names(&servers[0]), ["read", "search"]);
+        mock.task.abort();
+    }
+
+    /// Where nothing can be saved, a new connection still tells the runs
+    /// that follow what the server offers.
+    #[tokio::test]
+    async fn tools_that_cannot_be_saved_are_kept_in_memory() {
+        let mock = CountingServer::start(&["read"]).await;
+        let saved = tempfile::NamedTempFile::new().unwrap();
+        let policy = UserPolicy::default();
+        let pool = McpPool::new(vec![mock.config()])
+            .with_tool_store(McpToolStore::new(saved.path().join("tools")));
+        let servers = pool.connect_for(&policy).await.unwrap();
+        assert_eq!(names(&servers[0]), ["read"]);
+        pool.connect_for(&policy).await.unwrap();
+        assert_eq!(mock.count("tools/list"), 1);
+
+        *mock.offered.lock().unwrap() = vec!["search"];
+        pool.slots[0].lock().await.client = None;
+        servers[0]
+            .call_tool("read", Default::default())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while names(&pool.connect_for(&policy).await.unwrap()[0]) != ["search"] {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        mock.task.abort();
+    }
+
+    /// Calls together wait for one connection, which goes on when they give
+    /// up, so that a slow server is of use to the next call.
+    #[tokio::test]
+    async fn calls_share_the_connection_being_made() {
+        let (config, server, ready) = stalled_http_server().await;
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let tool = McpTool {
+            name: "read".into(),
+            description: None,
+            input_schema: serde_json::json!({"type": "object"}),
+        };
+        store.save(&config, &[tool]).unwrap();
+        let pool = McpPool::new(vec![config]).with_tool_store(store);
+        let servers = pool.connect_for(&UserPolicy::default()).await.unwrap();
+        let call = || {
+            tokio::time::timeout(
+                Duration::from_millis(50),
+                servers[0].call_tool("read", Default::default()),
+            )
+        };
+        let (first, second) = tokio::join!(call(), call());
+        assert!(first.is_err() && second.is_err());
+        ready.await.unwrap();
+        let attempt = pool.slots[0].lock().await.attempt.clone().unwrap();
+        assert!(attempt.peek().is_none(), "it goes on");
+
+        pool.shutdown().await;
+        let ended = tokio::time::timeout(Duration::from_secs(1), attempt).await;
+        assert!(ended.unwrap().unwrap_err().contains("shutting down"));
+        server.abort();
+    }
+
+    /// Its tools would be offered in vain.
+    #[tokio::test]
+    async fn a_known_server_with_a_missing_variable_is_reported() {
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let mut variable = stdio_server("variable");
+        variable
+            .env_vars
+            .insert("KEY".into(), "ANO_TEST_UNSET_STDIO_KEY".into());
+        let mut login = stdio_server("login");
+        login.transport = None;
+        login.command = None;
+        login.url = Some("https://example.test/mcp".into());
+        login.oauth = true;
+        for config in [&variable, &login] {
+            store.save(config, &[]).unwrap();
+        }
+        let pool = McpPool::new(vec![variable, login])
+            .with_oauth_store(OAuthStore::new(saved.path().join("oauth")))
+            .with_tool_store(store);
+        let (servers, failures) = pool
+            .connect_available_for(&UserPolicy::default())
+            .await
+            .unwrap();
+        assert!(servers.is_empty());
+        assert!(failures[0].error.contains("ANO_TEST_UNSET_STDIO_KEY"));
+        assert!(failures[1].error.contains("ano mcp login login"));
     }
 
     #[test]
@@ -923,19 +1444,13 @@ mod tests {
     #[tokio::test]
     async fn connection_to_an_unresponsive_server_times_out() {
         let (config, server, _) = stalled_http_server().await;
-        let result = ConnectedMcpServer::connect(
-            0,
-            &config,
-            &OAuthStore::default_location(),
-            Duration::from_millis(20),
-        )
-        .await;
+        let oauth = OAuthStore::default_location();
+        let opening = open_service(&config, &oauth);
+        let result = within(Duration::from_millis(20), &config, opening).await;
         server.abort();
 
-        let error = result.err().expect("connection should time out");
-        assert!(error
-            .to_string()
-            .contains("connection and tool discovery timed out"));
+        let error = result.expect_err("connection should time out");
+        assert!(error.to_string().contains("timed out"), "{error}");
     }
 
     #[tokio::test]

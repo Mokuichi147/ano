@@ -19,6 +19,7 @@ pub(crate) mod fs;
 pub mod login_shell;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod mcp_tools;
 pub mod memory_store;
 pub mod objectives;
 pub mod openai;

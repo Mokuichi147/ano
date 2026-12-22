@@ -29,7 +29,7 @@ use crate::{
     config::{AppConfig, ModelRequest, DEFAULT_PRESET},
     domain::approval::ApprovalMode,
     harness::Harness,
-    infrastructure::mcp_oauth::OAuthStore,
+    infrastructure::{mcp_oauth::OAuthStore, mcp_tools::McpToolStore},
 };
 use access::Access;
 use anyhow::{bail, Context, Result};
@@ -148,6 +148,8 @@ struct WebState {
     mcp_login: tokio::sync::Mutex<Option<mcp_login::McpLogin>>,
     /// Where that login saves the credentials.
     oauth: OAuthStore,
+    /// The tools the MCP servers offered last.
+    tool_store: McpToolStore,
 }
 
 impl WebState {
@@ -358,6 +360,7 @@ fn web_state(
         instance: uuid::Uuid::new_v4().simple().to_string(),
         mcp_login: tokio::sync::Mutex::new(None),
         oauth: OAuthStore::default_location(),
+        tool_store: McpToolStore::default_location(),
     });
     if state.config.sessions.enabled {
         session_tools::register(&state)?;

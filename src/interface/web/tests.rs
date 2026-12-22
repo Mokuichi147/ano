@@ -13,7 +13,7 @@ use crate::{
     config::AppConfig,
     domain::tool::ToolDefinition,
     harness::Harness,
-    infrastructure::{mcp::McpPool, mcp_oauth::OAuthStore},
+    infrastructure::{mcp::McpPool, mcp_oauth::OAuthStore, mcp_tools::McpToolStore},
 };
 use axum::{http::StatusCode, routing::post, Json, Router};
 use futures::StreamExt;
@@ -156,6 +156,7 @@ impl Server {
             instance: "test".into(),
             mcp_login: tokio::sync::Mutex::new(None),
             oauth: OAuthStore::new(workspace.path().join("oauth")),
+            tool_store: McpToolStore::new(workspace.path().join("mcp-tools")),
         });
         restore_sessions(&state).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2181,6 +2182,13 @@ done"#;
         assert_eq!(response.status(), 200);
         response.json::<Value>().await.unwrap()
     };
+    let known = || async {
+        let settings = server.request(reqwest::Method::GET, "/api/settings");
+        let settings = settings.send().await.unwrap();
+        settings.json::<Value>().await.unwrap()["mcp_tools"].clone()
+    };
+    // Reading the settings starts no server.
+    assert_eq!(known().await, json!([]));
     // The config saved after the server started is the one that counts.
     assert_eq!(
         list().await,
@@ -2193,6 +2201,7 @@ done"#;
             "unknown": ["gone"],
         })
     );
+    assert_eq!(known().await, json!([list().await]));
     let missing = server
         .post("/api/mcp/tools", json!({"label": "none"}))
         .await;

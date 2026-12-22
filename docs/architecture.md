@@ -120,7 +120,7 @@ src/
 │   │   ├── dispatch.rs     function call・MCP 呼び出し・承認・サブエージェント（delegate_task）と拡張の tool の実行
 │   │   ├── extension.rs    ハーネスが tool と規則を加える拡張点（AgentExtension）
 │   │   ├── discovery.rs    tool_search による遅延公開
-│   │   ├── mcp_runtime.rs  1回の実行で使う MCP 接続とポリシー適用
+│   │   ├── mcp_runtime.rs  1回の実行で使う MCP サーバーとポリシー適用
 │   │   ├── events.rs       AgentEvent と逐次通知
 │   │   └── response.rs     Responses API 出力の解析
 │   ├── registry.rs         ローカル tool の登録と実行
@@ -147,7 +147,8 @@ src/
 │   ├── openai.rs           Responses API クライアント（リトライ・SSE ストリーミング）
 │   ├── chat_completions/   /chat/completions だけのサーバーへ、Responses 形式と変換して接続
 │   ├── anthropic/          Anthropic の Messages API（Claude）へ、Responses 形式と変換して接続
-│   ├── mcp.rs              stdio / Streamable HTTP の MCP 接続プール
+│   ├── mcp.rs              stdio / Streamable HTTP の MCP 接続プール（tool を呼ぶときに接続）
+│   ├── mcp_tools.rs        MCP サーバーから取り込んだ tool の一覧の保存
 │   ├── session_store.rs    セッションファイルとロック
 │   ├── memory_store.rs     プロセス内だけで保持する会話（ano chat）
 │   ├── project.rs          AGENTS.md などプロジェクト指示の読み込み
@@ -191,7 +192,7 @@ app/                        iPhone・iPad・macOS・Windows・Linux のアプリ
 ## 1回の実行の流れ
 
 1. `interface`（CLI または Webhook）が設定から `ExecutionProfile`（モデル設定・有効なポリシー・`ToolContext`）とモデルを解決します。`Harness` が workspace の `AGENTS.md` とスキルの一覧を instructions に加え、承認ハンドラー・`ReviewGate`・原文履歴とともに `Agent` を作ります。
-2. `Agent::run` は入力を Responses API の `input` に変換し、`McpGateway` からポリシーで許可された MCP 接続を借ります。
+2. `Agent::run` は入力を Responses API の `input` に変換し、`McpGateway` からポリシーで許可された MCP サーバーを借ります。接続は、tool を呼ぶときになって行います。
 3. 各ラウンドで `ResponsesApi::create_response`（テキストのリスナーがあれば `create_response_streaming`）を呼び、返ってきた `function_call`・`mcp_approval_request` を `dispatch` が並行実行します。セッションがあれば、実行前に呼び出しを、完了するたびに結果を `ConversationStore` へ保存します。
 4. `tool_search` の結果は次のラウンドから tool 一覧に反映されます（`discovery`）。`delegate_task` は同じ `Agent` の実行ループを新しい会話で1段だけ再帰的に動かし、最終回答を tool 出力として返します。サブエージェントとレビュー担当（`ReviewGate` が `ExtensionCall::run_subagent` で起動）は、ハーネスが `[agent.roles]` に書いたモデルから解決した `SubagentModels`（クライアント・モデル・推論の強さ）があればそれで要求を送ります。
 5. 最終回答で未完了の計画工程が残っていれば継続を促し、完了・中断・上限到達のいずれかで `AgentResult` を返します。
