@@ -43,6 +43,10 @@ pub struct OAuthStore {
     refresh_locks: Arc<StdMutex<HashMap<PathBuf, Arc<Mutex<()>>>>>,
 }
 
+fn login_required(label: &str) -> anyhow::Error {
+    anyhow::anyhow!("MCP server '{label}' requires OAuth authorization; run `ano mcp login {label}` or log in from the settings page")
+}
+
 impl OAuthStore {
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self::with_directories(Some(directory.into()), None)
@@ -118,6 +122,15 @@ impl OAuthStore {
         }
     }
 
+    /// Fail when no credentials of `server` are saved, without checking them
+    /// with it.
+    pub(crate) fn ensure_logged_in(&self, server: &McpServerConfig) -> Result<()> {
+        if self.path(server)?.exists() {
+            return Ok(());
+        }
+        Err(login_required(&server.label))
+    }
+
     /// An HTTP client that authorizes requests to `server` with the saved
     /// credentials, refreshing the access token when needed.
     pub(crate) async fn authorized_client(
@@ -134,7 +147,7 @@ impl OAuthStore {
             .await
             .with_context(|| format!("failed to load OAuth credentials of MCP server '{label}'"))?;
         if !authorized {
-            bail!("MCP server '{label}' requires OAuth authorization; run `ano mcp login {label}` or log in from the settings page");
+            return Err(login_required(label));
         }
         Ok(AuthClient::new(reqwest::Client::new(), manager))
     }

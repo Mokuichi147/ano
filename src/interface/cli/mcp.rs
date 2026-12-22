@@ -3,15 +3,15 @@
 
 use super::prompt::{answered, require_terminal};
 use crate::{
-    application::ports::McpGateway,
     config::{save_mcp_tool_filters, AppConfig},
     domain::{
         mcp::{McpServerConfig, McpToolCatalog, McpTransport},
         policy::UserPolicy,
     },
     infrastructure::{
-        mcp::{list_server_tools, redact_urls, McpPool},
+        mcp::{list_server_tools, redact_urls},
         mcp_oauth::OAuthStore,
+        mcp_tools::McpToolStore,
     },
 };
 use anyhow::{bail, Context, Result};
@@ -75,6 +75,7 @@ pub(super) async fn run(
     args: McpArgs,
 ) -> Result<()> {
     let store = OAuthStore::default_location();
+    let saved = McpToolStore::default_location();
     match args.command {
         McpCommand::Login { label, no_browser } => {
             let server = find_server(config, &label)?;
@@ -91,15 +92,19 @@ pub(super) async fn run(
                 .await?;
             // Connect once so a login that the server does not accept is
             // reported now rather than at the next run.
-            let pool = McpPool::new(vec![server.clone()]).with_oauth_store(store);
-            let connected = pool.connect(&UserPolicy::default()).await;
-            pool.shutdown().await;
-            let tools = connected?.first().map_or(0, |server| server.tools().len());
+            // Another account may be offered other tools.
+            saved.remove(server);
+            let tools = list_server_tools(server, &store, &saved).await?;
+            let tools = tools
+                .iter()
+                .filter(|tool| server.is_tool_enabled(&tool.name))
+                .count();
             println!("Logged in to MCP server '{label}' ({tools} tools available).");
             Ok(())
         }
         McpCommand::Logout { label } => {
             let server = find_server(config, &label)?;
+            saved.remove(server);
             if store.remove(server)? {
                 println!("Deleted the saved OAuth credentials of MCP server '{label}'.");
             } else {
@@ -121,7 +126,7 @@ pub(super) async fn run(
                 if index > 0 {
                     println!();
                 }
-                match list_server_tools(server, &store).await {
+                match list_server_tools(server, &store, &saved).await {
                     Ok(tools) => print_tools(server, &tools, &policy, user_id),
                     Err(error) => {
                         failed += 1;
@@ -138,7 +143,7 @@ pub(super) async fn run(
         McpCommand::Edit { label } => {
             let mut server = find_server(config, &label)?.clone();
             require_terminal("ano mcp edit", &["ano mcp enable", "ano mcp disable"])?;
-            let tools = list_server_tools(&server, &store).await?;
+            let tools = list_server_tools(&server, &store, &saved).await?;
             if tools.is_empty() {
                 println!("MCP server '{label}' offers no tools.");
                 return Ok(());
@@ -169,22 +174,24 @@ pub(super) async fn run(
             println!("Saved to {}.", config_path.display());
             Ok(())
         }
-        McpCommand::Enable(args) => toggle(config, config_path, &store, args, true).await,
-        McpCommand::Disable(args) => toggle(config, config_path, &store, args, false).await,
+        McpCommand::Enable(args) => toggle(config, config_path, (&store, &saved), args, true).await,
+        McpCommand::Disable(args) => {
+            toggle(config, config_path, (&store, &saved), args, false).await
+        }
     }
 }
 
 async fn toggle(
     config: &AppConfig,
     config_path: &Path,
-    store: &OAuthStore,
+    (store, saved): (&OAuthStore, &McpToolStore),
     args: ToggleArgs,
     enabled: bool,
 ) -> Result<()> {
     let mut server = find_server(config, &args.label)?.clone();
     let label = &args.label;
     if !args.no_verify {
-        let tools = list_server_tools(&server, store)
+        let tools = list_server_tools(&server, store, saved)
             .await
             .context("failed to check the tool names (use --no-verify to skip the check)")?;
         let unknown: Vec<&str> = args

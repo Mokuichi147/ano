@@ -84,16 +84,19 @@ pub(super) async fn start_login(
 
     let (url_sender, url_receiver) = oneshot::channel::<String>();
     let store = state.oauth.clone();
+    let saved = state.tool_store.clone();
     let task = tokio::spawn(async move {
         store
             .login(&server, move |url| {
                 url_sender.send(url.to_string()).ok();
             })
             .await?;
+        // Another account may be offered other tools.
+        saved.remove(&server);
         // Connect once, so that a login the server does not accept is
         // reported now rather than in the next conversation. The login
         // stands even when this fails: the server may only be slow.
-        Ok(list_server_tools(&server, &store)
+        Ok(list_server_tools(&server, &store, &saved)
             .await
             .map(|tools| tools.len())
             .map_err(|error| redact_urls(&format!("{error:#}")).into_owned()))

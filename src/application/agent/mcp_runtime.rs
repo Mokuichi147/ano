@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{collections::HashSet, sync::Arc};
 
-/// The MCP connections one run may use, filtered by that run's policy.
+/// The MCP servers one run may use, filtered by that run's policy.
 #[derive(Default)]
 pub(crate) struct McpRuntime {
     servers: Vec<Arc<dyn DirectMcpServer>>,
@@ -78,11 +78,6 @@ impl McpRuntime {
             .find_tool(function_name)
             .with_context(|| format!("unknown direct MCP function '{function_name}'"))?;
         let label = &server.config().label;
-        if !server.is_healthy() {
-            anyhow::bail!(
-                "connection to MCP server '{label}' was lost; it will be reconnected for the next task"
-            );
-        }
         let arguments = arguments.as_object().cloned().with_context(|| {
             format!(
                 "arguments for MCP tool '{}' must be a JSON object",

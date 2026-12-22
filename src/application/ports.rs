@@ -337,14 +337,13 @@ pub struct DirectMcpTool {
     pub input_schema: Value,
 }
 
-/// One live connection to a directly connected (`stdio` / `streamable_http`)
-/// MCP server.
+/// A directly connected (`stdio` / `streamable_http`) MCP server, as one run
+/// uses it. It need not be connected before a tool is called.
 #[async_trait]
 pub trait DirectMcpServer: Send + Sync {
     fn config(&self) -> &McpServerConfig;
     /// Tools permitted by the server config. User policy is applied per run.
     fn tools(&self) -> &[DirectMcpTool];
-    fn is_healthy(&self) -> bool;
     async fn call_tool(&self, tool_name: &str, arguments: Map<String, Value>) -> Result<Value>;
 }
 
@@ -360,11 +359,11 @@ pub struct McpServerFailure {
 pub trait McpGateway: Send + Sync {
     /// Every configured server, including Responses-managed ones.
     fn configs(&self) -> &[McpServerConfig];
-    /// Connections to the direct servers a run with `policy` may use. Servers
-    /// disabled for the policy must not be connected at all. Fails when any
-    /// of them cannot be connected.
+    /// The direct servers a run with `policy` may use, whose tools are known.
+    /// Servers disabled for the policy must not be connected at all. Fails
+    /// when any of them cannot be used.
     async fn connect(&self, policy: &UserPolicy) -> Result<Vec<Arc<dyn DirectMcpServer>>>;
-    /// Like [`Self::connect`], but a server that cannot be connected is left
+    /// Like [`Self::connect`], but a server that cannot be used is left
     /// out and reported, so one unreachable or misconfigured server does not
     /// stop runs that may not need it. Responses-managed servers whose
     /// settings cannot be resolved are reported too, and runs leave them

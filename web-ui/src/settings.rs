@@ -58,10 +58,14 @@ fn with(path: &Path, step: Step) -> Path {
     path
 }
 
-/// The name the folded registration of the MCP server at `server` is
-/// remembered under when open. No key of the file is spelled so.
-fn registration_of(server: &Path) -> Path {
-    with(server, Step::Key("#registration".into()))
+/// The name the tools of the MCP server at `index` are remembered under when
+/// open. No key of the file is spelled so.
+fn tools_of(index: usize) -> Path {
+    with(&server_path(index), Step::Key("#tools".into()))
+}
+
+fn server_path(index: usize) -> Path {
+    vec![Step::Key("mcp_servers".into()), Step::Index(index)]
 }
 
 /// The names of `expanded` once the item at `index` of the array `list` is
@@ -155,21 +159,20 @@ pub struct Settings {
     /// The provider chosen under `[models]`, and the models it listed
     /// last (`None` when it does not list them), to register one.
     models: RefCell<(String, Option<Option<Vec<String>>>)>,
-    /// The tools each MCP server offers, once listed, by the server's index
-    /// in `mcp_servers`, to turn on and off.
+    /// The tools each MCP server offered when ano last connected to it, by
+    /// the server's index in `mcp_servers`, to turn on and off.
     tools: RefCell<BTreeMap<usize, ServerTools>>,
     /// While an MCP server's OAuth login waits: set it to cancel the login.
     #[cfg(not(target_arch = "wasm32"))]
     logging_in: RefCell<Option<Rc<Cell<bool>>>>,
 }
 
-/// The tools an MCP server offers, as `/api/mcp/tools` lists them.
+/// The tools an MCP server offers, as `/api/settings` and `/api/mcp/tools`
+/// list them.
 struct ServerTools {
     tools: Vec<ServerTool>,
     /// Names in the config that the server does not offer.
     unknown: Vec<String>,
-    /// The server's entry as it was listed.
-    server: Value,
 }
 
 struct ServerTool {
@@ -187,8 +190,8 @@ struct ServerTool {
 }
 
 impl ServerTools {
-    /// `listed` as the API answers for the entry `server`.
-    fn from_listed(listed: &Value, server: Value) -> Self {
+    /// `listed` as the API answers.
+    fn from_listed(listed: &Value) -> Self {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
         let tools = listed["tools"].as_array().into_iter().flatten();
         Self {
@@ -208,28 +211,7 @@ impl ServerTools {
                 .flatten()
                 .map(text)
                 .collect(),
-            server,
         }
-    }
-
-    /// Whether the list still holds for the entry `server`: what decides
-    /// which tools there are, and which can be used, is as it was.
-    fn holds_for(&self, server: &Value) -> bool {
-        const OTHER: &[&str] = &[
-            "label",
-            "enabled",
-            "description",
-            "require_approval",
-            "reuse_connection",
-            "allowed_tools",
-            "disabled_tools",
-        ];
-        let deciding = |entry: &Value| {
-            let mut entry = entry.as_object().cloned().unwrap_or_default();
-            entry.retain(|key, _| !OTHER.contains(&key.as_str()));
-            entry
-        };
-        deciding(&self.server) == deciding(server)
     }
 
     /// Turn on and off what `before`, the list this one replaces, has
@@ -253,11 +235,6 @@ impl ServerTools {
             .filter(|tool| tool.enabled != tool.saved && tool.enabled == enabled)
             .map(|tool| tool.name.as_str())
             .collect()
-    }
-
-    fn summary(&self) -> String {
-        let enabled = self.tools.iter().filter(|tool| tool.enabled).count();
-        format!("ツール {} 個のうち {enabled} 個が有効", self.tools.len())
     }
 }
 
@@ -422,7 +399,30 @@ impl Settings {
             .to_string();
         self.dirty.set(false);
         self.invalid.borrow_mut().clear();
+        self.tools.borrow_mut().clear();
+        self.take_tools(settings);
         self.render();
+    }
+
+    /// Take the tools the MCP servers offered last from `settings`, keeping
+    /// what is turned on and off and not saved.
+    fn take_tools(&self, settings: &Value) {
+        let mut tools = self.tools.borrow_mut();
+        for listed in settings["mcp_tools"].as_array().into_iter().flatten() {
+            let index = self.values.borrow()["mcp_servers"]
+                .as_array()
+                .and_then(|servers| {
+                    servers
+                        .iter()
+                        .position(|server| server["label"] == listed["label"])
+                });
+            let Some(index) = index else { continue };
+            let mut listed = ServerTools::from_listed(listed);
+            if let Some(before) = tools.get(&index) {
+                listed.keep_changes(before);
+            }
+            tools.insert(index, listed);
+        }
     }
 
     /// Build the sections again from the values, keeping open what was open
@@ -448,7 +448,7 @@ impl Settings {
     }
 
     /// The tables under headings of what they are about, folded, with the
-    /// built-in tools in groups where `GROUPS` puts `[tools]`.
+    /// tools in groups where `GROUPS` puts `[tools]`.
     fn build_groups(self: &Rc<Self>) -> naui::Result<()> {
         let fields = self.schema.as_array().cloned().unwrap_or_default();
         let find = |key: &str| fields.iter().find(|field| field["key"] == key);
@@ -475,7 +475,7 @@ impl Settings {
                 self.body.append(&self.heading(heading)?);
             }
             if built_in {
-                self.body.append(&self.built_in_tools()?);
+                self.body.append(&self.all_tools()?);
             }
             for (field, path) in shown {
                 self.body.append(&self.section(field, &path)?);
@@ -498,10 +498,9 @@ impl Settings {
         self.all.get() || field["advanced"] != true || self.value(path).is_some()
     }
 
-    /// The built-in tools in the groups `/api/settings` lists, each folded:
-    /// the switch of the feature the group belongs to, a switch for each
-    /// tool, and the feature's other settings.
-    fn built_in_tools(self: &Rc<Self>) -> naui::Result<Stack> {
+    /// Every tool in groups, each folded: the built-in ones as
+    /// `/api/settings` groups them, then those of each MCP server.
+    fn all_tools(self: &Rc<Self>) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let card = ui.stack(Orientation::Vertical)?;
         card.set_spacing(8.0);
@@ -509,6 +508,17 @@ impl Settings {
         card.set_align(Align::Fill);
         for group in self.built_in.as_array().into_iter().flatten() {
             card.append(&self.tool_group(group)?);
+        }
+        let servers = self.value(&vec![Step::Key("mcp_servers".into())]);
+        let servers = servers.as_ref().and_then(Value::as_array);
+        for (index, server) in servers.into_iter().flatten().enumerate() {
+            // One without a name is yet to be registered.
+            match server["label"].as_str() {
+                Some(label) if !label.is_empty() => {
+                    card.append(&self.server_group(index, label)?);
+                }
+                _ => {}
+            }
         }
         let unknown: Vec<String> = self
             .disabled_tools()
@@ -527,6 +537,8 @@ impl Settings {
         self.framed(&card)
     }
 
+    /// The switch of the feature a group of built-in tools belongs to, a
+    /// switch for each tool, and the feature's other settings.
     fn tool_group(self: &Rc<Self>, group: &Value) -> naui::Result<naui::Expander> {
         let ui = &self.app.ui;
         let expander = ui.expander(&self.group_title(group))?;
@@ -610,6 +622,59 @@ impl Settings {
         Ok(expander)
     }
 
+    /// The tools of the MCP server at `index`, and how they are used: whether
+    /// at all, and whether each call is approved.
+    fn server_group(self: &Rc<Self>, index: usize, label: &str) -> naui::Result<naui::Expander> {
+        let ui = &self.app.ui;
+        let usable = self.server_enabled(index);
+        let title = format!("{label}（MCP）{}", if usable { "" } else { "（オフ）" });
+        let expander = ui.expander(&title)?;
+        expander.set_sizing(Sizing::fill_width());
+        let inner = ui.stack(Orientation::Vertical)?;
+        inner.set_spacing(10.0);
+        inner.set_padding(Padding::all(8.0));
+        inner.set_align(Align::Fill);
+
+        let listed = self.tools.borrow().contains_key(&index);
+        let fields = self.schema.as_array().into_iter().flatten();
+        let fields = fields
+            .filter(|field| field["key"] == "mcp_servers")
+            .filter_map(|servers| servers["fields"].as_array())
+            .flatten();
+        for field in fields {
+            let key = field["key"].as_str().unwrap_or_default();
+            if !MCP_USE.contains(&key) {
+                continue;
+            }
+            let at = with(&server_path(index), Step::Key(key.into()));
+            let defaults = vec![
+                Step::Key("mcp_servers".into()),
+                Step::Key("*".into()),
+                Step::Key(key.into()),
+            ];
+            match key {
+                "enabled" => {
+                    let toggle = self.checkbox(
+                        field["label"].as_str().unwrap_or_default(),
+                        &at,
+                        &defaults,
+                        true,
+                    )?;
+                    inner.append(&toggle);
+                }
+                // The checklist stands for these, and they cannot be changed
+                // while the server is off.
+                "allowed_tools" | "disabled_tools"
+                    if listed || !usable || !(self.all.get() || self.value(&at).is_some()) => {}
+                _ => inner.append(&self.field(field, &at, &defaults)?),
+            }
+        }
+        inner.append(&self.tools_row(index)?);
+        expander.set_child(&inner);
+        self.remember(&expander, &tools_of(index));
+        Ok(expander)
+    }
+
     /// The name of a group of built-in tools, and whether its feature is off.
     fn group_title(&self, group: &Value) -> String {
         let label = group["label"].as_str().unwrap_or_default();
@@ -683,11 +748,7 @@ impl Settings {
 
     /// Whether the MCP server at `index` is used, as the page sets it now.
     fn server_enabled(&self, index: usize) -> bool {
-        self.value(&vec![
-            Step::Key("mcp_servers".into()),
-            Step::Index(index),
-            Step::Key("enabled".into()),
-        ]) != Some(json!(false))
+        self.value(&with(&server_path(index), Step::Key("enabled".into()))) != Some(json!(false))
     }
 
     /// Whether the feature `key` is on, as the page sets it now.
@@ -1264,12 +1325,6 @@ impl Settings {
                 let item = with(&path, Step::Index(count));
                 this.set(&item, Some(json!({})));
                 this.expanded.borrow_mut().insert(key(&item));
-                if key(&path) == "mcp_servers" {
-                    // A new server is yet to be registered.
-                    this.expanded
-                        .borrow_mut()
-                        .insert(key(&registration_of(&item)));
-                }
                 this.render();
             }
         });
@@ -1299,58 +1354,21 @@ impl Settings {
         inner.set_align(Align::Fill);
         // The entry's keys, as if it were a table of its own.
         let mut table = json!({"kind": "table", "fields": field["fields"]});
-        let server = match path.as_slice() {
-            [Step::Key(table), Step::Index(index)] if table == "mcp_servers" => Some(*index),
-            _ => None,
-        };
-        // The checklist stands for these while it is shown, and they cannot
-        // be changed while the server is off.
-        if server.is_some_and(|index| {
-            self.tools.borrow().contains_key(&index) || !self.server_enabled(index)
-        }) {
+        if matches!(path.as_slice(), [Step::Key(table), Step::Index(_)] if table == "mcp_servers") {
+            // How its tools are used is among the tools.
             if let Some(fields) = table["fields"].as_array_mut() {
-                fields.retain(|field| {
-                    field["key"] != "allowed_tools" && field["key"] != "disabled_tools"
-                });
+                fields
+                    .retain(|field| !MCP_USE.contains(&field["key"].as_str().unwrap_or_default()));
             }
+            self.registration(&inner, &table, path, defaults)?;
+        } else {
+            self.fill(&inner, &table, path, defaults)?;
         }
-        // What an MCP server is and how to reach it is folded apart from what
-        // is changed while using it.
-        let mut registration = json!({"kind": "table", "fields": []});
-        if server.is_some() {
-            if let Some(fields) = table["fields"].as_array_mut() {
-                let (using, registering) = std::mem::take(fields).into_iter().partition(|field| {
-                    MCP_USE.contains(&field["key"].as_str().unwrap_or_default())
-                });
-                *fields = using;
-                registration["fields"] = Value::Array(registering);
-            }
-        }
-        self.fill(&inner, &table, path, defaults)?;
         #[cfg(target_os = "ios")]
         if let [Step::Key(table), Step::Key(_)] = path.as_slice() {
             if table == "providers" {
                 inner.append(&self.key_row(path)?);
             }
-        }
-        // The registration holds the button that removes the server, too.
-        let mut end = inner.clone();
-        if let Some(index) = server {
-            inner.append(&self.tools_row(index)?);
-            let folded = ui.expander("登録の設定")?;
-            folded.set_sizing(Sizing::fill_width());
-            folded.set_tooltip(Some("名前・接続先・認証など、登録するときに決める設定です"));
-            end = ui.stack(Orientation::Vertical)?;
-            end.set_spacing(10.0);
-            end.set_padding(Padding::all(8.0));
-            end.set_align(Align::Fill);
-            self.registration(&end, &registration, path, defaults)?;
-            folded.set_child(&end);
-            self.remember(&folded, &registration_of(path));
-            let part = ui.stack(Orientation::Vertical)?;
-            part.set_align(Align::Fill);
-            part.append(&folded);
-            inner.append(&self.framed(&part)?);
         }
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
@@ -1358,7 +1376,7 @@ impl Settings {
             delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
             delete.on_click(remove);
             actions.append(&delete);
-            end.append(&actions);
+            inner.append(&actions);
         }
         expander.set_child(&inner);
         self.remember(&expander, path);
@@ -1582,15 +1600,6 @@ impl Settings {
         // Only in what is sent: when it is not saved, what was typed stays.
         let mut values = self.values.borrow().clone();
         settle_servers(&mut values);
-        let sent: Vec<(usize, Vec<bool>)> = self
-            .tools
-            .borrow()
-            .iter()
-            .map(|(server, listed)| {
-                let enabled = listed.tools.iter().map(|tool| tool.enabled).collect();
-                (*server, enabled)
-            })
-            .collect();
         let mcp_tools: Vec<Value> = self
             .tools
             .borrow()
@@ -1611,21 +1620,6 @@ impl Settings {
         });
         match api::put_detailed("/api/settings", &body).await {
             Ok(settings) => {
-                // What was sent is what the file has now. As with the other
-                // settings, what was changed while saving is dropped.
-                for (server, sent) in &sent {
-                    if let Some(listed) = self.tools.borrow_mut().get_mut(server) {
-                        for (tool, sent) in listed.tools.iter_mut().zip(sent) {
-                            tool.saved = *sent;
-                            tool.enabled = *sent;
-                        }
-                    }
-                }
-                // Of a server that connects elsewhere now, the list is to
-                // be read again.
-                self.tools.borrow_mut().retain(|server, listed| {
-                    listed.holds_for(&settings["values"]["mcp_servers"][*server])
-                });
                 // Under the names the saved file gives the providers.
                 #[cfg(target_os = "ios")]
                 let keys = self.typed_keys();
@@ -2003,8 +1997,8 @@ impl Settings {
 /// The tools of an MCP server, turned on and off from a checklist, as
 /// `ano mcp edit` does in a terminal.
 impl Settings {
-    /// Under the MCP server at `index`: the button that lists its tools, and
-    /// once listed, a switch for each, saved with the other settings.
+    /// For the MCP server at `index`: a switch for each tool it offered last,
+    /// saved with the other settings, and the button that asks it again.
     fn tools_row(self: &Rc<Self>, index: usize) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let row = ui.stack(Orientation::Vertical)?;
@@ -2025,10 +2019,10 @@ impl Settings {
         let list = ui.button(if listed.is_some() {
             "ツールの一覧を更新"
         } else {
-            "使うツールを選ぶ"
+            "ツールを取り込む"
         })?;
         list.set_tooltip(Some(
-            "設定を保存してサーバーに接続し、ツールを一覧にします。使うものにチェックを付けて「保存」を押します",
+            "設定を保存してサーバーに接続し、ツールの一覧を取り込みます。取り込んだ一覧は保存しておき、ふだんはツールを使うときにだけ接続します",
         ));
         list.on_click({
             let this = Rc::clone(self);
@@ -2044,11 +2038,15 @@ impl Settings {
         line.append(&list);
         let Some(listed) = listed else {
             row.append(&line);
-            let allowed = vec![
-                Step::Key("mcp_servers".into()),
-                Step::Index(index),
-                Step::Key("allowed_tools".into()),
-            ];
+            row.append(&caption(
+                if usable {
+                    "ツールはまだ取り込んでいません。取り込まなくても、次の会話で自動で取り込みます"
+                } else {
+                    "ツールはまだ取り込んでいません"
+                },
+                TextColor::Secondary,
+            )?);
+            let allowed = with(&server_path(index), Step::Key("allowed_tools".into()));
             if self.value(&allowed) == Some(json!([])) {
                 row.append(&caption(
                     "すべてのツールをオフにしています",
@@ -2057,10 +2055,6 @@ impl Settings {
             }
             return Ok(row);
         };
-        row.append(&line);
-
-        let summary = caption(&listed.summary(), TextColor::Secondary)?;
-        row.append(&summary);
         for (at, tool) in listed.tools.iter().enumerate() {
             let item = ui.stack(Orientation::Vertical)?;
             item.set_spacing(2.0);
@@ -2072,13 +2066,11 @@ impl Settings {
             toggle.set_tooltip((!description.is_empty()).then_some(description));
             toggle.on_toggle({
                 let this = Rc::clone(self);
-                let summary = summary.clone();
                 move |enabled| {
                     if let Some(listed) = this.tools.borrow_mut().get_mut(&index) {
                         if let Some(tool) = listed.tools.get_mut(at) {
                             tool.enabled = enabled;
                         }
-                        summary.set_text(&listed.summary());
                     }
                     this.changed();
                 }
@@ -2109,6 +2101,10 @@ impl Settings {
                 TextColor::Warning,
             )?);
         }
+        if listed.tools.is_empty() {
+            row.append(&caption("ツールがありません", TextColor::Secondary)?);
+        }
+        row.append(&line);
         Ok(row)
     }
 
@@ -2117,7 +2113,7 @@ impl Settings {
         if self.busy.get() {
             return;
         }
-        let server = vec![Step::Key("mcp_servers".into()), Step::Index(index)];
+        let server = server_path(index);
         let label = self
             .value(&with(&server, Step::Key("label".into())))
             .and_then(|label| label.as_str().map(str::to_string))
@@ -2152,25 +2148,16 @@ impl Settings {
                 TextColor::Warning,
             ),
             Some(Ok(listed)) => {
-                let mut listed = ServerTools::from_listed(&listed, entry.unwrap_or_default());
+                let mut listed = ServerTools::from_listed(&listed);
                 let mut kept = false;
                 if let Some(before) = self.tools.borrow().get(&index) {
                     listed.keep_changes(before);
                     kept = listed.tools.iter().any(|tool| tool.enabled != tool.saved);
                 }
-                let status = if listed.tools.is_empty() {
-                    format!("「{label}」にはツールがありません")
-                } else if kept {
-                    format!(
-                        "「{label}」のツールは {} 個です。未保存の変更があります",
-                        listed.tools.len()
-                    )
-                } else {
-                    format!(
-                        "「{label}」のツールは {} 個です。使うものを選んで「保存」を押してください",
-                        listed.tools.len()
-                    )
-                };
+                let mut status = format!("「{label}」のツールを取り込みました");
+                if kept {
+                    status.push_str("。未保存の変更があります");
+                }
                 self.tools.borrow_mut().insert(index, listed);
                 self.render();
                 self.set_status(&status, TextColor::Success);
@@ -2250,8 +2237,8 @@ impl Settings {
             None => {}
             Some(Ok(finished)) => {
                 let (mut status, color) = match finished["tools"].as_u64() {
-                    Some(tools) => (
-                        format!("「{label}」にログインしました（ツール {tools} 個）"),
+                    Some(_) => (
+                        format!("「{label}」にログインしました"),
                         TextColor::Success,
                     ),
                     None => (
@@ -2264,6 +2251,11 @@ impl Settings {
                 };
                 if finished["restart"] == true {
                     status.push_str("。このサーバーを使うには「再起動して反映」を押してください");
+                }
+                // The login asked for the tools.
+                if let Ok(settings) = api::get("/api/settings").await {
+                    self.take_tools(&settings);
+                    self.render();
                 }
                 self.set_status(&status, color);
             }
@@ -2966,27 +2958,24 @@ mod tests {
         assert!(without_provider(&mut values, "api").agent);
     }
 
-    fn listed(server: serde_json::Value) -> ServerTools {
+    fn listed() -> ServerTools {
         let tool = |name: &str, enabled: bool, available: bool| json!({"name": name, "enabled": enabled, "available": available, "allowed": true});
-        ServerTools::from_listed(
-            &json!({
-                "tools": [tool("read", true, true), tool("write", false, true), tool("odd", false, false)],
-                "unknown": [],
-            }),
-            server,
-        )
+        ServerTools::from_listed(&json!({
+            "tools": [tool("read", true, true), tool("write", false, true), tool("odd", false, false)],
+            "unknown": [],
+        }))
     }
 
     #[test]
     fn only_the_tools_toggled_are_saved_and_kept_over_a_new_list() {
-        let mut before = listed(json!({}));
+        let mut before = listed();
         assert!(before.changed(true).is_empty() && before.changed(false).is_empty());
         for tool in &mut before.tools {
             tool.enabled = !tool.enabled;
         }
         assert_eq!(before.changed(false), ["read"]);
 
-        let mut after = listed(json!({}));
+        let mut after = listed();
         after.keep_changes(&before);
         assert_eq!(after.changed(false), ["read"]);
         // Not one that cannot be used.
@@ -3000,8 +2989,8 @@ mod tests {
             "mcp_servers",
             "mcp_servers/0",
             "mcp_servers/1",
-            "mcp_servers/1/#registration",
-            "mcp_servers/2/#registration",
+            "mcp_servers/1/#tools",
+            "mcp_servers/2/#tools",
             "models/1",
         ]);
         assert_eq!(
@@ -3009,28 +2998,10 @@ mod tests {
             open(&[
                 "mcp_servers",
                 "mcp_servers/0",
-                "mcp_servers/1/#registration",
+                "mcp_servers/1/#tools",
                 "models/1",
             ])
         );
-    }
-
-    #[test]
-    fn a_list_holds_until_the_server_connects_elsewhere() {
-        let server = json!({"label": "docs", "url": "https://a.test/mcp"});
-        let tools = listed(server.clone());
-        let with = |key: &str, value: &str| {
-            let mut server = server.clone();
-            server[key] = json!(value);
-            server
-        };
-        let mut off = server.clone();
-        off["enabled"] = json!(false);
-        assert!(tools.holds_for(&off));
-        assert!(tools.holds_for(&with("label", "renamed")));
-        assert!(tools.holds_for(&with("require_approval", "never")));
-        assert!(!tools.holds_for(&with("url", "https://b.test/mcp")));
-        assert!(!tools.holds_for(&with("transport", "streamable_http")));
     }
 
     #[test]
