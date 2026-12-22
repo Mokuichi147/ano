@@ -176,6 +176,8 @@ pub struct ToolContext {
     /// characters, or empty for their first one.
     pub character: String,
     pub environment: String,
+    /// The id of the `ano web` session the run belongs to; empty elsewhere.
+    pub session: String,
     pub workspace: Option<PathBuf>,
     pub allow_writes: bool,
     /// Whether `workspace_exec` may run commands in the workspace.

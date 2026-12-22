@@ -9,6 +9,7 @@ use super::{
 use crate::{
     application::{agent::Agent, ports::McpGateway, registry::ToolRegistry},
     config::AppConfig,
+    domain::session_tools::SESSION_LIST_NAME,
     infrastructure::{
         agenda::Agenda, character::CharacterStore, chronotope::Chronotope, events::Events,
         feed::Feed, objectives::ObjectiveBook, project::read_project_instructions,
@@ -141,6 +142,10 @@ impl Harness {
         }
         if self.events.is_some() {
             profile.append_events(self.feed.is_some());
+        }
+        // Only `ano web` and the app have sessions, and register their tools.
+        if self.registry.is_registered(SESSION_LIST_NAME) {
+            profile.append_sessions();
         }
         if let Some(workspace) = &profile.context.workspace {
             let sources = read_project_instructions(workspace, &profile.project_instructions)?;

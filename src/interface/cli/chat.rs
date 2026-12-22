@@ -413,6 +413,7 @@ pub(super) async fn run(
                 goal,
                 approval_request: None,
                 instructions: None,
+                from_agent: false,
             };
             let outcome = tokio::select! {
                 result = agent.run_in_session(request, store.as_mut()) => Some(result),

@@ -3169,14 +3169,14 @@ async fn the_recorded_original_input_leaves_out_the_local_time() {
     ])
     .await
     .unwrap();
-    let (original, runtime) = source_input(&request, None, Some(&notice), &sent)
+    let (original, runtime) = source_input(&request, None, std::slice::from_ref(&notice), &sent)
         .await
         .unwrap();
     assert!(!original.to_string().contains("local time"), "{original}");
     assert!(original.to_string().contains("Do the requested work"));
     assert!(runtime.to_string().contains(&notice), "{runtime}");
     // Without a notice the input is recorded as sent.
-    let (original, runtime) = source_input(&request, None, None, &sent).await.unwrap();
+    let (original, runtime) = source_input(&request, None, &[], &sent).await.unwrap();
     assert_eq!(original, sent);
     assert_eq!(runtime, json!([]));
 }

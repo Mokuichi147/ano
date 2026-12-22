@@ -4,7 +4,7 @@
 use super::{
     approval::{PendingApprovals, WebApproval},
     events::{EventLog, Progress, UiEvent},
-    queue::{Admission, Queue, Said},
+    queue::{Admission, Queue, Said, Working},
     saved::{title_from, SavedMeta, SavedSessions},
     SPOKEN_FROM_HERE, SPOKEN_REPLY,
 };
@@ -20,7 +20,7 @@ use crate::{
     domain::approval::ApprovalMode,
     harness::{
         approval::ApprovalFactory,
-        conversation::{Opening, TurnOutcome, Turns},
+        conversation::{Opening, TurnInput, TurnOutcome, Turns},
         models::switch_model,
         profile::{ExecutionProfile, Permissions},
         Harness,
@@ -35,7 +35,10 @@ use serde::{Deserialize, Serialize};
 use std::{
     future::Future,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use uuid::Uuid;
 
@@ -124,6 +127,8 @@ pub(super) struct SessionStatusView {
     pub(super) info: SessionInfo,
     #[serde(flatten)]
     pub(super) progress: Progress,
+    /// The running turn waits for the user to answer an approval request.
+    pub(super) waiting_approval: bool,
 }
 
 pub(super) struct WebSession {
@@ -143,7 +148,17 @@ pub(super) struct WebSession {
     meta: Arc<Mutex<SavedMeta>>,
     /// The raw history of the conversation, when it is recorded.
     recorded: Option<Recorded>,
+    /// The last turn was started by the agent of another session.
+    agent_turn: Arc<AtomicBool>,
 }
+
+/// Added to the instructions of a turn that the agent of another session
+/// started, whose message only looks like the user's.
+const SENT_BY_AGENT: &str = "The message of this turn was written by the agent of another of the user's sessions, not typed by the user. Do the work it asks for within what this session may do, and end with a report that stands on its own: what was done, what was verified, and what is left. You cannot start, message, or stop other sessions in this turn.";
+
+/// Put before such a message where calls that need approval are judged.
+const SENT_BY_AGENT_REQUEST: &str =
+    "(Written by the agent of another of the user's sessions, not typed by the user:)\n";
 
 /// Where the raw history of a session's conversation is.
 struct Recorded {
@@ -305,7 +320,7 @@ impl WebSession {
         let (heard, waiting) = (record.clone(), queue.clone());
         let events = Arc::clone(&log);
         let text = Arc::clone(&log);
-        let conversation = opening.open_in(
+        let mut conversation = opening.open_in(
             store,
             bench.harness,
             Arc::clone(bench.mcp),
@@ -318,6 +333,8 @@ impl WebSession {
             },
         );
 
+        // The session tools know by it which session calls them.
+        conversation.context.session.clone_from(&meta.id);
         let context = &conversation.context;
         let preset = meta
             .request
@@ -361,7 +378,31 @@ impl WebSession {
             saved,
             meta: record.meta,
             recorded,
+            agent_turn: Arc::default(),
         }))
+    }
+
+    /// Name the session, instead of by its first message.
+    pub(super) fn set_title(&self, title: &str) {
+        self.meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .title = title_from(title);
+    }
+
+    /// The title as it is now; empty before the first message.
+    pub(super) fn title(&self) -> String {
+        self.meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .title
+            .clone()
+    }
+
+    /// Whether the last turn, which may still run, was started by the agent
+    /// of another session.
+    pub(super) fn agent_turn(&self) -> bool {
+        self.agent_turn.load(Ordering::SeqCst)
     }
 
     /// Delete the raw history kept here of the session's conversation, after
@@ -426,6 +467,7 @@ impl WebSession {
         SessionStatusView {
             info,
             progress: self.log.progress(),
+            waiting_approval: !self.approvals.targets().is_empty(),
         }
     }
 
@@ -437,27 +479,73 @@ impl WebSession {
         &self,
         said: Said,
     ) -> Result<Option<impl Future<Output = ()> + Send + 'static>, SendRefused> {
-        let (said, mut working) = match self.queue.admit(said) {
-            Admission::Start(said, working) => (said, working),
-            Admission::Waits => return Ok(None),
-            Admission::Full => return Err(SendRefused::Full),
-        };
-        let mut turn = self.turns.start().map_err(SendRefused::Turn)?;
+        match self.queue.admit(said) {
+            Admission::Start(said, working) => self
+                .run_turns(said, working)
+                .map(Some)
+                .map_err(SendRefused::Turn),
+            Admission::Waits => Ok(None),
+            Admission::Full => Err(SendRefused::Full),
+        }
+    }
+
+    /// Start a turn with `text` that the agent of the session titled `from`
+    /// wrote, unless one runs: it never waits, nor joins a turn of the
+    /// user's. It is shown and kept as such, never as the user's words, and
+    /// the turn cannot start or message other sessions, so that sessions do
+    /// not keep each other going without the user.
+    pub(super) fn start_agent_turn(
+        &self,
+        text: String,
+        from: String,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
+        let (said, working) = self
+            .queue
+            .start(Said::by_agent(text, from))
+            .ok_or(TurnRefused::Busy)?;
+        self.run_turns(said, working)
+    }
+
+    /// Run a turn with `said`, and those that follow from what waited.
+    fn run_turns(
+        &self,
+        said: Said,
+        mut working: Working,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
+        let mut turn = self.turns.start()?;
         let mut said = vec![said];
         let (turns, queue) = (self.turns.clone(), self.queue.clone());
+        let agent_turn = Arc::clone(&self.agent_turn);
         let record = self.record();
+        agent_turn.store(by_agent(&said), Ordering::SeqCst);
         record.start_turn(&said);
-        Ok(Some(async move {
+        Ok(async move {
             loop {
-                let instructions = said
-                    .iter()
-                    .any(|said| said.spoken)
-                    .then(|| SPOKEN_REPLY.to_string());
+                // Only the user's messages wait, so one of an agent is alone.
+                let from_agent = by_agent(&said);
+                let instructions = if from_agent {
+                    Some(SENT_BY_AGENT.to_string())
+                } else {
+                    said.iter()
+                        .any(|said| said.spoken)
+                        .then(|| SPOKEN_REPLY.to_string())
+                };
+                let approval_request = said
+                    .first()
+                    .filter(|_| from_agent)
+                    .map(|said| format!("{SENT_BY_AGENT_REQUEST}{}", said.text));
                 let input = said
                     .into_iter()
                     .map(|said| InputPart::Text(said.text))
                     .collect();
-                let (conversation, outcome) = turn.run(input, None, instructions).await;
+                let (conversation, outcome) = turn
+                    .run(TurnInput {
+                        input,
+                        approval_request,
+                        instructions,
+                        from_agent,
+                    })
+                    .await;
                 // What the user said for the turn they stopped must not start
                 // another. What they say from here on does.
                 queue.drop_if_stopped();
@@ -475,6 +563,7 @@ impl WebSession {
                     // From here on stopping cancels the next turn; before, it
                     // had no turn to cancel.
                     if !queue.drop_if_stopped() {
+                        agent_turn.store(by_agent(&waiting), Ordering::SeqCst);
                         record.start_turn(&waiting);
                         (turn, said) = (next, waiting);
                         break;
@@ -483,7 +572,7 @@ impl WebSession {
                     held = next.release();
                 }
             }
-        }))
+        })
     }
 
     fn record(&self) -> Record {
@@ -563,6 +652,11 @@ impl WebSession {
     }
 }
 
+/// Whether an agent, not the user, wrote what starts a turn.
+fn by_agent(said: &[Said]) -> bool {
+    said.iter().any(|said| said.from.is_some())
+}
+
 /// Why a message was not taken.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum SendRefused {
@@ -586,7 +680,7 @@ impl Record {
             .start_turn(&said.iter().map(Said::event).collect::<Vec<_>>());
         self.touch(said.first().map(|said| said.text.as_str()));
         for said in said {
-            self.keep_said("user", &said.text);
+            self.keep_said("user", &said.text, said.from.as_deref());
         }
     }
 
@@ -594,7 +688,7 @@ impl Record {
     fn interject(&self, said: Vec<Said>) -> Interjection {
         for said in &said {
             self.log.push(said.event());
-            self.keep_said("user", &said.text);
+            self.keep_said("user", &said.text, said.from.as_deref());
         }
         Interjection {
             // The turn may have started without being asked to speak.
@@ -610,7 +704,7 @@ impl Record {
         let finished = match outcome {
             TurnOutcome::Completed(result) => {
                 if !result.text.trim().is_empty() {
-                    self.keep_said("assistant", &result.text);
+                    self.keep_said("assistant", &result.text, None);
                 }
                 let finished = turn_finished(store, Some(&result), None, false);
                 if !result.streamed && !result.text.trim().is_empty() {
@@ -649,7 +743,7 @@ impl Record {
         }
     }
 
-    fn keep_said(&self, role: &str, text: &str) {
+    fn keep_said(&self, role: &str, text: &str, from: Option<&str>) {
         if let Some(saved) = &self.saved {
             let id = self
                 .meta
@@ -657,7 +751,7 @@ impl Record {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .id
                 .clone();
-            if let Err(error) = saved.append_said(&id, role, text) {
+            if let Err(error) = saved.append_said(&id, role, text, from) {
                 eprintln!("warning: cannot save session {id}: {error:#}");
             }
         }
@@ -874,7 +968,7 @@ fn new_folder(path: &Path) -> Result<PathBuf> {
 }
 
 /// `path` with a leading `~` replaced by the home directory.
-fn expand_home(path: &str) -> Result<PathBuf> {
+pub(super) fn expand_home(path: &str) -> Result<PathBuf> {
     let rest = match path.strip_prefix('~') {
         Some("") => "",
         Some(rest) if rest.starts_with(['/', std::path::MAIN_SEPARATOR]) => &rest[1..],

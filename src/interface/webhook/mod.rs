@@ -849,6 +849,7 @@ async fn execute_job(
             goal: spec.goal.as_deref().map(TaskGoal::from_user).transpose()?,
             approval_request: spec.approval_request,
             instructions: None,
+            from_agent: false,
         })
         .await
 }

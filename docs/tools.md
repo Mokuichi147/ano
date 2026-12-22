@@ -29,6 +29,11 @@
 | `space_save` | スペース（小さなページ）を作る・置き換える（[詳細](agent-runtime.md#スペースspace_save--space_read--space_data_set)） | `[spaces]` |
 | `space_read` | スペースのページとデータを読む、または一覧する | `[spaces]` |
 | `space_data_set` | スペースのデータを置き換える | `[spaces]` |
+| `session_list` | ほかのセッションを状態付きで一覧する（[詳細](agent-runtime.md#セッションの管理session_)） | `[sessions]`（`ano web` とアプリ） |
+| `session_read` | ほかのセッションの状態・計画・最近の発言を読む。`wait_secs` で終わるか承認待ちになるまで待てる | `[sessions]`（同上） |
+| `session_start` | 別のタスクを新しいセッションで始める。呼び出しごとに承認が必要 | `[sessions]`（同上） |
+| `session_send` | ほかのセッションに返信して次のターンを始める。呼び出しごとに承認が必要 | `[sessions]`（同上） |
+| `session_stop` | ほかのセッションの実行中のターンを止める。呼び出しごとに承認が必要 | `[sessions]`（同上） |
 | `event_save` / `event_search` | 記事が告げる日付の決まった出来事を chronotope に保存し、ユーザーの言い方の期間で探す（[詳細](agent-runtime.md#記事の出来事event_save--event_search)） | `[events]`（`[history]` も必要） |
 | `agenda_suggest` | ユーザーが話した予定を、言葉どおりの時刻を読み取ってリマインダーの候補としてフィードに残す（[詳細](agent-runtime.md#予定の候補agenda_suggest)） | `[agenda]`（`[feed]`・`[routines]` も必要） |
 | `character_update` | キャラクター（名前・タグライン・性格と口調）を作る・一部を変える。呼び出しごとに承認が必要（[詳細](agent-runtime.md#キャラクターcharacter_update)） | `[character]` |

@@ -17,7 +17,8 @@ const META_FILE: &str = "meta.json";
 const DELETED_FILE: &str = "deleted";
 const CONVERSATION_FILE: &str = "conversation.json";
 /// What was said, one JSON object per line: `{"role": "user" | "assistant",
-/// "text": ...}`. The conversation file holds more, such as internal
+/// "text": ...}`, with `"from"` (a session's title) for a message that the
+/// agent of another session sent. The conversation file holds more, such as internal
 /// notices, that the page never showed.
 const TIMELINE_FILE: &str = "timeline.jsonl";
 /// Longest title, in characters.
@@ -169,10 +170,20 @@ impl SavedSessions {
     }
 
     /// Add what `role` (`user` or `assistant`) said to the session's
-    /// timeline.
-    pub(super) fn append_said(&self, id: &str, role: &str, text: &str) -> Result<()> {
+    /// timeline; `from` is the title of the session whose agent sent it.
+    pub(super) fn append_said(
+        &self,
+        id: &str,
+        role: &str,
+        text: &str,
+        from: Option<&str>,
+    ) -> Result<()> {
         let path = self.folder(id)?.join(TIMELINE_FILE);
-        let mut line = serde_json::to_string(&serde_json::json!({"role": role, "text": text}))?;
+        let mut said = serde_json::json!({"role": role, "text": text});
+        if let Some(from) = from {
+            said["from"] = from.into();
+        }
+        let mut line = said.to_string();
         line.push('\n');
         std::fs::OpenOptions::new()
             .create(true)
@@ -199,7 +210,11 @@ impl SavedSessions {
             .filter_map(|line| {
                 let text = line["text"].as_str()?.to_string();
                 match line["role"].as_str()? {
-                    "user" => Some(UiEvent::said(text)),
+                    "user" => Some(UiEvent::UserMessage {
+                        text,
+                        queued: None,
+                        from: line["from"].as_str().map(str::to_string),
+                    }),
                     "assistant" => Some(UiEvent::message(text)),
                     _ => None,
                 }

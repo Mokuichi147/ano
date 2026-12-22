@@ -5,7 +5,7 @@ use super::{
     instructions::{
         append_agenda, append_character, append_events, append_feed, append_memory,
         append_objectives, append_past_conversations, append_project_instructions, append_routines,
-        append_skills, append_spaces,
+        append_sessions, append_skills, append_spaces,
     },
     settings::AgentConfig,
 };
@@ -23,6 +23,9 @@ use crate::{
         policy::UserPolicy,
         routine::{ROUTINE_CREATE_NAME, ROUTINE_DELETE_NAME},
         run::RunSettings,
+        session_tools::{
+            SESSION_LIST_NAME, SESSION_READ_NAME, SESSION_SEND_NAME, SESSION_START_NAME,
+        },
         skill::{SKILL_READ_NAME, SKILL_SAVE_NAME},
         space::{SPACE_DATA_NAME, SPACE_READ_NAME, SPACE_SAVE_NAME},
         tool::{ToolContext, TOOL_SEARCH_NAME},
@@ -84,6 +87,7 @@ impl ExecutionProfile {
                 user_id: user_id.to_string(),
                 character: String::new(),
                 environment: environment.to_string(),
+                session: String::new(),
                 workspace: permissions.workspace,
                 allow_writes: permissions.allow_writes,
                 allow_exec: permissions.allow_exec,
@@ -135,6 +139,7 @@ impl ExecutionProfile {
                 user_id: user_id.to_string(),
                 character: String::new(),
                 environment: label.to_string(),
+                session: String::new(),
                 workspace: run.workspace.clone(),
                 allow_writes: run.allow_writes,
                 allow_exec: run.allow_exec,
@@ -265,6 +270,25 @@ impl ExecutionProfile {
         if self.personal_context && available(AGENDA_SUGGEST_NAME) && self.can_search() {
             append_agenda(&mut self.settings.instructions);
         }
+    }
+
+    /// Tell the run that it can manage the user's other sessions, when their
+    /// tools can be loaded and the run keeps personal context (what is said
+    /// in other sessions is personal). Starting and answering sessions is
+    /// mentioned only when it is allowed and can be approved.
+    pub fn append_sessions(&mut self) {
+        let available = |name: &str| self.policy.is_allowed(name) && !self.policy.is_disabled(name);
+        if !self.personal_context
+            || !self.can_search()
+            || !available(SESSION_LIST_NAME)
+            || !available(SESSION_READ_NAME)
+        {
+            return;
+        }
+        let can_change = self.approval_mode != ApprovalMode::Deny
+            && available(SESSION_START_NAME)
+            && available(SESSION_SEND_NAME);
+        append_sessions(&mut self.settings.instructions, can_change);
     }
 
     /// Tell the run about the user's feed, when it may post to it and keeps
@@ -909,5 +933,38 @@ mod tests {
             "{added}"
         );
         assert!(added.contains("cannot read existing spaces"), "{added}");
+    }
+
+    #[test]
+    fn session_instructions_mention_only_what_the_run_can_do() {
+        let added = |policy: UserPolicy, approval_mode, personal_context| {
+            let mut run = ExecutionProfile {
+                settings: Default::default(),
+                project_instructions: Vec::new(),
+                policy,
+                context: ToolContext::default(),
+                approval_mode,
+                personal_context,
+            };
+            let base = run.settings.instructions.len();
+            run.append_sessions();
+            run.settings.instructions[base..].to_string()
+        };
+        let all = added(UserPolicy::default(), ApprovalMode::Ask, true);
+        assert!(all.contains(SESSION_READ_NAME) && all.contains(SESSION_START_NAME));
+        for watching in [
+            added(UserPolicy::default(), ApprovalMode::Deny, true),
+            added(
+                UserPolicy::default().with_extra_disabled([SESSION_START_NAME]),
+                ApprovalMode::Ask,
+                true,
+            ),
+        ] {
+            assert!(watching.contains(SESSION_READ_NAME), "{watching}");
+            assert!(!watching.contains(SESSION_START_NAME), "{watching}");
+        }
+        let unsearchable = UserPolicy::default().with_extra_disabled([TOOL_SEARCH_NAME]);
+        assert_eq!(added(unsearchable, ApprovalMode::Ask, true), "");
+        assert_eq!(added(UserPolicy::default(), ApprovalMode::Ask, false), "");
     }
 }

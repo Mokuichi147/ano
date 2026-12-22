@@ -36,6 +36,10 @@ pub(super) enum UiEvent {
         /// The id of the `MessageQueued` it was, when it waited.
         #[serde(skip_serializing_if = "Option::is_none")]
         queued: Option<String>,
+        /// The title of the user's session whose agent sent it, when it was
+        /// not typed by the user.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     /// What the user said while a turn runs: it waits until the agent takes
     /// it (`UserMessage`) or it is dropped.
@@ -92,8 +96,13 @@ pub(super) enum UiEvent {
 
 impl UiEvent {
     /// What the user said, sent without waiting.
+    #[cfg(test)]
     pub(super) fn said(text: String) -> Self {
-        Self::UserMessage { text, queued: None }
+        Self::UserMessage {
+            text,
+            queued: None,
+            from: None,
+        }
     }
 
     pub(super) fn message(text: String) -> Self {
@@ -108,6 +117,15 @@ impl UiEvent {
 pub(super) struct Outgoing {
     pub(super) id: Option<u64>,
     pub(super) data: Arc<str>,
+}
+
+/// A message of a session's conversation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub(super) struct Said {
+    /// `user`, `assistant`, or `other_session` for the agent of another of
+    /// the user's sessions.
+    pub(super) role: &'static str,
+    pub(super) text: String,
 }
 
 /// What the page shows outside the timeline.
@@ -252,7 +270,7 @@ impl EventLog {
         self.push_locked(&mut state, &event);
     }
 
-    /// Start a turn with what the user said (`UserMessage`s).
+    /// Start a turn with what was said (`UserMessage`s).
     pub(super) fn start_turn(&self, said: &[UiEvent]) {
         let mut state = self.lock();
         state.progress.running = true;
@@ -294,6 +312,53 @@ impl EventLog {
 
     pub(super) fn progress(&self) -> Progress {
         self.lock().progress.clone()
+    }
+
+    /// What follows from now on, for waiting until something changes.
+    pub(super) fn watch(&self) -> broadcast::Receiver<Outgoing> {
+        self.sender.subscribe()
+    }
+
+    /// The last `limit` messages of the user and the agent, oldest first,
+    /// and how the last turn ended (`None` while one runs, and before the
+    /// first one since the server started).
+    pub(super) fn recent(&self, limit: usize) -> (Vec<Said>, Option<Value>) {
+        let state = self.lock();
+        let mut said = Vec::new();
+        let mut ended = None;
+        for event in state.events.iter().rev() {
+            if said.len() >= limit {
+                break;
+            }
+            let Ok(mut event) = serde_json::from_str::<Value>(&event.data) else {
+                continue;
+            };
+            match event["type"].as_str() {
+                Some("user_message") => said.push(Said {
+                    role: if event["from"].is_null() {
+                        "user"
+                    } else {
+                        "other_session"
+                    },
+                    text: event["text"].as_str().unwrap_or_default().to_string(),
+                }),
+                Some("message") => said.push(Said {
+                    role: "assistant",
+                    text: event["text"].as_str().unwrap_or_default().to_string(),
+                }),
+                Some("turn_finished") if ended.is_none() && !state.progress.running => {
+                    // The type says nothing, and the usage is the page's.
+                    if let Some(event) = event.as_object_mut() {
+                        event.remove("type");
+                        event.remove("usage");
+                    }
+                    ended = Some(event);
+                }
+                _ => {}
+            }
+        }
+        said.reverse();
+        (said, ended)
     }
 
     /// The logged events after `after`, the message being generated, and a

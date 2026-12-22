@@ -19,6 +19,7 @@ mod models;
 mod queue;
 mod saved;
 mod session;
+mod session_tools;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -169,6 +170,31 @@ impl WebState {
             .cloned()
     }
 
+    /// Open a new session as `request` asks. Fails with [`SessionLimit`]
+    /// when there are too many.
+    async fn create_session(&self, request: NewSession) -> Result<Arc<WebSession>> {
+        let _creating = self.creating.lock().await;
+        if self.sessions().len() >= MAX_SESSIONS {
+            return Err(SessionLimit.into());
+        }
+        let session = WebSession::open(self.workbench(), request, self.saved.clone(), None).await?;
+        self.sessions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session.id().to_string(), Arc::clone(&session));
+        Ok(session)
+    }
+
+    /// Run `turn` in the background until the server stops.
+    fn spawn_turn(&self, turn: impl std::future::Future<Output = ()> + Send + 'static) {
+        let mut turns = self
+            .turns
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        while turns.try_join_next().is_some() {}
+        turns.spawn(turn);
+    }
+
     fn sessions(&self) -> Vec<Arc<WebSession>> {
         self.sessions
             .read()
@@ -178,6 +204,21 @@ impl WebState {
             .collect()
     }
 }
+
+/// No more sessions can be created.
+#[derive(Debug)]
+struct SessionLimit;
+
+impl std::fmt::Display for SessionLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{MAX_SESSIONS} sessions are open; delete one first"
+        )
+    }
+}
+
+impl std::error::Error for SessionLimit {}
 
 /// Serve the web UI until Ctrl+C. Sessions share `mcp`; the caller owns it
 /// and shuts it down after this returns.
@@ -299,7 +340,7 @@ fn web_state(
         .as_deref()
         .map(|dir| SavedSessions::new(dir, &options.user).map(Arc::new))
         .transpose()?;
-    Ok(Arc::new(WebState {
+    let state = Arc::new(WebState {
         harness: Harness::with_registry(registry, &config)?,
         config,
         mcp,
@@ -317,7 +358,11 @@ fn web_state(
         instance: uuid::Uuid::new_v4().simple().to_string(),
         mcp_login: tokio::sync::Mutex::new(None),
         oauth: OAuthStore::default_location(),
-    }))
+    });
+    if state.config.sessions.enabled {
+        session_tools::register(&state)?;
+    }
+    Ok(state)
 }
 
 /// End every session, and wait a little for their turns to stop.
@@ -606,22 +651,10 @@ async fn create_session(
     State(state): State<Arc<WebState>>,
     Json(request): Json<NewSession>,
 ) -> Response {
-    let _creating = state.creating.lock().await;
-    if state.sessions().len() >= MAX_SESSIONS {
-        return error_response(
-            StatusCode::CONFLICT,
-            &format!("{MAX_SESSIONS} sessions are open; delete one first"),
-        );
-    }
-    match WebSession::open(state.workbench(), request, state.saved.clone(), None).await {
-        Ok(session) => {
-            let status = session.status();
-            state
-                .sessions
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(session.id().to_string(), session);
-            (StatusCode::CREATED, Json(status)).into_response()
+    match state.create_session(request).await {
+        Ok(session) => (StatusCode::CREATED, Json(session.status())).into_response(),
+        Err(error) if error.is::<SessionLimit>() => {
+            error_response(StatusCode::CONFLICT, &format!("{error:#}"))
         }
         // The page asks whether to create the folder, and asks again with
         // `create_workspace`.
@@ -1131,12 +1164,7 @@ async fn send_message(
         }
         Err(SendRefused::Turn(TurnRefused::Closed)) => return session_not_found(),
     };
-    let mut turns = state
-        .turns
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    while turns.try_join_next().is_some() {}
-    turns.spawn(turn);
+    state.spawn_turn(turn);
     StatusCode::ACCEPTED.into_response()
 }
 

@@ -29,7 +29,7 @@ use crate::{
     },
     harness::{
         profile::{ExecutionProfile, Permissions},
-        settings::AgentConfig,
+        settings::{AgentConfig, SessionToolSettings},
     },
     infrastructure::{
         agenda::AgendaSettings,
@@ -162,6 +162,8 @@ pub struct AppConfig {
     pub feed: FeedSettings,
     /// Small pages the agent builds for the user, shown in `ano web`.
     pub spaces: SpaceSettings,
+    /// Tools with which a session of `ano web` manages the others.
+    pub sessions: SessionToolSettings,
     /// Plans the user mentions in passing, left in the feed as candidates
     /// for reminders. On unless turned off, not as `AppConfig::default()`
     /// settled it: whether what it needs is on is decided after parsing.
@@ -195,6 +197,7 @@ impl Default for AppConfig {
             routines: Default::default(),
             feed: Default::default(),
             spaces: Default::default(),
+            sessions: Default::default(),
             agenda: Default::default(),
             events: Default::default(),
         };
@@ -386,6 +389,7 @@ impl AppConfig {
         config.routines.enabled = false;
         config.feed.enabled = false;
         config.spaces.enabled = false;
+        config.sessions.enabled = false;
         config.events.enabled = false;
         config.agenda.enabled = false;
         config

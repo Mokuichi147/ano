@@ -2322,6 +2322,7 @@ const FEATURES: &[&str] = &[
     "agenda",
     "feed",
     "spaces",
+    "sessions",
     "skills",
     "character",
     "history",

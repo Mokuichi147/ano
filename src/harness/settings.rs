@@ -10,6 +10,21 @@ use anyhow::{bail, Result};
 use serde::Deserialize;
 use std::path::{Component, Path};
 
+/// The `[sessions]` table: whether the agent of a session in `ano web` or
+/// the app may see and manage the user's other sessions. Enabled unless the
+/// config file turns it off.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SessionToolSettings {
+    pub enabled: bool,
+}
+
+impl Default for SessionToolSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// The `[agent]` table. Its keys besides the harness's own are those of the
 /// run loop's `AgentSettings`, in the same table.
 #[derive(Debug, Clone, Deserialize)]

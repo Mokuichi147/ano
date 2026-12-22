@@ -248,6 +248,7 @@ pub(super) async fn run_agent(
         goal,
         approval_request: None,
         instructions: None,
+        from_agent: false,
     };
     let result = match &mut session {
         Some(session) => agent.run_in_session(request, session).await,

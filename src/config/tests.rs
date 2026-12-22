@@ -1053,6 +1053,7 @@ fn features_are_enabled_by_default() {
         ("routines", config.routines.enabled),
         ("feed", config.feed.enabled),
         ("spaces", config.spaces.enabled),
+        ("sessions", config.sessions.enabled),
         ("events", config.events.enabled),
         ("agenda", config.agenda.enabled),
     ] {

@@ -12,7 +12,7 @@ use crate::{
     domain::{approval::ApprovalMode, mcp::McpServerConfig, usage::StopReason as RunStopReason},
     harness::{
         approval::ApprovalFactory,
-        conversation::{Opening, TurnOutcome, TurnRefused, Turns},
+        conversation::{Opening, TurnInput, TurnOutcome, TurnRefused, Turns},
         models::switch_model,
         profile::{ExecutionProfile, Permissions},
         Harness,
@@ -132,7 +132,13 @@ impl AcpSession {
         let session = Arc::clone(self);
         Ok(async move {
             lock(&session.updates).start_turn();
-            let (_conversation, outcome) = turn.run(input, approval_request, None).await;
+            let (_conversation, outcome) = turn
+                .run(TurnInput {
+                    input,
+                    approval_request,
+                    ..TurnInput::default()
+                })
+                .await;
             for update in lock(&session.updates).finish_turn() {
                 session.notifier.update(update);
             }

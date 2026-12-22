@@ -14,6 +14,9 @@ pub(super) struct Said {
     pub(super) text: String,
     /// The reply will be read aloud.
     pub(super) spoken: bool,
+    /// The title of the user's session whose agent wrote it, instead of the
+    /// user.
+    pub(super) from: Option<String>,
     /// Its id while it waited; `None` when it did not.
     queued: Option<String>,
 }
@@ -23,7 +26,16 @@ impl Said {
         Self {
             text,
             spoken,
+            from: None,
             queued: None,
+        }
+    }
+
+    /// What the agent of the session titled `from` wrote.
+    pub(super) fn by_agent(text: String, from: String) -> Self {
+        Self {
+            from: Some(from),
+            ..Self::new(text, false)
         }
     }
 
@@ -31,6 +43,7 @@ impl Said {
         UiEvent::UserMessage {
             text: self.text.clone(),
             queued: self.queued.clone(),
+            from: self.from.clone(),
         }
     }
 
@@ -105,6 +118,17 @@ impl Queue {
         });
         state.waiting.push(said);
         Admission::Waits
+    }
+
+    /// Take `said` for a turn, unless one runs: it does not wait.
+    pub(super) fn start(&self, said: Said) -> Option<(Said, Working)> {
+        let mut state = self.lock();
+        if state.working {
+            return None;
+        }
+        state.working = true;
+        state.stopped = false;
+        Some((said, Working(Some(self.clone()))))
     }
 
     /// The waiting messages, oldest first, for the agent.

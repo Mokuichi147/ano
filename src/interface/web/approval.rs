@@ -20,11 +20,17 @@ const MAX_ARGUMENT_CHARS: usize = 20_000;
 /// Requests of a session that wait for the user's answer.
 #[derive(Default)]
 pub(super) struct PendingApprovals {
-    waiting: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    waiting: Mutex<HashMap<String, Pending>>,
+}
+
+struct Pending {
+    /// What asks: the name of the tool.
+    target: String,
+    reply: oneshot::Sender<bool>,
 }
 
 impl PendingApprovals {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, oneshot::Sender<bool>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Pending>> {
         self.waiting
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -35,7 +41,18 @@ impl PendingApprovals {
     pub(super) fn answer(&self, id: &str, approved: bool) -> bool {
         self.lock()
             .remove(id)
-            .is_some_and(|reply| reply.send(approved).is_ok())
+            .is_some_and(|pending| pending.reply.send(approved).is_ok())
+    }
+
+    /// The tools whose calls wait for the user's answer.
+    pub(super) fn targets(&self) -> Vec<String> {
+        let mut targets: Vec<String> = self
+            .lock()
+            .values()
+            .map(|pending| pending.target.clone())
+            .collect();
+        targets.sort();
+        targets
     }
 }
 
@@ -70,7 +87,10 @@ impl ApprovalHandler for WebApproval {
     async fn approve(&self, request: McpApprovalRequest) -> Result<bool> {
         let id = Uuid::new_v4().to_string();
         let (reply, answer) = oneshot::channel();
-        self.pending.lock().insert(id.clone(), reply);
+        let target = request.target();
+        self.pending
+            .lock()
+            .insert(id.clone(), Pending { target, reply });
         let mut arguments = request.arguments.clone();
         shorten(&mut arguments, MAX_ARGUMENT_CHARS);
         self.log.push(UiEvent::ApprovalRequested {
