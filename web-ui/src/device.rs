@@ -169,15 +169,35 @@ pub fn save_keys(keys: &serde_json::Map<String, Value>) -> Result<(), String> {
     let saved = host::native(json!({"op": "keychain.save", "values": Value::Object(keys.clone())}));
     match saved["error"].as_str() {
         Some(error) => Err(error.to_string()),
-        None => Ok(()),
+        None => {
+            UNREAD_KEYS.set(true);
+            Ok(())
+        }
     }
+}
+
+thread_local! {
+    /// Whether the keychain has changed since ano, which runs in this
+    /// process, started with what it held.
+    static UNREAD_KEYS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Start ano again with the config file and the API keys of the keychain,
 /// which it reads from its environment only when it starts.
 pub async fn restart() -> Result<(), String> {
     let keys = Value::Object(load_keys());
-    host::restart(Some(host::strings(&keys)), false).await
+    host::restart(Some(host::strings(&keys)), false).await?;
+    UNREAD_KEYS.set(false);
+    Ok(())
+}
+
+/// [`restart`], only when the keychain has changed since ano started: it
+/// stops the turns under way.
+pub async fn restart_for_keys() -> Result<(), String> {
+    if UNREAD_KEYS.get() {
+        restart().await?;
+    }
+    Ok(())
 }
 
 struct Connection {
