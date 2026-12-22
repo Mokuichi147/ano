@@ -170,6 +170,9 @@ pub struct Settings {
     /// index in `mcp_servers`.
     #[cfg(target_os = "ios")]
     tokens: RefCell<BTreeMap<usize, String>>,
+    /// The variables that the MCP servers of the file name for their tokens.
+    #[cfg(target_os = "ios")]
+    named: RefCell<Vec<String>>,
     /// The provider chosen under `[models]`, and the models it listed
     /// last (`None` when it does not list them), to register one.
     models: RefCell<(String, Option<Option<Vec<String>>>)>,
@@ -351,6 +354,8 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         keys: RefCell::new(Default::default()),
         #[cfg(target_os = "ios")]
         tokens: RefCell::new(Default::default()),
+        #[cfg(target_os = "ios")]
+        named: RefCell::new(Vec::new()),
         models: RefCell::new((String::new(), None)),
         tools: RefCell::new(BTreeMap::new()),
         #[cfg(not(target_arch = "wasm32"))]
@@ -407,6 +412,10 @@ impl Settings {
         let mut values = settings["values"].clone();
         if !values.is_object() {
             values = json!({});
+        }
+        #[cfg(target_os = "ios")]
+        {
+            *self.named.borrow_mut() = token_envs(&values);
         }
         *self.values.borrow_mut() = values;
         *self.revision.borrow_mut() = settings["revision"]
@@ -1678,11 +1687,13 @@ impl Settings {
                 let mut keys = self.typed_keys();
                 #[cfg(target_os = "ios")]
                 keys.extend(tokens);
+                #[cfg(target_os = "ios")]
+                let named = self.named.borrow().clone();
                 self.load(&settings);
                 #[cfg(target_os = "ios")]
-                if let Err(error) = self.store_keys(keys) {
+                if let Err(error) = self.store_keys(&keys, &named) {
                     self.set_status(
-                        &format!("API キーを保存できませんでした: {error}"),
+                        &format!("API キーや認証トークンを保存できませんでした: {error}"),
                         TextColor::Danger,
                     );
                     return false;
@@ -2584,19 +2595,11 @@ impl Settings {
             .collect()
     }
 
-    /// Put `keys` in the keychain: an empty one takes the key out.
-    fn store_keys(&self, keys: Vec<(String, String)>) -> Result<(), String> {
+    /// Put `keys` in the keychain, once the file is saved; `named` are the
+    /// variables its MCP servers named before ([`kept_keys`]).
+    fn store_keys(&self, keys: &[(String, String)], named: &[String]) -> Result<(), String> {
         let before = crate::device::load_keys();
-        let mut stored = before.clone();
-        for (env, text) in keys {
-            if text.is_empty() {
-                stored.remove(&env);
-            } else {
-                stored.insert(env, json!(text));
-            }
-        }
-        // The token of a server that is gone, or takes none any more.
-        stored.retain(|env, _| !is_token_env(env) || uses(&self.values.borrow(), env));
+        let stored = kept_keys(&before, keys, named, &self.values.borrow());
         if stored != before {
             crate::device::save_keys(&stored)?;
         }
@@ -2872,6 +2875,45 @@ fn uses(value: &Value, env: &str) -> bool {
     }
 }
 
+/// The variables that the MCP servers of `values` name for their tokens.
+#[cfg(any(target_os = "ios", test))]
+fn token_envs(values: &Value) -> Vec<String> {
+    let servers = values["mcp_servers"].as_array().into_iter().flatten();
+    servers
+        .filter_map(|server| server["authorization_env"].as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+/// What the keychain is to hold in place of `before`, once `values` are
+/// saved: with the keys `typed`, of which an empty one is taken out, and
+/// without the token of a server that is gone or takes none any more. Those
+/// are the names [`token_env`] makes and `named`, which the servers had
+/// before, unless something still names them.
+#[cfg(any(target_os = "ios", test))]
+fn kept_keys(
+    before: &Map<String, Value>,
+    typed: &[(String, String)],
+    named: &[String],
+    values: &Value,
+) -> Map<String, Value> {
+    // Providers read these without naming them.
+    const IMPLIED: &[&str] = &["OPENAI_API_KEY", "ANTHROPIC_API_KEY"];
+    let mut keys = before.clone();
+    for (env, text) in typed {
+        if text.is_empty() {
+            keys.remove(env);
+        } else {
+            keys.insert(env.clone(), json!(text));
+        }
+    }
+    keys.retain(|env, _| {
+        let token = is_token_env(env) || named.contains(env);
+        !token || IMPLIED.contains(&env.as_str()) || uses(values, env)
+    });
+    keys
+}
+
 /// The tokens `typed` for MCP servers, by index, under the variables that
 /// `values`, as they are saved, name for them. One that is not named any
 /// more, such as of a server that uses OAuth now, is left out.
@@ -3090,9 +3132,9 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 #[cfg(test)]
 mod tests {
     use super::{
-        applies, is_token_env, model_choices, model_off, settle_servers, target_key, token_env,
-        typed_tokens, uses, with_tool, without_index, without_item, without_provider, Removed,
-        ServerTools,
+        applies, is_token_env, kept_keys, model_choices, model_off, settle_servers, target_key,
+        token_env, token_envs, typed_tokens, uses, with_tool, without_index, without_item,
+        without_provider, Removed, ServerTools,
     };
     use serde_json::json;
 
@@ -3286,6 +3328,55 @@ mod tests {
             typed_tokens(&values, &typed),
             [("MCP_A_B_TOKEN".to_string(), "one".to_string())]
         );
+    }
+
+    #[test]
+    fn the_keychain_loses_only_the_tokens_no_server_takes_any_more() {
+        let text = |text: &str| text.to_string();
+        let before = json!({
+            "LAN_API_KEY": "lan", "OLD_API_KEY": "old", "OPENAI_API_KEY": "openai",
+            "MCP_DOCS_TOKEN": "docs", "MCP_GONE_TOKEN": "gone",
+            "GITHUB_TOKEN": "github", "SHARED_TOKEN": "shared",
+        });
+        let file = json!({"mcp_servers": [
+            {"label": "docs", "authorization_env": "MCP_DOCS_TOKEN"},
+            {"label": "gh", "authorization_env": "GITHUB_TOKEN"},
+            {"label": "shared", "authorization_env": "SHARED_TOKEN"},
+            {"label": "openai", "authorization_env": "OPENAI_API_KEY"},
+        ]});
+        let kept = |values: serde_json::Value, typed: &[(String, String)]| {
+            let named = token_envs(&file);
+            let before = before.as_object().unwrap();
+            let keys = kept_keys(before, typed, &named, &values);
+            let mut keys: Vec<_> = keys
+                .into_iter()
+                .map(|(env, key)| format!("{env}={}", key.as_str().unwrap()))
+                .collect();
+            keys.sort();
+            keys
+        };
+        // Cleared, removed, and turned to OAuth, but one is named elsewhere.
+        assert_eq!(
+            kept(
+                json!({"mcp_servers": [
+                    {"label": "docs", "authorization_env": "MCP_DOCS_TOKEN"},
+                    {"label": "gh", "oauth": true},
+                    {"label": "other", "url": "https://a.test/mcp?key=${SHARED_TOKEN}"},
+                ]}),
+                &[
+                    (text("MCP_DOCS_TOKEN"), text("new")),
+                    (text("OLD_API_KEY"), text("")),
+                ],
+            ),
+            [
+                "LAN_API_KEY=lan",
+                "MCP_DOCS_TOKEN=new",
+                "OPENAI_API_KEY=openai",
+                "SHARED_TOKEN=shared",
+            ]
+        );
+        // Nothing changed: only what no server named goes.
+        assert_eq!(kept(file.clone(), &[]).len(), 6);
     }
 
     #[test]
