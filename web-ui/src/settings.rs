@@ -1372,7 +1372,8 @@ impl Settings {
         }
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
-            let delete = ui.button(&format!("「{name}」を削除"))?;
+            let delete = ui.button("削除")?;
+            delete.set_accessible_label(Some(&format!("「{name}」を削除")));
             delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
             delete.on_click(remove);
             actions.append(&delete);

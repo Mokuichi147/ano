@@ -397,7 +397,8 @@ fn entry(this: &Rc<Editor>, character: &Value, options: &Value) -> naui::Result<
         None
     } else {
         let actions = ui.stack(Orientation::Horizontal)?;
-        let remove = ui.button(&format!("「{title}」を削除"))?;
+        let remove = ui.button("削除")?;
+        remove.set_accessible_label(Some(&format!("「{title}」を削除")));
         remove.set_tooltip(Some("保存すると削除されます"));
         actions.append(&remove);
         inner.append(&actions);
