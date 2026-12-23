@@ -162,6 +162,8 @@ pub fn settings(app: &Rc<App>) -> naui::Result<Stack> {
         app: Rc::clone(app),
         rows,
         editing: RefCell::new(Editing::None),
+        draft: RefCell::new(String::new()),
+        buttons: RefCell::new(Vec::new()),
         busy: Cell::new(false),
     });
     panel.render();
@@ -183,12 +185,18 @@ struct Panel {
     /// The devices, and what adds one.
     rows: Stack,
     editing: RefCell<Editing>,
+    /// The URL typed for a device to add, kept when the rows are made again.
+    draft: RefCell<String>,
+    /// Every button shown.
+    buttons: RefCell<Vec<Button>>,
+    /// A device is being saved or removed. No button works meanwhile.
     busy: Cell<bool>,
 }
 
 impl Panel {
     fn render(self: &Rc<Self>) {
         self.rows.clear();
+        self.buttons.borrow_mut().clear();
         let count = self.app.remotes().len();
         let rows = (0..count).map(|index| self.row(index));
         for row in rows.chain([self.adding()]) {
@@ -204,12 +212,25 @@ impl Panel {
         self.render();
     }
 
+    fn button(&self, text: &str) -> naui::Result<Button> {
+        let button = self.app.ui.button(text)?;
+        self.buttons.borrow_mut().push(button.clone());
+        Ok(button)
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.busy.set(busy);
+        for button in &*self.buttons.borrow() {
+            button.set_enabled(!busy);
+        }
+    }
+
     /// The button that adds a device, or the form it opened.
     fn adding(self: &Rc<Self>) -> naui::Result<Stack> {
         if *self.editing.borrow() == Editing::New {
             return self.form(None);
         }
-        let add = self.app.ui.button("デバイスを追加")?;
+        let add = self.button("デバイスを追加")?;
         add.set_icon(Some(ToolbarIcon::Add));
         let this = Rc::clone(self);
         add.on_click(move || this.edit(Editing::New));
@@ -239,12 +260,12 @@ impl Panel {
         about.set_sizing(Sizing::fill_width());
         about.append(&name);
         about.append(&note(&self.app, &url, TextColor::Secondary)?);
-        let change = ui.button("変更")?;
+        let change = self.button("変更")?;
         change.on_click({
             let (this, id) = (Rc::clone(self), place.id.clone());
             move || this.edit(Editing::Known(id.clone()))
         });
-        let remove = ui.button("削除")?;
+        let remove = self.button("削除")?;
         remove.set_role(ButtonRole::Destructive);
         remove.on_click({
             let this = Rc::clone(self);
@@ -322,14 +343,18 @@ impl Panel {
             } else {
                 "表示された URL"
             },
-            device.map_or("", |(_, url)| url),
+            &device.map_or_else(|| self.draft.borrow().clone(), |(_, url)| url.to_string()),
         )?;
+        if device.is_none() {
+            let this = Rc::clone(self);
+            url.on_change(move |text| *this.draft.borrow_mut() = text.to_string());
+        }
         url.set_placeholder("http://192.168.1.10:8787/?token=...");
         form.append(&url_row);
         let status = note(&self.app, "", TextColor::Secondary)?;
         status.set_selectable(true);
         status.set_visible(false);
-        let save = ui.button(if device.is_some() {
+        let save = self.button(if device.is_some() {
             "変更を保存"
         } else {
             "接続して追加"
@@ -338,18 +363,21 @@ impl Panel {
         let buttons = ui.stack(Orientation::Horizontal)?;
         buttons.set_spacing(10.0);
         buttons.append(&save);
-        let cancel = ui.button("キャンセル")?;
+        let cancel = self.button("キャンセル")?;
         cancel.on_click({
             let this = Rc::clone(self);
-            move || this.edit(Editing::None)
+            move || {
+                this.draft.borrow_mut().clear();
+                this.edit(Editing::None);
+            }
         });
         buttons.append(&cancel);
         form.append(&buttons);
         form.append(&status);
         let known = device.map(|(place, url)| (place.id.clone(), url.to_string()));
         save.on_click({
-            let (this, save) = (Rc::clone(self), save.clone());
-            move || this.save(known.clone(), &url, name.as_ref(), &save, &status)
+            let this = Rc::clone(self);
+            move || this.save(known.clone(), &url, name.as_ref(), &status)
         });
         self.framed(&form)
     }
@@ -361,17 +389,16 @@ impl Panel {
         known: Option<(String, String)>,
         url: &TextInput,
         name: Option<&TextInput>,
-        button: &Button,
         status: &Label,
     ) {
-        if url.text().trim().is_empty() || self.busy.replace(true) {
+        if url.text().trim().is_empty() || self.busy.get() {
             return;
         }
-        button.set_enabled(false);
+        self.set_busy(true);
         status.set_text("接続しています…");
         status.set_color(TextColor::Secondary);
         status.set_visible(true);
-        let (this, button, status) = (Rc::clone(self), button.clone(), status.clone());
+        let (this, status) = (Rc::clone(self), status.clone());
         let url = url.clone();
         let name = name.map(TextInput::text).unwrap_or_default();
         self.app.clone().spawn(async move {
@@ -387,11 +414,10 @@ impl Panel {
                 Some((id, _)) => api::put_detailed(&format!("/api/devices/{id}"), &body).await,
                 None => api::post_detailed("/api/devices", &body).await,
             };
-            this.busy.set(false);
-            button.set_enabled(true);
             match saved {
                 Ok(_) => {
                     this.app.clone().refresh_devices().await;
+                    this.draft.borrow_mut().clear();
                     this.edit(Editing::None);
                 }
                 Err((error, _)) => {
@@ -399,6 +425,7 @@ impl Panel {
                     status.set_color(TextColor::Danger);
                 }
             }
+            this.set_busy(false);
         });
     }
 
@@ -421,12 +448,14 @@ impl Panel {
                 return;
             }
             let (this, id) = (Rc::clone(&this), id.clone());
+            this.set_busy(true);
             this.app.clone().spawn(async move {
                 if let Err(error) = api::delete(&format!("/api/devices/{id}")).await {
                     this.app.tell("削除できませんでした", &error);
                 }
                 this.app.clone().refresh_devices().await;
                 this.render();
+                this.set_busy(false);
             });
         });
         dialog.open();

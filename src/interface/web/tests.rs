@@ -840,7 +840,7 @@ async fn the_server_needs_a_token_fit_for_urls_and_cookies() {
 
 #[test]
 fn the_printed_urls_need_the_token_only_from_other_machines() {
-    let message = |address: &str, token| startup_message(address.parse().unwrap(), token);
+    let message = |address: &str, token| startup_message(address.parse().unwrap(), None, token);
     assert_eq!(
         message("127.0.0.1:8787", Some("t")),
         "ano web UI: http://127.0.0.1:8787/"
@@ -848,6 +848,14 @@ fn the_printed_urls_need_the_token_only_from_other_machines() {
     assert_eq!(
         message("0.0.0.0:8787", Some("t")),
         "ano web UI: http://127.0.0.1:8787/\nFrom other machines: http://<this machine's address>:8787/?token=t"
+    );
+    assert_eq!(
+        startup_message(
+            "0.0.0.0:8787".parse().unwrap(),
+            Some("192.168.1.5".parse().unwrap()),
+            Some("t")
+        ),
+        "ano web UI: http://127.0.0.1:8787/\nFrom other machines: http://192.168.1.5:8787/?token=t"
     );
     assert_eq!(message("[::]:8787", None), "ano web UI: http://[::1]:8787/");
     assert_eq!(
