@@ -23,8 +23,8 @@ use crate::{
     app::{append_capped, append_capped_centered, App, PAGE_WIDTH},
 };
 use naui::{
-    Align, Button, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing, Stack,
-    TextColor, TextStyle,
+    Align, Button, ButtonRole, DialogButtons, DialogResponse, Label, Orientation, Padding, Sizing,
+    Stack, TextColor, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::{
@@ -275,6 +275,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     bar.set_align(Align::Center);
     bar.set_padding(Padding::symmetric(8.0, 16.0));
     let save = ui.button("保存")?;
+    save.set_role(ButtonRole::Primary);
     let restart = ui.button("再起動して反映")?;
     restart.set_tooltip(Some(
         "実行中のターンを止め、保存した設定で ano web を起動し直します",
@@ -1409,6 +1410,7 @@ impl Settings {
         if removable {
             let actions = ui.stack(Orientation::Horizontal)?;
             let delete = ui.button("削除")?;
+            delete.set_role(ButtonRole::Destructive);
             delete.set_accessible_label(Some(&format!("「{name}」を削除")));
             delete.set_tooltip(Some("保存すると設定ファイルから消えます"));
             delete.on_click(remove);
@@ -2558,6 +2560,7 @@ impl Settings {
         input.set_text(&text);
         input.set_sizing(Sizing::fill_width());
         let delete = ui.button("削除")?;
+        delete.set_role(ButtonRole::Destructive);
         delete.set_accessible_label(Some("認証トークンを削除"));
         delete.set_tooltip(Some("保存すると、この端末のキーチェーンから消えます"));
         delete.set_visible(env.is_some());
