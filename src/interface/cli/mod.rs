@@ -533,15 +533,9 @@ async fn web(
         workspace,
         user,
         token: match std::env::var(web::TOKEN_ENV) {
-            Ok(token) => Some(token),
-            Err(_) if args.no_auth => None,
-            Err(_) if args.new_token => Some(web::new_token()?),
-            // Without a place to keep one, a token for this run still works.
-            Err(_) => web::kept_token()
-                .inspect_err(|error| {
-                    eprintln!("ano web: the token changes at the next start: {error:#}")
-                })
-                .ok(),
+            Ok(token) => web::WebToken::Given(token),
+            Err(_) if args.new_token => web::WebToken::New,
+            Err(_) => web::WebToken::Kept,
         },
         authenticate: !args.no_auth,
         any_workspace: args.allow_any_workspace,

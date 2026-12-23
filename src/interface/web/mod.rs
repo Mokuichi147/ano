@@ -102,8 +102,8 @@ pub struct WebOptions {
     pub any_workspace: bool,
     /// The user whose policy and skills sessions use.
     pub user: String,
-    /// The token other machines present; `None` makes a new one.
-    pub token: Option<String>,
+    /// The token other machines present.
+    pub token: WebToken,
     /// Off, anyone who reaches the server may use it without the token.
     pub authenticate: bool,
     /// Where sessions are kept across restarts; `None` keeps them in memory
@@ -112,6 +112,18 @@ pub struct WebOptions {
     /// The config file the settings page reads and writes, whether or not
     /// it exists yet.
     pub config_path: PathBuf,
+}
+
+/// Where the token of [`WebOptions`] comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebToken {
+    /// This one, which is not kept.
+    Given(String),
+    /// The one kept across restarts, made at first.
+    Kept,
+    /// A new one that replaces the kept one once the server has started, so
+    /// that a failed start leaves the registered devices as they are.
+    New,
 }
 
 /// Why [`serve`] returned.
@@ -125,7 +137,6 @@ pub enum WebExit {
     Restart { token: Option<String> },
 }
 
-pub use access::{kept_token, new_token};
 pub use embedded::{EmbeddedOptions, EmbeddedWeb};
 pub use saved::default_sessions_dir;
 
@@ -288,9 +299,10 @@ pub async fn serve(
         .bind
         .parse()
         .with_context(|| format!("invalid address {}; use IP:PORT", options.bind))?;
+    let replace_kept = options.authenticate && options.token == WebToken::New;
     let token = match options.token {
         _ if !options.authenticate => None,
-        Some(token) => {
+        WebToken::Given(token) => {
             // The token goes into a URL and a cookie as it is.
             if token.is_empty()
                 || !token
@@ -301,7 +313,12 @@ pub async fn serve(
             }
             Some(token)
         }
-        None => Some(uuid::Uuid::new_v4().simple().to_string()),
+        // Without a place to keep one, a token for this run still works.
+        WebToken::Kept => Some(access::kept_token().unwrap_or_else(|error| {
+            eprintln!("warning: the token changes at the next start: {error:#}");
+            access::make_token()
+        })),
+        WebToken::New => Some(access::make_token()),
     };
     let listener = TcpListener::bind(address)
         .await
@@ -320,6 +337,9 @@ pub async fn serve(
             config_path: options.config_path,
         },
     )?;
+    if let (true, Some(token)) = (replace_kept, state.access.token()) {
+        access::keep_token(token)?;
+    }
     restore_sessions(&state).await;
     println!(
         "{}\nCtrl+C stops the server.",

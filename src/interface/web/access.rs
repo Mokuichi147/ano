@@ -20,14 +20,18 @@ const TOKEN_FILE: &str = "web-token";
 
 /// The token kept across restarts, made at first, so that the devices that
 /// registered this one go on.
-pub fn kept_token() -> Result<String> {
+pub(super) fn kept_token() -> Result<String> {
     token_in(token_directory()?.data_dir())
 }
 
-/// Replace the kept token (`ano web --new-token`), so that nobody who holds
-/// the old one is admitted after this.
-pub fn new_token() -> Result<String> {
-    make_token_in(token_directory()?.data_dir())
+/// Keep `token` instead of the kept one (`ano web --new-token`), so that
+/// nobody who holds the old one is admitted after this.
+pub(super) fn keep_token(token: &str) -> Result<()> {
+    keep_token_in(token_directory()?.data_dir(), token)
+}
+
+pub(super) fn make_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 fn token_directory() -> Result<directories::ProjectDirs> {
@@ -45,16 +49,17 @@ fn token_in(directory: &Path) -> Result<String> {
             return Err(error).with_context(|| format!("failed to read {}", path.display()))
         }
     }
-    make_token_in(directory)
+    let token = make_token();
+    keep_token_in(directory, &token)?;
+    Ok(token)
 }
 
-fn make_token_in(directory: &Path) -> Result<String> {
+fn keep_token_in(directory: &Path, token: &str) -> Result<()> {
     let path = directory.join(TOKEN_FILE);
     std::fs::create_dir_all(directory)
         .with_context(|| format!("failed to create {}", directory.display()))?;
-    let token = uuid::Uuid::new_v4().simple().to_string();
     atomic_write(&path, token.as_bytes(), private())?;
-    Ok(token)
+    Ok(())
 }
 
 pub(super) struct Access {
@@ -240,9 +245,8 @@ mod tests {
         let token = token_in(&directory).unwrap();
         assert_eq!(token.len(), 32);
         assert_eq!(token_in(&directory).unwrap(), token);
-        let replaced = make_token_in(&directory).unwrap();
-        assert_ne!(replaced, token);
-        assert_eq!(token_in(&directory).unwrap(), replaced);
+        keep_token_in(&directory, "replaced").unwrap();
+        assert_eq!(token_in(&directory).unwrap(), "replaced");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
