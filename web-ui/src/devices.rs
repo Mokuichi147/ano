@@ -7,7 +7,8 @@
 
 use crate::{api, app::App};
 use naui::{
-    Align, Button, Label, Orientation, Padding, Sizing, Stack, TextColor, TextInput, TextStyle,
+    Align, Button, ButtonRole, Label, Orientation, Padding, Sizing, Stack, TextColor, TextInput,
+    TextStyle, ToolbarIcon,
 };
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
@@ -141,7 +142,10 @@ impl Remote {
     }
 }
 
-/// The settings page's list of the devices, with a form to add one.
+/// What to run on a device to be added.
+const COMMAND: &str = "ano web --bind 0.0.0.0:8787 --keep-token --workspace 作業フォルダ";
+
+/// The settings page's list of the devices, which more are added to.
 pub fn settings(app: &Rc<App>) -> naui::Result<Stack> {
     let ui = &app.ui;
     let page = ui.stack(Orientation::Vertical)?;
@@ -150,18 +154,6 @@ pub fn settings(app: &Rc<App>) -> naui::Result<Stack> {
     let title = ui.label("デバイス")?;
     title.set_style(TextStyle::Subtitle);
     page.append(&title);
-    page.append(&note(
-        app,
-        "ほかのデバイスで動く ano に接続すると、そのデバイスのフォルダで作業できます。接続先のデバイスで次のように ano web を起動し、表示された URL のホスト名を、そのデバイスのアドレスに置き換えて登録します。変更はすぐに反映されます。",
-        TextColor::Secondary,
-    )?);
-    let command = note(
-        app,
-        "ano web --bind 0.0.0.0:8787 --keep-token --workspace 作業フォルダ",
-        TextColor::Secondary,
-    )?;
-    command.set_selectable(true);
-    page.append(&command);
     let rows = ui.stack(Orientation::Vertical)?;
     rows.set_spacing(10.0);
     rows.set_align(Align::Fill);
@@ -169,31 +161,61 @@ pub fn settings(app: &Rc<App>) -> naui::Result<Stack> {
     let panel = Rc::new(Panel {
         app: Rc::clone(app),
         rows,
-        editing: RefCell::new(None),
+        editing: RefCell::new(Editing::None),
         busy: Cell::new(false),
     });
     panel.render();
-    page.append(&Panel::form(&panel, None)?);
     Ok(page)
+}
+
+/// Whose form shows.
+#[derive(PartialEq)]
+enum Editing {
+    None,
+    /// Of a device to add.
+    New,
+    /// Of the one with this id.
+    Known(String),
 }
 
 struct Panel {
     app: Rc<App>,
+    /// The devices, and what adds one.
     rows: Stack,
-    /// The id of the device whose form shows.
-    editing: RefCell<Option<String>>,
+    editing: RefCell<Editing>,
     busy: Cell<bool>,
 }
 
 impl Panel {
     fn render(self: &Rc<Self>) {
         self.rows.clear();
-        for index in 0..self.app.remotes().len() {
-            match self.row(index) {
+        let count = self.app.remotes().len();
+        let rows = (0..count).map(|index| self.row(index));
+        for row in rows.chain([self.adding()]) {
+            match row {
                 Ok(row) => self.rows.append(&row),
                 Err(error) => crate::platform::log_error(&error.to_string()),
             }
         }
+    }
+
+    fn edit(self: &Rc<Self>, editing: Editing) {
+        *self.editing.borrow_mut() = editing;
+        self.render();
+    }
+
+    /// The button that adds a device, or the form it opened.
+    fn adding(self: &Rc<Self>) -> naui::Result<Stack> {
+        if *self.editing.borrow() == Editing::New {
+            return self.form(None);
+        }
+        let add = self.app.ui.button("デバイスを追加")?;
+        add.set_icon(Some(ToolbarIcon::Add));
+        let this = Rc::clone(self);
+        add.on_click(move || this.edit(Editing::New));
+        let row = self.app.ui.stack(Orientation::Horizontal)?;
+        row.append(&add);
+        Ok(row)
     }
 
     fn row(self: &Rc<Self>, index: usize) -> naui::Result<Stack> {
@@ -206,8 +228,8 @@ impl Panel {
                 remote.problem.clone(),
             )
         };
-        if self.editing.borrow().as_ref() == Some(&place.id) {
-            return Self::form(self, Some((&place, &url)));
+        if matches!(&*self.editing.borrow(), Editing::Known(id) if *id == place.id) {
+            return self.form(Some((&place, &url)));
         }
         let ui = &self.app.ui;
         let name = ui.label(place.name())?;
@@ -220,12 +242,10 @@ impl Panel {
         let change = ui.button("変更")?;
         change.on_click({
             let (this, id) = (Rc::clone(self), place.id.clone());
-            move || {
-                *this.editing.borrow_mut() = Some(id.clone());
-                this.render();
-            }
+            move || this.edit(Editing::Known(id.clone()))
         });
         let remove = ui.button("削除")?;
+        remove.set_role(ButtonRole::Destructive);
         remove.on_click({
             let this = Rc::clone(self);
             move || this.confirm_remove(&place)
@@ -252,13 +272,9 @@ impl Panel {
     }
 
     /// The form that changes `device` (with its URL), or adds one.
-    fn form(this: &Rc<Self>, device: Option<(&Place, &str)>) -> naui::Result<Stack> {
-        let ui = &this.app.ui;
-        let field = |label: &str, text: &str, placeholder: &str| -> naui::Result<_> {
-            let input = ui.text_input(text)?;
-            input.set_placeholder(placeholder);
-            input.set_sizing(Sizing::fill_width());
-            input.set_accessible_label(Some(label));
+    fn form(self: &Rc<Self>, device: Option<(&Place, &str)>) -> naui::Result<Stack> {
+        let ui = &self.app.ui;
+        let row = |label: &str| -> naui::Result<Stack> {
             let name = ui.label(label)?;
             name.set_color(TextColor::Secondary);
             name.set_sizing(Sizing::new().width(naui::Length::Fixed(210.0)));
@@ -268,20 +284,49 @@ impl Panel {
             row.set_sizing(Sizing::fill_width());
             row.set_breakpoint(Some(naui::Breakpoint::new(520.0, Orientation::Horizontal)));
             row.append(&name);
+            Ok(row)
+        };
+        let field = |label: &str, text: &str| -> naui::Result<_> {
+            let input = ui.text_input(text)?;
+            input.set_sizing(Sizing::fill_width());
+            input.set_accessible_label(Some(label));
+            let row = row(label)?;
             row.append(&input);
             Ok((row, input))
         };
+        let form = ui.stack(Orientation::Vertical)?;
+        form.set_spacing(8.0);
+        form.set_padding(Padding::all(10.0));
+        form.set_align(Align::Fill);
+        let name = match device {
+            Some((place, _)) => {
+                let (row, name) = field("名前", place.name())?;
+                form.append(&row);
+                Some(name)
+            }
+            // It goes by what it calls itself until it is given another.
+            None => {
+                let command = ui.label(COMMAND)?;
+                command.set_wrap(true);
+                command.set_selectable(true);
+                command.set_sizing(Sizing::fill_width());
+                let row = row("追加するデバイスで実行")?;
+                row.append(&command);
+                form.append(&row);
+                None
+            }
+        };
         let (url_row, url) = field(
-            "URL",
+            if device.is_some() {
+                "URL"
+            } else {
+                "表示された URL"
+            },
             device.map_or("", |(_, url)| url),
-            "http://192.168.1.10:8787/?token=...",
         )?;
-        let (name_row, name) = field(
-            "名前",
-            device.map_or("", |(place, _)| place.name()),
-            "省略すると、接続先が名乗る名前",
-        )?;
-        let status = note(&this.app, "", TextColor::Secondary)?;
+        url.set_placeholder("http://192.168.1.10:8787/?token=...");
+        form.append(&url_row);
+        let status = note(&self.app, "", TextColor::Secondary)?;
         status.set_selectable(true);
         status.set_visible(false);
         let save = ui.button(if device.is_some() {
@@ -289,32 +334,24 @@ impl Panel {
         } else {
             "接続して追加"
         })?;
+        save.set_role(ButtonRole::Primary);
         let buttons = ui.stack(Orientation::Horizontal)?;
         buttons.set_spacing(10.0);
         buttons.append(&save);
-        if device.is_some() {
-            let cancel = ui.button("キャンセル")?;
-            let this = Rc::clone(this);
-            cancel.on_click(move || {
-                this.editing.borrow_mut().take();
-                this.render();
-            });
-            buttons.append(&cancel);
-        }
-        let form = ui.stack(Orientation::Vertical)?;
-        form.set_spacing(8.0);
-        form.set_padding(Padding::all(10.0));
-        form.set_align(Align::Fill);
-        form.append(&url_row);
-        form.append(&name_row);
+        let cancel = ui.button("キャンセル")?;
+        cancel.on_click({
+            let this = Rc::clone(self);
+            move || this.edit(Editing::None)
+        });
+        buttons.append(&cancel);
         form.append(&buttons);
         form.append(&status);
         let known = device.map(|(place, url)| (place.id.clone(), url.to_string()));
         save.on_click({
-            let (this, save) = (Rc::clone(this), save.clone());
-            move || this.save(known.clone(), &url, &name, &save, &status)
+            let (this, save) = (Rc::clone(self), save.clone());
+            move || this.save(known.clone(), &url, name.as_ref(), &save, &status)
         });
-        this.framed(&form)
+        self.framed(&form)
     }
 
     /// Register the device, or change the one `known` by its id and URL: the
@@ -323,7 +360,7 @@ impl Panel {
         self: &Rc<Self>,
         known: Option<(String, String)>,
         url: &TextInput,
-        name: &TextInput,
+        name: Option<&TextInput>,
         button: &Button,
         status: &Label,
     ) {
@@ -335,9 +372,10 @@ impl Panel {
         status.set_color(TextColor::Secondary);
         status.set_visible(true);
         let (this, button, status) = (Rc::clone(self), button.clone(), status.clone());
-        let (url, name) = (url.clone(), name.clone());
+        let url = url.clone();
+        let name = name.map(TextInput::text).unwrap_or_default();
         self.app.clone().spawn(async move {
-            let mut body = json!({"name": name.text()});
+            let mut body = json!({"name": name});
             // One that is off can be called something else, too.
             if known
                 .as_ref()
@@ -352,17 +390,9 @@ impl Panel {
             this.busy.set(false);
             button.set_enabled(true);
             match saved {
-                Ok(device) => {
-                    if known.is_some() {
-                        this.editing.borrow_mut().take();
-                    } else {
-                        url.set_text("");
-                        name.set_text("");
-                        let name = device["name"].as_str().unwrap_or_default();
-                        status.set_text(&format!("{name} を追加しました"));
-                    }
+                Ok(_) => {
                     this.app.clone().refresh_devices().await;
-                    this.render();
+                    this.edit(Editing::None);
                 }
                 Err((error, _)) => {
                     status.set_text(&error);
