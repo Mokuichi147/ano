@@ -18,12 +18,21 @@ use std::{
 /// The file of the token kept across restarts, in the OS data directory.
 const TOKEN_FILE: &str = "web-token";
 
-/// The token kept across restarts (`ano web --keep-token`), made at first,
-/// so that the devices that registered this one go on.
+/// The token kept across restarts, made at first, so that the devices that
+/// registered this one go on.
 pub fn kept_token() -> Result<String> {
-    let directory = directories::ProjectDirs::from("", "", "ano")
-        .context("cannot find the OS data directory to keep the token in; set ANO_WEB_TOKEN")?;
-    token_in(directory.data_dir())
+    token_in(token_directory()?.data_dir())
+}
+
+/// Replace the kept token (`ano web --new-token`), so that nobody who holds
+/// the old one is admitted after this.
+pub fn new_token() -> Result<String> {
+    make_token_in(token_directory()?.data_dir())
+}
+
+fn token_directory() -> Result<directories::ProjectDirs> {
+    directories::ProjectDirs::from("", "", "ano")
+        .context("cannot find the OS data directory to keep the token in; set ANO_WEB_TOKEN")
 }
 
 fn token_in(directory: &Path) -> Result<String> {
@@ -36,6 +45,11 @@ fn token_in(directory: &Path) -> Result<String> {
             return Err(error).with_context(|| format!("failed to read {}", path.display()))
         }
     }
+    make_token_in(directory)
+}
+
+fn make_token_in(directory: &Path) -> Result<String> {
+    let path = directory.join(TOKEN_FILE);
     std::fs::create_dir_all(directory)
         .with_context(|| format!("failed to create {}", directory.display()))?;
     let token = uuid::Uuid::new_v4().simple().to_string();
@@ -226,6 +240,9 @@ mod tests {
         let token = token_in(&directory).unwrap();
         assert_eq!(token.len(), 32);
         assert_eq!(token_in(&directory).unwrap(), token);
+        let replaced = make_token_in(&directory).unwrap();
+        assert_ne!(replaced, token);
+        assert_eq!(token_in(&directory).unwrap(), replaced);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

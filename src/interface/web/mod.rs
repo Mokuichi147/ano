@@ -125,7 +125,7 @@ pub enum WebExit {
     Restart { token: Option<String> },
 }
 
-pub use access::kept_token;
+pub use access::{kept_token, new_token};
 pub use embedded::{EmbeddedOptions, EmbeddedWeb};
 pub use saved::default_sessions_dir;
 

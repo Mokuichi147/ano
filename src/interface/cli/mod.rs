@@ -313,9 +313,9 @@ struct WebArgs {
     #[arg(
         long,
         conflicts_with = "no_auth",
-        help = "Keep the token across restarts (in the OS data directory), so that other devices stay registered; ANO_WEB_TOKEN sets one instead"
+        help = "Replace the token kept across restarts (in the OS data directory), so that other devices must be registered again; ANO_WEB_TOKEN, when set, is used instead"
     )]
-    keep_token: bool,
+    new_token: bool,
 
     #[arg(
         long,
@@ -534,8 +534,14 @@ async fn web(
         user,
         token: match std::env::var(web::TOKEN_ENV) {
             Ok(token) => Some(token),
-            Err(_) if args.keep_token => Some(web::kept_token()?),
-            Err(_) => None,
+            Err(_) if args.no_auth => None,
+            Err(_) if args.new_token => Some(web::new_token()?),
+            // Without a place to keep one, a token for this run still works.
+            Err(_) => web::kept_token()
+                .inspect_err(|error| {
+                    eprintln!("ano web: the token changes at the next start: {error:#}")
+                })
+                .ok(),
         },
         authenticate: !args.no_auth,
         any_workspace: args.allow_any_workspace,
