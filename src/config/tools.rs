@@ -90,7 +90,7 @@ pub const BUILT_IN: &[ToolGroup] = &[
             tool("git_diff", "まだコミットしていない変更を見る"),
             tool(
                 "review_changes",
-                "変更を別のエージェントにレビューさせる。オフにすると git_commit_push も使えません",
+                "変更を別のエージェントにレビューさせる。オフにすると、コミットと push もできません",
             ),
             tool(
                 "git_commit_push",

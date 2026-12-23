@@ -797,7 +797,7 @@ impl Speech {
         let character = state["character_voice"].as_str().unwrap_or_default();
         self.character_voice.set_visible(!character.is_empty());
         self.character_voice.set_text(&format!(
-            "いまはキャラクターの声「{character}」で読み上げます。キャラクターのページで変えられます。"
+            "いまはキャラクターの声「{character}」で読み上げます"
         ));
 
         let instructions = state["instructions"].as_str().unwrap_or_default();

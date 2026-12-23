@@ -598,6 +598,10 @@ impl Settings {
             toggle.set_enabled(self.has_needs(key));
             toggle.set_tooltip(field["help"].as_str());
             inner.append(&toggle);
+            // Why it cannot be turned on.
+            if let Some(help) = field["help"].as_str().filter(|_| !self.has_needs(key)) {
+                inner.append(&self.under_checkbox(help, TextColor::Secondary)?);
+            }
         }
 
         // While the feature is off its tools show what they go back to, and
@@ -606,22 +610,38 @@ impl Settings {
         let disabled = self.disabled_tools();
         for tool in group["tools"].as_array().into_iter().flatten() {
             let name = tool["name"].as_str().unwrap_or_default().to_string();
-            // Called by what it does. Its name, as the file has it, and what
-            // else there is to say are in the tooltip.
+            // Called by what it does, with its name, as the file has it, in
+            // the tooltip. What else stops without it shows while it is off.
             let description = tool["description"].as_str().unwrap_or(&name);
-            let (does, more) = description.split_once('。').unwrap_or((description, ""));
+            let (does, without) = description.split_once('。').unwrap_or((description, ""));
             let toggle = ui.checkbox(does)?;
-            toggle.set_tooltip(Some(format!("{name}\n{more}").trim_end()));
-            toggle.set_checked(!disabled.contains(&name));
+            let on = !disabled.contains(&name);
+            toggle.set_tooltip(Some(&name));
+            toggle.set_checked(on);
             toggle.set_enabled(usable);
+            let item = ui.stack(Orientation::Vertical)?;
+            item.set_spacing(2.0);
+            item.set_align(Align::Fill);
+            item.append(&toggle);
+            let without = if without.is_empty() {
+                None
+            } else {
+                let note = self.under_checkbox(without, TextColor::Warning)?;
+                note.set_visible(!on);
+                item.append(&note);
+                Some(note)
+            };
             toggle.on_toggle({
                 let this = Rc::clone(self);
                 move |on| {
+                    if let Some(note) = &without {
+                        note.set_visible(!on);
+                    }
                     let names = with_tool(&this.disabled_tools(), &name, on);
                     this.set(&disabled_path(), names.map(|names| json!(names)));
                 }
             });
-            inner.append(&toggle);
+            inner.append(&item);
         }
 
         // Where the feature keeps its files, and what it needs to work,
@@ -1431,10 +1451,7 @@ impl Settings {
         defaults: &Path,
     ) -> naui::Result<()> {
         let ui = &self.app.ui;
-        let misplaced = self.note(
-            "引数は「引数」に1行に1つずつ書いてください",
-            TextColor::Warning,
-        )?;
+        let misplaced = self.note("", TextColor::Warning)?;
         let mut target = None;
         #[cfg(target_os = "ios")]
         let mut token = None;
@@ -1518,11 +1535,18 @@ impl Settings {
                         applies(key, &server)
                     });
                 }
-                let spaced = server["args"].is_null()
-                    && server["command"]
-                        .as_str()
-                        .is_some_and(|command| command.trim().contains(char::is_whitespace));
-                misplaced.set_visible(Connection::of(&server) == Connection::Command && spaced);
+                let command = server["command"].as_str().unwrap_or_default().trim();
+                let problem = if Connection::of(&server) != Connection::Command {
+                    ""
+                } else if like_url(command) {
+                    "URL は http:// か https:// から書いてください"
+                } else if server["args"].is_null() && command.contains(char::is_whitespace) {
+                    "引数は「引数」に1行に1つずつ書いてください"
+                } else {
+                    ""
+                };
+                misplaced.set_text(problem);
+                misplaced.set_visible(!problem.is_empty());
             }
         });
         update();
@@ -2816,6 +2840,22 @@ fn target_key(target: &str) -> &'static str {
     }
 }
 
+/// Whether `command` is more likely a URL without its scheme: it starts with
+/// a host and a port, or with a domain and a path.
+fn like_url(command: &str) -> bool {
+    let (host, path) = match command.split_once('/') {
+        Some((host, _)) => (host, true),
+        None => (command, false),
+    };
+    if host.contains(char::is_whitespace) {
+        return false;
+    }
+    match host.rsplit_once(':') {
+        Some((name, port)) => !name.is_empty() && port.parse::<u16>().is_ok(),
+        None => path && host.trim_start_matches('.').contains('.'),
+    }
+}
+
 /// Whether `key` means anything to an MCP server as `server` sets it up. The
 /// page shows only those keys, and leaves the others out of the file.
 fn applies(key: &str, server: &Value) -> bool {
@@ -3150,11 +3190,34 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 #[cfg(test)]
 mod tests {
     use super::{
-        applies, is_token_env, kept_keys, model_choices, model_off, settle_servers, target_key,
-        token_env, token_envs, typed_tokens, uses, with_tool, without_index, without_item,
-        without_provider, Removed, ServerTools,
+        applies, is_token_env, kept_keys, like_url, model_choices, model_off, settle_servers,
+        target_key, token_env, token_envs, typed_tokens, uses, with_tool, without_index,
+        without_item, without_provider, Removed, ServerTools,
     };
     use serde_json::json;
+
+    #[test]
+    fn a_url_without_its_scheme_is_told_from_a_command() {
+        for url in [
+            "localhost:3000/mcp",
+            "192.168.1.5:80",
+            "mcp.example.com/sse",
+        ] {
+            assert!(like_url(url), "{url}");
+        }
+        for command in [
+            "npx",
+            "/usr/bin/python3.12",
+            "./server.py",
+            "../bin/server.sh",
+            "C:\\tools\\mcp.exe",
+            "python3.12",
+            "npx -y a.b/c",
+            "",
+        ] {
+            assert!(!like_url(command), "{command}");
+        }
+    }
 
     #[test]
     fn a_provider_taken_off_the_page_takes_its_models_along() {
