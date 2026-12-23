@@ -143,7 +143,7 @@ impl Remote {
 }
 
 /// What to run on a device to be added.
-const COMMAND: &str = "ano web --bind 0.0.0.0:8787 --keep-token --workspace 作業フォルダ";
+const COMMAND: &str = "ano web --bind 0.0.0.0:8787 --workspace 作業フォルダ";
 
 /// The settings page's list of the devices, which more are added to.
 pub fn settings(app: &Rc<App>) -> naui::Result<Stack> {

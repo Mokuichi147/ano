@@ -33,7 +33,7 @@ iPhone・iPad と macOS で動作を確かめています。Windows と Linux �
 1. 作業するデバイスで、作業するフォルダを含むフォルダを指定して起動します。
 
    ```sh
-   ano web --bind 0.0.0.0:8787 --keep-token --workspace ~/src
+   ano web --bind 0.0.0.0:8787 --workspace ~/src
    ```
 
 2. 「From other machines」に表示された `http://192.168.1.10:8787/?token=...` のような URL を、アプリの設定の「デバイスを追加」に貼り、「接続して追加」を押します。
