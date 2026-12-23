@@ -8,7 +8,7 @@ use crate::{
     api,
     app::{App, Entry, Message},
 };
-use naui::{Align, Label, Orientation, Padding, Stack, TextColor, TextStyle};
+use naui::{Align, ButtonRole, Label, Orientation, Padding, Stack, TextColor, TextStyle};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -244,6 +244,7 @@ fn feed_item(app: &Rc<App>, item: &Value) -> naui::Result<Stack> {
     let id = item["id"].as_str().unwrap_or_default().to_string();
     if let Some(action) = item["action"].as_str() {
         let run = ui.button("やってみる")?;
+        run.set_role(ButtonRole::Primary);
         run.set_tooltip(Some(action));
         let (app, id, action) = (Rc::clone(app), id.clone(), action.to_string());
         run.on_click(move || carry_out(&app, &id, &action));

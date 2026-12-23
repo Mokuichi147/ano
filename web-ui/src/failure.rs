@@ -2,7 +2,7 @@
 //! a way to start it again without the config file.
 
 use crate::{app::App, host};
-use naui::{Align, Orientation, Padding, Stack, TextColor, TextStyle};
+use naui::{Align, ButtonRole, Orientation, Padding, Stack, TextColor, TextStyle};
 use std::rc::Rc;
 
 /// The page shown when ano cannot start or answer, as with a config file
@@ -26,6 +26,7 @@ pub fn show_failure(app: &Rc<App>, error: &str) {
         let buttons = ui.flow()?;
         buttons.set_spacing(8.0, 8.0);
         let again = ui.button("もう一度")?;
+        again.set_role(ButtonRole::Primary);
         let aside = ui.button("設定ファイルを退避して起動し直す")?;
         buttons.append(&again);
         buttons.append(&aside);

@@ -9,9 +9,9 @@ use crate::{
     timeline::{self, one_line, pretty},
 };
 use naui::{
-    Align, Button, DialogButtons, DialogResponse, EventResponse, Expander, GridCell, Key, KeyEvent,
-    Label, Orientation, Padding, Scroll, ScrollPolicy, Sizing, Stack, TextArea, TextColor,
-    TextStyle, Timer, Track, Widget,
+    Align, Button, ButtonRole, DialogButtons, DialogResponse, EventResponse, Expander, GridCell,
+    Key, KeyEvent, Label, Orientation, Padding, Scroll, ScrollPolicy, Sizing, Stack, TextArea,
+    TextColor, TextStyle, Timer, Track, Widget,
 };
 use serde_json::{json, Value};
 use std::{
@@ -216,6 +216,8 @@ impl Chat {
         choices.append(&preset);
         choices.append(&folder);
         let stop = icon_button(app, naui::ToolbarIcon::Stop, "停止")?;
+        // It cuts the turn off, and stands beside the send button.
+        stop.set_role(ButtonRole::Destructive);
         stop.set_tooltip(Some(
             "実行中のターンを止めます（入力欄で Esc でも止まります）",
         ));
@@ -1452,6 +1454,7 @@ impl Chat {
             let buttons = app.ui.stack(Orientation::Horizontal)?;
             buttons.set_spacing(8.0);
             let allow = app.ui.button("許可")?;
+            allow.set_role(ButtonRole::Primary);
             let deny = app.ui.button("拒否")?;
             for (button, approved) in [(&allow, true), (&deny, false)] {
                 let weak = Rc::downgrade(self);
@@ -1872,6 +1875,7 @@ pub fn composer(
     });
     prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
     let send = icon_button(app, naui::ToolbarIcon::Send, "送信")?;
+    send.set_role(ButtonRole::Primary);
     send.set_tooltip(Some(if platform::IOS {
         "送信します"
     } else {

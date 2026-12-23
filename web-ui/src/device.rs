@@ -10,8 +10,8 @@ use crate::{
     host::{self, Subscription},
 };
 use naui::{
-    Align, Button, Checkbox, ComboBox, Label, Orientation, Padding, PasswordInput, ProgressBar,
-    Sizing, Slider, Stack, TextColor, TextInput, TextStyle,
+    Align, Button, ButtonRole, Checkbox, ComboBox, Label, Orientation, Padding, PasswordInput,
+    ProgressBar, Sizing, Slider, Stack, TextColor, TextInput, TextStyle,
 };
 use serde_json::{json, Value};
 use std::{
@@ -306,6 +306,7 @@ fn connection(app: &Rc<App>, settings: &Value) -> naui::Result<naui::Group> {
     let buttons = ui.flow()?;
     buttons.set_spacing(8.0, 8.0);
     let save = ui.button("保存して使い始める")?;
+    save.set_role(ButtonRole::Primary);
     let fetch = ui.button("接続してモデルの一覧を取得")?;
     buttons.append(&save);
     buttons.append(&fetch);
@@ -620,6 +621,7 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
         "音声はこの端末の中で合成します。約 1.5 GB の通信と空き容量が必要です",
     ));
     let cancel = ui.button("中止")?;
+    cancel.set_role(ButtonRole::Destructive);
     model_buttons.append(&prepare);
     model_buttons.append(&cancel);
     let automatic = ui.checkbox("返答を自動で読み上げる")?;

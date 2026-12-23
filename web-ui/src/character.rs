@@ -8,8 +8,8 @@
 
 use crate::{api, app::App};
 use naui::{
-    Align, ComboBox, Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextInput,
-    TextStyle,
+    Align, ButtonRole, ComboBox, Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor,
+    TextInput, TextStyle,
 };
 use serde_json::{json, Map, Value};
 use std::{
@@ -398,6 +398,7 @@ fn entry(this: &Rc<Editor>, character: &Value, options: &Value) -> naui::Result<
     } else {
         let actions = ui.stack(Orientation::Horizontal)?;
         let remove = ui.button("削除")?;
+        remove.set_role(ButtonRole::Destructive);
         remove.set_accessible_label(Some(&format!("「{title}」を削除")));
         remove.set_tooltip(Some("保存すると削除されます"));
         actions.append(&remove);
