@@ -4,6 +4,7 @@
 use crate::{
     api,
     app::App,
+    devices::{session_path, Place},
     events::EventStream,
     platform,
     timeline::{self, one_line, pretty},
@@ -27,7 +28,7 @@ const FOLLOW_DISTANCE: f64 = 120.0;
 
 pub struct Chat {
     app: Weak<App>,
-    id: String,
+    path: String,
     view: Stack,
     /// The preset the conversation continues with, under the composer.
     preset: naui::ComboBox,
@@ -94,6 +95,12 @@ pub struct Chat {
     replies: RefCell<Vec<Reply>>,
     /// Going back or branching off is under way.
     changing: Cell<bool>,
+    /// Where the session runs.
+    place: Place,
+    /// Says that the device it runs on cannot be reached, in its box.
+    lost: (Stack, Label),
+    /// Its preset when it was opened.
+    opened_with: String,
     /// The name of the character the conversation is with, over each of
     /// its replies; `None` when there are no characters.
     speaker: Option<String>,
@@ -157,7 +164,7 @@ impl Chat {
         carried: Option<&Carried>,
     ) -> naui::Result<Rc<Self>> {
         let ui = &app.ui;
-        let id = status["id"].as_str().unwrap_or_default().to_string();
+        let place = Place::of(status);
 
         let timeline = ui.stack(Orientation::Vertical)?;
         timeline.set_spacing(10.0);
@@ -230,6 +237,22 @@ impl Chat {
         main.set_align(Align::Fill);
         main.append(&scroll);
         main.append(&ui.separator(Orientation::Horizontal)?);
+        // Over the composer, wherever the reader is in the conversation.
+        let lost = ui.label("")?;
+        lost.set_color(TextColor::Danger);
+        lost.set_wrap(true);
+        let lost_box = ui.stack(Orientation::Vertical)?;
+        lost_box.set_align(Align::Fill);
+        lost_box.set_padding(Padding {
+            top: 12.0,
+            bottom: 0.0,
+            start: SIDE,
+            end: SIDE,
+        });
+        lost_box.append(&lost);
+        lost_box.set_visible(false);
+        main.append(&lost_box);
+        let lost = (lost_box, lost);
         main.append(&composer);
         main.append(&choices);
 
@@ -268,7 +291,7 @@ impl Chat {
 
         let chat = Rc::new(Self {
             app: Rc::downgrade(app),
-            id,
+            path: session_path(status),
             view,
             scroll,
             timeline,
@@ -306,15 +329,27 @@ impl Chat {
             turns: RefCell::new(Vec::new()),
             replies: RefCell::new(Vec::new()),
             changing: Cell::new(false),
-            speaker: crate::character::name_of(
-                &app.home_value(),
-                status["character"].as_str().unwrap_or_default(),
-            ),
+            // The characters of another device are not known here.
+            speaker: place
+                .is_here()
+                .then(|| {
+                    crate::character::name_of(
+                        &app.home_value(),
+                        status["character"].as_str().unwrap_or_default(),
+                    )
+                })
+                .flatten(),
+            place,
+            lost,
+            opened_with: status["preset"]
+                .as_str()
+                .unwrap_or(DEFAULT_PRESET)
+                .to_string(),
         });
         chat.render_plan(&status["plan"]);
         chat.usage.set_text(&timeline::usage(&status["usage"]));
         chat.set_running(status["running"] == true);
-        chat.fill_presets(status["preset"].as_str().unwrap_or(DEFAULT_PRESET));
+        chat.fill_presets();
 
         let weak = Rc::downgrade(&chat);
         send.on_click({
@@ -365,7 +400,7 @@ impl Chat {
         }
         let stream = EventStream::open(
             &app.ui.tasks(),
-            &chat.id,
+            &chat.path,
             {
                 let weak = weak.clone();
                 move |event| {
@@ -375,10 +410,11 @@ impl Chat {
                 }
             },
             {
-                let app = chat.app.clone();
+                let (app, path) = (chat.app.clone(), chat.path.clone());
                 move || {
                     // The session or the server is gone: show what is there now.
                     if let Some(app) = app.upgrade() {
+                        app.forget_session(&path);
                         let resumed = Rc::clone(&app);
                         app.spawn(async move { resumed.resume().await });
                     }
@@ -413,8 +449,9 @@ impl Chat {
         self.prompt.request_focus();
     }
 
-    pub fn id(&self) -> &str {
-        &self.id
+    /// The session's path in the API, which tells it apart from all others.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     /// A turn runs, or its message is on the way.
@@ -447,16 +484,16 @@ impl Chat {
         self.prompt.set_text(text);
     }
 
-    /// Fill the preset choice with what the server offers, selecting
-    /// `current`, and switch presets as the user chooses.
-    fn fill_presets(self: &Rc<Self>, current: &str) {
+    /// Fill the preset choice with what the server offers, selecting the
+    /// session's, and switch presets as the user chooses.
+    fn fill_presets(self: &Rc<Self>) {
         let Some(app) = self.app.upgrade() else {
             return;
         };
         let weak = Rc::downgrade(self);
-        let current = current.to_string();
+        let (current, place) = (self.opened_with.clone(), self.place.clone());
         app.clone().spawn(async move {
-            let Ok(options) = app.options().await else {
+            let Ok(options) = app.options_of(&place).await else {
                 return;
             };
             let Some(chat) = weak.upgrade() else {
@@ -493,10 +530,11 @@ impl Chat {
         self.preset.set_enabled(false);
         let chat = Rc::clone(self);
         app.clone().spawn(async move {
-            let path = format!("/api/sessions/{}/preset", chat.id);
+            let path = format!("{}/preset", chat.path);
             match api::post(&path, &json!({ "preset": name })).await {
                 Ok(status) => {
-                    app.remember_preset(&name);
+                    let status = chat.place.mark(status);
+                    app.remember_preset(&chat.place, &name);
                     chat.info_box.clear();
                     if let Ok(grid) = info(&app, &status) {
                         chat.info_box.append(&grid);
@@ -504,7 +542,7 @@ impl Chat {
                 }
                 Err(error) => {
                     // Show the preset the conversation still has.
-                    if let Ok(status) = api::get(&format!("/api/sessions/{}", chat.id)).await {
+                    if let Ok(status) = api::get(&chat.path).await {
                         let current = status["preset"].as_str().unwrap_or(DEFAULT_PRESET);
                         if let Some(index) = preset_names(&options)
                             .iter()
@@ -564,7 +602,7 @@ impl Chat {
         self.enable_changes();
         let chat = Rc::clone(self);
         app.spawn(async move {
-            let path = format!("/api/sessions/{}/messages", chat.id);
+            let path = format!("{}/messages", chat.path);
             loop {
                 let next = chat.outbox.borrow_mut().pop_front();
                 let Some((text, spoken)) = next else { break };
@@ -667,14 +705,14 @@ impl Chat {
         self.stop_speaking();
         let chat = Rc::clone(self);
         app.spawn(async move {
-            let path = format!("/api/sessions/{}/cancel", chat.id);
+            let path = format!("{}/cancel", chat.path);
             match api::post(&path, &Value::Null).await {
                 Ok(reply) if reply["cancelled"] == true => {}
                 // The turn had already ended, and its `turn_finished` may
                 // not have come yet: take the state from the server.
                 Ok(_) => {
                     chat.cancelling.set(false);
-                    if let Ok(status) = api::get(&format!("/api/sessions/{}", chat.id)).await {
+                    if let Ok(status) = api::get(&chat.path).await {
                         chat.set_running(status["running"] == true);
                     }
                 }
@@ -871,7 +909,22 @@ impl Chat {
                 // The events that would settle a sent message may be among
                 // those dropped.
                 let truncated = event["truncated"] == true;
-                self.awaited_after.set(if truncated { 0 } else { awaited });
+                let progress = &event["progress"];
+                let connected = progress.is_object();
+                self.awaited_after
+                    .set(if truncated || connected { 0 } else { awaited });
+                // Connected again, maybe to a server that was restarted and
+                // ended the turn: how it is now, which the events that follow
+                // lead to.
+                if connected {
+                    let running = progress["running"] == true;
+                    if !running {
+                        self.stop_speaking();
+                    }
+                    self.set_running(running);
+                    self.render_plan(&progress["plan"]);
+                    self.usage.set_text(&timeline::usage(&progress["usage"]));
+                }
                 if truncated {
                     self.notice(
                         "古いイベントは保持の上限を超えたため表示されません。",
@@ -899,9 +952,31 @@ impl Chat {
                 event["approved"] == true,
             ),
             "turn_finished" => self.finish_turn(event),
+            // The device it runs on cannot be reached from this one, or can
+            // be again. The session itself goes on there.
+            "device_unreachable" => {
+                self.lost.1.set_text(&format!(
+                    "{} に接続できません。つながると、続きを表示します。",
+                    self.place.name()
+                ));
+                let error = event["error"].as_str();
+                self.lost.1.set_tooltip(error);
+                self.lost.0.set_visible(true);
+                app.note_reach(&self.place, Some(error.unwrap_or_default()));
+            }
+            "device_reachable" => {
+                app.note_reach(&self.place, None);
+                if self.lost.0.is_visible() {
+                    self.lost.0.set_visible(false);
+                    if self.options.borrow().is_none() {
+                        self.fill_presets();
+                    }
+                }
+            }
             "closed" => {
                 // Replacing the view drops this stream, which must not
                 // happen inside its own callback.
+                app.forget_session(&self.path);
                 let app = Rc::clone(&app);
                 app.clone().spawn(async move { app.resume().await });
             }
@@ -1213,7 +1288,7 @@ impl Chat {
         }
         let chat = Rc::clone(self);
         app.clone().spawn(async move {
-            let path = format!("/api/sessions/{}/rewind", chat.id);
+            let path = format!("{}/rewind", chat.path);
             let body = json!({ "turn": turn, "resend": resend, "spoken": spoken });
             match api::post(&path, &body).await {
                 Ok(_) if resend => {}
@@ -1221,14 +1296,14 @@ impl Chat {
                     let text = reply["text"].as_str().unwrap_or_default();
                     // The user may have gone elsewhere meanwhile, or come
                     // back since.
-                    match app.chat().filter(|shown| shown.id == chat.id) {
+                    match app.chat().filter(|shown| shown.path == chat.path) {
                         Some(shown) => {
                             shown.put_before(text);
                             if !platform::IOS {
                                 shown.focus();
                             }
                         }
-                        None => app.keep_draft(&chat.id, text),
+                        None => app.keep_draft(&chat.path, text),
                     }
                 }
                 Err(error) => {
@@ -1258,7 +1333,7 @@ impl Chat {
         self.enable_changes();
         let chat = Rc::clone(self);
         app.clone().spawn(async move {
-            let path = format!("/api/sessions/{}/fork", chat.id);
+            let path = format!("{}/fork", chat.path);
             let forked = api::post(&path, &json!({ "before": before })).await;
             chat.changing.set(false);
             chat.enable_changes();
@@ -1269,7 +1344,7 @@ impl Chat {
                 }
                 Ok(reply) => {
                     let typed = chat.prompt.text();
-                    app.open_session(&reply["session"]);
+                    app.open_session(&chat.place.mark(reply["session"].clone()));
                     if let Some(opened) = app.chat() {
                         opened.put_before(&typed);
                     }
@@ -1491,7 +1566,7 @@ impl Chat {
             return;
         };
         let chat = Rc::clone(self);
-        let path = format!("/api/sessions/{}/approvals/{id}", self.id);
+        let path = format!("{}/approvals/{id}", self.path);
         let id = id.to_string();
         app.spawn(async move {
             if let Err(error) = api::post(&path, &json!({ "approved": approved })).await {
@@ -1574,7 +1649,7 @@ impl Chat {
         };
         let chat = Rc::clone(self);
         app.spawn(async move {
-            if let Ok(status) = api::get(&format!("/api/sessions/{}", chat.id)).await {
+            if let Ok(status) = api::get(&chat.path).await {
                 chat.render_plan(&status["plan"]);
             }
         });
@@ -1835,15 +1910,25 @@ fn copy_button(app: &App, text: &str) -> naui::Result<Button> {
     Ok(button)
 }
 
-/// The workspace's folder name, with the branch checked out there.
+/// The workspace's folder name, with the branch checked out there and, on
+/// another device, its name.
 fn folder_and_branch(status: &Value) -> String {
     let Some(path) = status["workspace"].as_str() else {
         return "（作業フォルダなし）".to_string();
     };
+    // Not the folder of the worktree, which is called as the branch is.
+    let path = status["worktree"]["folder"].as_str().unwrap_or(path);
     let folder = crate::app::folder_name(path);
-    match status["branch"].as_str() {
+    let shown = match status["branch"].as_str() {
         Some(branch) => format!("{folder}（{branch}）"),
         None => folder.to_string(),
+    };
+    let place = Place::of(status);
+    if place.is_here() {
+        shown
+    } else {
+        // Last, as a phone cuts the end off.
+        format!("{shown} · {}", place.name())
     }
 }
 
@@ -1897,7 +1982,7 @@ pub fn composer(
 }
 
 /// A button under the composer that shows `icon`, and is called `name`.
-fn icon_button(app: &App, icon: naui::ToolbarIcon, name: &str) -> naui::Result<Button> {
+pub fn icon_button(app: &App, icon: naui::ToolbarIcon, name: &str) -> naui::Result<Button> {
     let button = app.ui.button("")?;
     button.set_icon(Some(icon));
     button.set_accessible_label(Some(name));
@@ -1914,17 +1999,22 @@ pub struct Carried {
     pub composer: u64,
 }
 
+/// The space around the row under the composer.
+pub fn choice_padding() -> Padding {
+    Padding {
+        top: 0.0,
+        bottom: 12.0,
+        start: SIDE,
+        end: SIDE,
+    }
+}
+
 /// The row under the composer that holds the preset, the folder, and the
 /// send button.
 pub fn choice_row(app: &App) -> naui::Result<Stack> {
     let row = app.ui.stack(Orientation::Horizontal)?;
     row.set_spacing(10.0);
-    row.set_padding(Padding {
-        top: 0.0,
-        bottom: 12.0,
-        start: SIDE,
-        end: SIDE,
-    });
+    row.set_padding(choice_padding());
     row.set_align(Align::Center);
     row.set_sizing(Sizing::fill_width());
     Ok(row)
@@ -2015,14 +2105,19 @@ pub fn preset_name(options: &Value, index: Option<usize>) -> String {
 /// The preset choice of a conversation not started yet, selecting `current`.
 pub fn preset_box(app: &App, options: &Value, current: &str) -> naui::Result<naui::ComboBox> {
     let preset = app.ui.combo_box()?;
+    fill_preset_box(&preset, options, current);
+    preset.set_tooltip(Some("使うモデル（設定の「モデル」に登録した名前）"));
+    Ok(preset)
+}
+
+/// Offer the presets of `options` in `preset`, selecting `current`.
+pub fn fill_preset_box(preset: &naui::ComboBox, options: &Value, current: &str) {
     preset.set_items(&choice_labels(options));
     let index = preset_names(options)
         .iter()
         .position(|name| name == current)
         .unwrap_or(0);
     preset.set_selected(index);
-    preset.set_tooltip(Some("使うモデル（設定の「モデル」に登録した名前）"));
-    Ok(preset)
 }
 
 /// The session's settings as name and value rows.
@@ -2036,7 +2131,12 @@ fn info(app: &App, status: &Value) -> naui::Result<naui::Grid> {
         .join("・");
     // A model chosen by its name says nothing the model does not.
     let chosen = Some(text("preset")).filter(|chosen| *chosen != text("model"));
+    let place = Place::of(status);
     let rows = [
+        (
+            "デバイス",
+            (!place.is_here()).then(|| place.name().to_string()),
+        ),
         ("作業フォルダ", Some(text("workspace"))),
         ("ブランチ", Some(text("branch"))),
         ("選択", chosen),

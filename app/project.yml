@@ -56,7 +56,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad: *orientations
-        NSLocalNetworkUsageDescription: 同じネットワークの AI サーバー（LM Studio など）に接続します。
+        NSLocalNetworkUsageDescription: 同じネットワークの AI サーバー（LM Studio など）や、ほかのデバイスの ano に接続します。
         NSMicrophoneUsageDescription: 音声でメッセージを入力するために使います。音声は端末の外へ送りません。
         NSSpeechRecognitionUsageDescription: 話した内容をメッセージにするために使います。音声は端末の外へ送りません。
         # 作業フォルダと声のフォルダを、ファイルアプリから開けるようにする。

@@ -21,16 +21,16 @@ mod web {
     }
 
     impl EventStream {
-        /// Call `on_event` with each event of session `id`, and `on_closed` when
+        /// Call `on_event` with each event of the session at `path`, and `on_closed` when
         /// the browser gives up reconnecting (e.g. the session or the server is
         /// gone).
         pub fn open(
             _tasks: &naui::Tasks,
-            id: &str,
+            path: &str,
             on_event: impl Fn(Value) + 'static,
             on_closed: impl Fn() + 'static,
         ) -> Option<Self> {
-            let source = EventSource::new(&format!("/api/sessions/{id}/events")).ok()?;
+            let source = EventSource::new(&format!("{path}/events")).ok()?;
             let on_message = Closure::<dyn Fn(MessageEvent)>::new(move |message: MessageEvent| {
                 if let Some(Ok(event)) = message
                     .data()
@@ -72,7 +72,8 @@ mod embedded {
     use serde_json::Value;
     use std::{any::Any, cell::RefCell, rc::Rc, time::Duration};
 
-    /// How long to wait before following again after the stream ended.
+    /// How long to wait before following again after the stream ended, unless
+    /// the stream says.
     const RETRY: Duration = Duration::from_secs(1);
 
     /// Follows the events while it lives.
@@ -92,16 +93,16 @@ mod embedded {
     }
 
     impl EventStream {
-        /// Call `on_event` with each event of session `id`, and `on_closed`
+        /// Call `on_event` with each event of the session at `path`, and `on_closed`
         /// when the session is gone.
         pub fn open(
             tasks: &Tasks,
-            id: &str,
+            path: &str,
             on_event: impl Fn(Value) + 'static,
             on_closed: impl Fn() + 'static,
         ) -> Option<Self> {
             let state = Rc::new(State {
-                path: format!("/api/sessions/{id}/events"),
+                path: format!("{path}/events"),
                 tasks: tasks.clone(),
                 on_event: Box::new(on_event),
                 on_closed: Box::new(on_closed),
@@ -132,6 +133,7 @@ mod embedded {
             .collect();
         let weak = Rc::downgrade(state);
         let mut parser = Parser::default();
+        let mut wait = RETRY;
         let mut status = 0;
         let request = host::get().send(
             "GET",
@@ -143,7 +145,9 @@ mod embedded {
                 match response {
                     Response::Head(head) => status = head,
                     Response::Body(bytes) if status == 200 => {
-                        for (id, data) in parser.push(&bytes) {
+                        let events = parser.push(&bytes);
+                        wait = parser.retry.unwrap_or(RETRY);
+                        for (id, data) in events {
                             if let Some(id) = id {
                                 *state.last.borrow_mut() = Some(id);
                             }
@@ -158,7 +162,7 @@ mod embedded {
                     // ano restarted or caught up badly: follow again.
                     Response::End | Response::Error(_) => {
                         let again = Rc::downgrade(&state);
-                        let timer = state.tasks.after(RETRY, move || {
+                        let timer = state.tasks.after(wait, move || {
                             if let Some(state) = again.upgrade() {
                                 follow(&state);
                             }
@@ -178,6 +182,8 @@ mod embedded {
         line: Vec<u8>,
         id: Option<String>,
         data: Vec<String>,
+        /// How long the server asks to wait before following again.
+        retry: Option<Duration>,
     }
 
     impl Parser {
@@ -203,6 +209,7 @@ mod embedded {
                 let value = value.strip_prefix(' ').unwrap_or(value);
                 match field {
                     "id" => self.id = Some(value.to_string()),
+                    "retry" => self.retry = value.parse().ok().map(Duration::from_millis),
                     "data" => self.data.push(value.to_string()),
                     _ => {}
                 }
