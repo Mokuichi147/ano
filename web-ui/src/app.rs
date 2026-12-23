@@ -1152,7 +1152,7 @@ impl App {
                 workspace: session["worktree"]["folder"]
                     .as_str()
                     .or(session["workspace"].as_str())
-                    .map(|path| setup::workspace_field(options, path))
+                    .map(|path| setup::workspace_for(options, path))
                     .unwrap_or_default(),
                 // A model the session got from its character is that
                 // character's default, not a choice to carry over.

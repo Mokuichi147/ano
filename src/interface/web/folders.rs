@@ -132,7 +132,7 @@ pub(super) fn folders_in(folder: &Path, root: Option<&Path>) -> Result<Value> {
         })
         // A name that is not text could not be sent back.
         .filter_map(|entry| entry.file_name().into_string().ok())
-        // Hidden ones can still be typed.
+        // Hidden ones are seldom worked in, and would crowd the others.
         .filter(|name| !name.starts_with('.'))
         .collect();
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));

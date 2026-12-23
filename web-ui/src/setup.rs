@@ -5,43 +5,30 @@
 
 use crate::{
     api,
-    app::{append_capped_centered, App, Choice, Message},
+    app::{append_capped_centered, folder_name, App, Choice, Message},
     chat,
     devices::Place,
     folders,
 };
 use naui::{
     Align, ComboBox, DialogButtons, DialogResponse, EditableComboBox, EventResponse, Key, KeyEvent,
-    Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextInput, TextStyle,
+    Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextStyle,
 };
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
 };
 
-/// How long after the folder was last typed in its branches are read.
-const TYPING: Duration = Duration::from_millis(500);
-
-/// What the workspace field accepts, as the server allows it.
-fn workspace_note(options: &Value) -> &'static str {
-    if limited(options) {
-        "作業フォルダは起動したフォルダからの相対パスです（空欄は起動したフォルダ）。最初のメッセージを送ると変えられません。"
-    } else {
-        "作業フォルダの ~ はホームディレクトリです。最初のメッセージを送ると変えられません。"
-    }
-}
-
 /// Whether the server limits workspaces to the folder it started in, in
-/// which case the field takes a path relative to it.
+/// which case they are given relative to it.
 fn limited(options: &Value) -> bool {
     options["workspace_root"].is_string()
 }
 
-/// How the workspace field shows the folder `path` of an earlier session:
-/// relative to the server's folder when the server limits workspaces to it.
-pub fn workspace_field(options: &Value, path: &str) -> String {
+/// The folder `path` as a new session is given it: relative to the server's
+/// folder when the server limits workspaces to it.
+pub fn workspace_for(options: &Value, path: &str) -> String {
     let Some(root) = options["workspace_root"].as_str() else {
         return path.to_string();
     };
@@ -55,8 +42,8 @@ pub fn workspace_field(options: &Value, path: &str) -> String {
     }
 }
 
-/// What the workspace field starts with when nothing was used before: the
-/// folder the server started in.
+/// The folder a new session is given when none was used before: the one the
+/// server started in.
 pub fn default_workspace(options: &Value) -> String {
     if limited(options) {
         String::new()
@@ -65,6 +52,16 @@ pub fn default_workspace(options: &Value) -> String {
             .as_str()
             .unwrap_or_default()
             .to_string()
+    }
+}
+
+/// What the button that chooses the folder calls `workspace`, as a new session
+/// is given it.
+fn workspace_name<'a>(options: &'a Value, workspace: &'a str) -> &'a str {
+    if workspace.is_empty() {
+        folder_name(options["default_workspace"].as_str().unwrap_or_default())
+    } else {
+        folder_name(workspace)
     }
 }
 
@@ -82,9 +79,10 @@ pub struct Draft {
     asking: Cell<bool>,
     /// Counts the devices asked, so only the last counts.
     asked: Cell<u64>,
-    workspace: TextInput,
-    /// Looks through the folders.
-    browse: naui::Button,
+    /// The folder to work in, as a new session is given it.
+    workspace: RefCell<String>,
+    /// Names that folder, and looks through the others.
+    folder: naui::Button,
     /// The branch to work on: empty for the one checked out. Shown when the
     /// folder is in a repository.
     branch: EditableComboBox,
@@ -148,10 +146,8 @@ pub fn build(
     let (prompt, send, composer) = chat::composer(app, None)?;
 
     let preset = chat::preset_box(app, &known, &last.preset)?;
-    let workspace = ui.text_input("")?;
-    workspace.set_sizing(Sizing::fill_width());
-    let browse = chat::icon_button(app, naui::ToolbarIcon::Open, "作業フォルダを一覧から選ぶ")?;
-    browse.set_tooltip(Some("作業フォルダを一覧から選びます"));
+    let folder = ui.button("作業フォルダ")?;
+    folder.set_icon(Some(naui::ToolbarIcon::Open));
     let branch = ui.editable_combo_box()?;
     branch.set_accessible_label(Some("ブランチ"));
     branch.set_tooltip(Some(
@@ -173,21 +169,20 @@ pub fn build(
         });
         Ok(row)
     };
-    let folder = row(12.0)?;
+    let first_row = row(12.0)?;
     let second_row = if app.is_narrow() {
         let second = row(8.0)?;
         branch.set_sizing(Sizing::fill_width());
-        folder.append(&workspace);
-        folder.append(&browse);
+        folder.set_sizing(Sizing::fill_width());
+        first_row.append(&folder);
         second.append(&device);
         second.append(&branch);
         Some(second)
     } else {
         branch.set_sizing(Sizing::new().width(naui::Length::Fixed(260.0)));
-        folder.append(&device);
-        folder.append(&workspace);
-        folder.append(&browse);
-        folder.append(&branch);
+        first_row.append(&device);
+        first_row.append(&folder);
+        first_row.append(&branch);
         None
     };
 
@@ -206,7 +201,7 @@ pub fn build(
     view.set_align(Align::Fill);
     view.append(&intro);
     view.append(&ui.separator(Orientation::Horizontal)?);
-    view.append(&folder);
+    view.append(&first_row);
     if let Some(row) = &second_row {
         view.append(row);
     }
@@ -222,8 +217,8 @@ pub fn build(
         options: RefCell::new(options),
         asking: Cell::new(false),
         asked: Cell::new(0),
-        workspace,
-        browse,
+        workspace: RefCell::new(String::new()),
+        folder,
         branch,
         second_row,
         branches: RefCell::new(Value::Null),
@@ -412,34 +407,20 @@ impl Draft {
                 }
             });
         }
-        self.workspace.on_change({
-            let (weak, app) = (weak.clone(), Rc::clone(app));
-            move |_| {
-                let Some(draft) = weak.upgrade() else { return };
-                draft.hide_branches();
-                let looked = draft.looked.get();
-                let (weak, app) = (weak.clone(), Rc::clone(&app));
-                app.clone().ui.tasks().after(TYPING, move || {
-                    // Unless it was typed in again.
-                    if let Some(draft) = weak.upgrade().filter(|d| d.looked.get() == looked) {
-                        draft.look_up_branches(&app);
-                    }
-                });
-            }
-        });
-        self.browse.on_click({
+        self.folder.on_click({
             let app = Rc::clone(app);
             move || {
                 let Some(draft) = weak.upgrade() else { return };
                 let place = draft.place.borrow().clone();
                 let (weak, chosen_app) = (weak.clone(), Rc::clone(&app));
-                folders::choose(&app, &place.clone(), &draft.workspace.text(), move |path| {
+                let start = draft.workspace.borrow().clone();
+                folders::choose(&app, &place.clone(), &start, move |path| {
                     // Another device may be chosen since.
                     let Some(draft) = weak.upgrade().filter(|d| *d.place.borrow() == place) else {
                         return;
                     };
                     let options = draft.options.borrow().clone().unwrap_or_default();
-                    draft.workspace.set_text(&workspace_field(&options, path));
+                    draft.show_workspace(&options, workspace_for(&options, path));
                     draft.look_up_branches(&chosen_app);
                 });
             }
@@ -482,10 +463,10 @@ impl Draft {
         self.asked.set(self.asked.get() + 1);
         let asked = self.asked.get();
         self.hide_branches();
-        self.workspace.set_text("");
-        self.workspace.set_placeholder("接続しています…");
-        self.workspace.set_enabled(false);
-        self.browse.set_enabled(false);
+        self.folder.set_text("接続しています…");
+        self.folder.set_accessible_label(None);
+        self.folder.set_tooltip(None);
+        self.folder.set_enabled(false);
         self.preset.set_enabled(false);
         self.show_message(None);
         self.show_character(app);
@@ -504,7 +485,7 @@ impl Draft {
                     draft.show_place(&app, &last);
                 }
                 Err(error) => {
-                    draft.workspace.set_placeholder("作業フォルダ");
+                    draft.folder.set_text("作業フォルダ");
                     draft.show_error(&error);
                     app.note_reach(&place, Some(&error));
                 }
@@ -516,16 +497,28 @@ impl Draft {
     fn show_place(self: &Rc<Self>, app: &Rc<App>, last: &Choice) {
         let options = self.options.borrow().clone().unwrap_or_default();
         chat::fill_preset_box(&self.preset, &options, &last.preset);
-        self.workspace.set_text(&last.workspace);
-        self.workspace.set_placeholder(if limited(&options) {
-            "作業フォルダ（空欄は起動したフォルダ）"
-        } else {
-            "作業フォルダ"
-        });
-        self.workspace.set_tooltip(Some(workspace_note(&options)));
+        self.show_workspace(&options, last.workspace.clone());
         self.set_starting(self.starting.get());
         self.show_character(app);
         self.look_up_branches(app);
+    }
+
+    /// Work in the folder `workspace`.
+    fn show_workspace(&self, options: &Value, workspace: String) {
+        let name = workspace_name(options, &workspace);
+        self.folder.set_text(name);
+        self.folder
+            .set_accessible_label(Some(&format!("作業フォルダ: {name}")));
+        // The whole of it, which tells folders of the same name apart.
+        let path = if workspace.is_empty() {
+            name
+        } else {
+            &workspace
+        };
+        self.folder.set_tooltip(Some(&format!(
+            "作業フォルダ: {path}\n最初のメッセージを送ると変えられません。"
+        )));
+        *self.workspace.borrow_mut() = workspace;
     }
 
     /// The characters are this device's: on another, the ano there talks as
@@ -579,7 +572,7 @@ impl Draft {
         }
         let looked = self.looked.get();
         let place = self.place.borrow().clone();
-        let path = place.api_about("branches", &self.workspace.text());
+        let path = place.api_about("branches", &self.workspace.borrow());
         let draft = Rc::downgrade(self);
         app.spawn(async move {
             // A folder that is not there, or not to be used, has none; the
@@ -660,7 +653,7 @@ impl Draft {
         let options = self.options.borrow().clone().unwrap_or_default();
         let choice = Choice {
             place: self.place.borrow().clone(),
-            workspace: self.workspace.text(),
+            workspace: self.workspace.borrow().clone(),
             preset: chat::preset_name(&options, self.preset.selected()),
             character: self.character(),
         };
@@ -737,8 +730,7 @@ impl Draft {
         self.send.set_enabled(!starting);
         self.device.set_enabled(!starting);
         let known = self.options.borrow().is_some();
-        self.workspace.set_enabled(known && !starting);
-        self.browse.set_enabled(known && !starting);
+        self.folder.set_enabled(known && !starting);
         self.branch.set_enabled(!starting);
         self.preset.set_enabled(known && !starting);
         if let Some((combo, _)) = &self.character {
@@ -778,13 +770,21 @@ mod tests {
     #[test]
     fn a_folder_shows_as_seen_from_where_the_server_started() {
         let field =
-            |root: &str, path: &str| workspace_field(&json!({ "workspace_root": root }), path);
+            |root: &str, path: &str| workspace_for(&json!({ "workspace_root": root }), path);
         assert_eq!(field("/src", "/src/app"), "app");
         assert_eq!(field("/src", "/src"), "");
         assert_eq!(field("/src", "/srcs/app"), "");
         assert_eq!(field("/", "/Users/me/app"), "Users/me/app");
         assert_eq!(field("/", "/"), "");
         assert_eq!(field(r"C:\", r"C:\src\app"), r"src\app");
-        assert_eq!(workspace_field(&json!({}), "/src/app"), "/src/app");
+        assert_eq!(workspace_for(&json!({}), "/src/app"), "/src/app");
+    }
+
+    #[test]
+    fn the_button_names_the_folder_even_where_none_was_chosen() {
+        let options = json!({ "default_workspace": "/Users/me/src" });
+        assert_eq!(workspace_name(&options, ""), "src");
+        assert_eq!(workspace_name(&options, "team/app"), "app");
+        assert_eq!(workspace_name(&options, "/"), "/");
     }
 }

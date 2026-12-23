@@ -45,7 +45,6 @@ fn open(
     let width = if app.is_narrow() { 270.0 } else { 440.0 };
     let path = ui.label("読み込んでいます…")?;
     path.set_wrap(true);
-    path.set_selectable(true);
     let list = ui.list()?;
     list.set_sizing(
         Sizing::new()
@@ -144,7 +143,8 @@ impl Browser {
     }
 
     fn fill(&self, folder: Value) {
-        self.path.set_text(folder["path"].as_str().unwrap_or("—"));
+        self.path
+            .set_text(&breakable(folder["path"].as_str().unwrap_or("—")));
         let above = folder["parent"]
             .is_string()
             .then(|| ListItem::new("↑ 上のフォルダ"));
@@ -166,7 +166,7 @@ impl Browser {
         self.list.clear_selection();
         if folder["truncated"] == true {
             self.say(
-                "フォルダが多いため、一部だけを表示しています。ほかのフォルダは作業フォルダの欄に入力してください。",
+                "フォルダが多いため、一部だけを表示しています。",
                 TextColor::Secondary,
             );
         } else {
@@ -180,4 +180,10 @@ impl Browser {
         self.note.set_color(color);
         self.note.set_visible(true);
     }
+}
+
+/// `path` with places to break the line after its separators, for a narrow
+/// window: the end is what tells where the user is.
+fn breakable(path: &str) -> String {
+    path.replace('/', "/\u{200B}").replace('\\', "\\\u{200B}")
 }
