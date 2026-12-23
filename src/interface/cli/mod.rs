@@ -312,6 +312,13 @@ struct WebArgs {
 
     #[arg(
         long,
+        conflicts_with = "no_auth",
+        help = "Keep the token across restarts (in the OS data directory), so that other devices stay registered; ANO_WEB_TOKEN sets one instead"
+    )]
+    keep_token: bool,
+
+    #[arg(
+        long,
         value_name = "PATH",
         help = "Working folder that new sessions start with (defaults to the current directory); sessions may only choose it or folders inside it"
     )]
@@ -525,7 +532,11 @@ async fn web(
         bind: args.bind,
         workspace,
         user,
-        token: std::env::var(web::TOKEN_ENV).ok(),
+        token: match std::env::var(web::TOKEN_ENV) {
+            Ok(token) => Some(token),
+            Err(_) if args.keep_token => Some(web::kept_token()?),
+            Err(_) => None,
+        },
         authenticate: !args.no_auth,
         any_workspace: args.allow_any_workspace,
         sessions_dir: if args.no_save {

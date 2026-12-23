@@ -1,12 +1,47 @@
 //! Who may use the web UI: a browser on this machine, or one that presents
-//! the token printed at startup (held in a cookie), unless authentication is
-//! turned off. Other sites cannot use a browser to act on the server: a
+//! the token printed at startup (held in a cookie), or the ano of another
+//! device that sends it as a bearer token, unless authentication is turned
+//! off. Other sites cannot use a browser to act on the server: a
 //! request on this machine must name this machine as its host (against DNS
 //! rebinding), and requests that change something must come from the page's
 //! own origin.
 
+use crate::infrastructure::fs::{atomic_write, private};
+use anyhow::{Context, Result};
 use axum::http::{header, uri::Authority, HeaderMap, Method};
-use std::net::{IpAddr, SocketAddr};
+use std::{
+    io::ErrorKind,
+    net::{IpAddr, SocketAddr},
+    path::Path,
+};
+
+/// The file of the token kept across restarts, in the OS data directory.
+const TOKEN_FILE: &str = "web-token";
+
+/// The token kept across restarts (`ano web --keep-token`), made at first,
+/// so that the devices that registered this one go on.
+pub fn kept_token() -> Result<String> {
+    let directory = directories::ProjectDirs::from("", "", "ano")
+        .context("cannot find the OS data directory to keep the token in; set ANO_WEB_TOKEN")?;
+    token_in(directory.data_dir())
+}
+
+fn token_in(directory: &Path) -> Result<String> {
+    let path = directory.join(TOKEN_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(token) if !token.trim().is_empty() => return Ok(token.trim().to_string()),
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", path.display()))
+        }
+    }
+    std::fs::create_dir_all(directory)
+        .with_context(|| format!("failed to create {}", directory.display()))?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    atomic_write(&path, token.as_bytes(), private())?;
+    Ok(token)
+}
 
 pub(super) struct Access {
     /// The token other machines present; `None` admits everyone.
@@ -50,6 +85,17 @@ impl Access {
     }
 
     fn has_token(&self, headers: &HeaderMap) -> bool {
+        let bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .is_some_and(|(scheme, token)| {
+                scheme.eq_ignore_ascii_case("bearer") && self.is_token(token.trim())
+            });
+        bearer || self.has_cookie(headers)
+    }
+
+    fn has_cookie(&self, headers: &HeaderMap) -> bool {
         headers
             .get_all(header::COOKIE)
             .iter()
@@ -156,6 +202,11 @@ mod tests {
             ("cookie", "ano_web_8787=secreT"),
         ]);
         assert!(!access.admits(lan, &wrong));
+        // Another device's ano, which does not know the cookie's name.
+        let bearer = |value| headers(&[("host", "192.168.1.5:8787"), ("authorization", value)]);
+        assert!(access.admits(lan, &bearer("Bearer secret")));
+        assert!(!access.admits(lan, &bearer("Bearer secreT")));
+        assert!(!access.admits(lan, &bearer("Basic secret")));
         let other_port = headers(&[
             ("host", "192.168.1.5:8787"),
             ("cookie", "ano_web_9000=secret"),
@@ -166,6 +217,21 @@ mod tests {
         assert!(open.admits(lan, &headers(&[("host", "192.168.1.5:8787")])));
         assert!(open.cookie().is_none());
         assert!(!open.is_token(""));
+    }
+
+    #[test]
+    fn a_kept_token_stays_and_only_the_user_reads_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path().join("ano");
+        let token = token_in(&directory).unwrap();
+        assert_eq!(token.len(), 32);
+        assert_eq!(token_in(&directory).unwrap(), token);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = std::fs::metadata(directory.join(TOKEN_FILE)).unwrap();
+            assert_eq!(file.permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]

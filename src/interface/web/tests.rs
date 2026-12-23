@@ -25,6 +25,8 @@ use std::{
 };
 use tokio::{sync::Notify, task::JoinSet};
 
+mod folders;
+
 const TOKEN: &str = "secret-token";
 /// The cookie that holds the token on the test server.
 const COOKIE: &str = "ano_web_1";

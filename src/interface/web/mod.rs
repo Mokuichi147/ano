@@ -12,6 +12,7 @@ mod access;
 mod approval;
 mod embedded;
 mod events;
+mod folders;
 mod markdown;
 mod mcp_login;
 mod mcp_tools;
@@ -29,7 +30,9 @@ use crate::{
     config::{AppConfig, ModelRequest, DEFAULT_PRESET},
     domain::approval::ApprovalMode,
     harness::Harness,
-    infrastructure::{mcp_oauth::OAuthStore, mcp_tools::McpToolStore},
+    infrastructure::{
+        mcp_oauth::OAuthStore, mcp_tools::McpToolStore, tools::worktree::MissingBranch,
+    },
 };
 use access::Access;
 use anyhow::{bail, Context, Result};
@@ -122,6 +125,7 @@ pub enum WebExit {
     Restart { token: Option<String> },
 }
 
+pub use access::kept_token;
 pub use embedded::{EmbeddedOptions, EmbeddedWeb};
 pub use saved::default_sessions_dir;
 
@@ -213,11 +217,22 @@ impl WebState {
 
     /// Open a session from `origin`, which is not kept yet, while the caller
     /// holds `creating`.
-    async fn add_session(&self, origin: Origin) -> Result<Arc<WebSession>> {
+    async fn add_session(&self, mut origin: Origin) -> Result<Arc<WebSession>> {
         if self.sessions().len() >= MAX_SESSIONS {
             return Err(SessionLimit.into());
         }
-        let session = WebSession::open(self.workbench(), origin, self.saved.clone()).await?;
+        let opened = match &mut origin {
+            Origin::New(request) => folders::open_branch(&self.workbench(), request).await?,
+            Origin::Saved(_) | Origin::Copy(_) => None,
+        };
+        let session = WebSession::open(self.workbench(), origin, self.saved.clone()).await;
+        let session = match (session, opened) {
+            (Err(error), Some(opened)) => {
+                opened.undo().await;
+                return Err(error);
+            }
+            (session, _) => session?,
+        };
         self.sessions
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -513,6 +528,8 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}/preset", post(set_preset))
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
+        .route("/folders", get(folders::list_folders))
+        .route("/branches", get(folders::list_branches))
         .route("/models", get(models::list_models))
         .route(
             "/mcp/login",
@@ -603,7 +620,7 @@ async fn require_access(
     } else {
         error_response(
             StatusCode::UNAUTHORIZED,
-            "open the URL with the token that ano web printed",
+            "open the URL with the token that ano web printed, or send the token as a bearer token",
         )
     }
 }
@@ -673,7 +690,12 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
         "max_sessions": MAX_SESSIONS,
         // Where processes cannot start (iOS), sessions run no commands.
         "can_run_commands": crate::infrastructure::tools::CAN_START_PROCESSES,
+        // Told apart by it, and named by it at first, on other devices.
         "instance": state.instance,
+        "name": folders::machine_name(),
+        // `/api/folders` lists folders, and a new session takes a `branch`.
+        "can_choose_folders": true,
+        "can_choose_branches": crate::infrastructure::tools::CAN_START_PROCESSES,
     }))
     .into_response()
 }
@@ -691,26 +713,30 @@ async fn list_sessions(State(state): State<Arc<WebState>>) -> Response {
 
 async fn create_session(
     State(state): State<Arc<WebState>>,
-    Json(request): Json<NewSession>,
+    Json(mut request): Json<NewSession>,
 ) -> Response {
-    match state.create_session(request).await {
+    // Which worktrees are ano's to remove is not for the page to say.
+    request.worktree = None;
+    // To the end, even when the page leaves: git cut off while it makes a
+    // worktree would leave half of one.
+    let created = tokio::spawn(async move { state.create_session(request).await });
+    match created.await.map_err(anyhow::Error::from).flatten() {
         Ok(session) => (StatusCode::CREATED, Json(session.status())).into_response(),
         Err(error) if error.is::<SessionLimit>() => {
             error_response(StatusCode::CONFLICT, &format!("{error:#}"))
         }
-        // The page asks whether to create the folder, and asks again with
-        // `create_workspace`.
-        Err(error) => match error.downcast_ref::<MissingWorkspace>() {
-            Some(missing) => (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": format!("{error:#}"),
-                    "missing_workspace": missing.0,
-                })),
-            )
-                .into_response(),
-            None => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
-        },
+        // The page asks whether to create the folder or the branch, and asks
+        // again with `create_workspace` or `create_branch`.
+        Err(error) => {
+            let mut answer = json!({"error": format!("{error:#}")});
+            if let Some(missing) = error.downcast_ref::<MissingWorkspace>() {
+                answer["missing_workspace"] = json!(missing.0);
+            }
+            if let Some(missing) = error.downcast_ref::<MissingBranch>() {
+                answer["missing_branch"] = json!(missing.0);
+            }
+            (StatusCode::BAD_REQUEST, Json(answer)).into_response()
+        }
     }
 }
 
@@ -724,7 +750,9 @@ async fn get_session(State(state): State<Arc<WebState>>, Path(id): Path<String>)
 /// End a session, cancelling its turn, and answer once the turn has
 /// stopped. Completed actions are not undone. Its raw history is deleted
 /// too, from chronotope as well; when that fails, the answer carries a
-/// `warning` that says whether the next sync tries it again.
+/// `warning` that says whether the next sync tries it again. The worktree
+/// it worked in goes too, or is named as `kept_worktree` when something in
+/// it would be lost.
 async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<String>) -> Response {
     // No session is created until this one has stopped, so the limit holds.
     let creating = state.creating.lock().await;
@@ -740,6 +768,7 @@ async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<Strin
             if let Err(error) = session.forget() {
                 eprintln!("warning: {error:#}");
             }
+            let kept = folders::release_worktree(&state, &session).await;
             // chronotope may take a while to answer.
             drop(creating);
             let erased = match erasure {
@@ -749,14 +778,14 @@ async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<Strin
                 Ok(None) => Ok(()),
                 Err(error) => Err(error),
             };
-            match erased {
-                Ok(()) => StatusCode::NO_CONTENT.into_response(),
-                Err(error) => {
-                    let warning = format!("{error:#}");
-                    eprintln!("warning: session {id}: {warning}");
-                    Json(json!({ "warning": warning })).into_response()
-                }
+            let warning = erased.err().map(|error| format!("{error:#}"));
+            if let Some(warning) = &warning {
+                eprintln!("warning: session {id}: {warning}");
             }
+            if warning.is_none() && kept.is_none() {
+                return StatusCode::NO_CONTENT.into_response();
+            }
+            Json(json!({ "warning": warning, "kept_worktree": kept })).into_response()
         }
         None => session_not_found(),
     }

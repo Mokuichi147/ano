@@ -26,8 +26,10 @@ use crate::{
         Harness,
     },
     infrastructure::{
-        chronotope::Chronotope, memory_store::MemoryConversation, session_store::Session,
-        tools::CAN_START_PROCESSES,
+        chronotope::Chronotope,
+        memory_store::MemoryConversation,
+        session_store::Session,
+        tools::{worktree::Worktree, CAN_START_PROCESSES},
     },
 };
 use anyhow::{bail, Context, Result};
@@ -73,6 +75,18 @@ pub(super) struct NewSession {
     /// workspace that may be created fails with [`MissingWorkspace`], so
     /// the page can ask first.
     pub(super) create_workspace: bool,
+    /// The branch to work on, in the repository of the workspace; the one
+    /// checked out there when it is left out. Another one is worked on in a
+    /// git worktree, so the checkout stays as it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) branch: Option<String>,
+    /// Make `branch`, at the commit checked out in the workspace.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) create_branch: bool,
+    /// The worktree of ano's the workspace is in. Kept with the session, and
+    /// never taken from the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) worktree: Option<Worktree>,
 }
 
 /// The workspace the page chose does not exist, and may be created at this
@@ -102,6 +116,10 @@ pub(super) struct SessionInfo {
     /// The branch checked out in the workspace's repository, or the start
     /// of the commit when none is; read again for each status.
     pub(super) branch: Option<String>,
+    /// The worktree the session works in instead of the folder that was
+    /// chosen, because it is on another branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) worktree: Option<Worktree>,
     /// The preset the conversation continues with; `default` is
     /// `[agent]`'s choice.
     pub(super) preset: String,
@@ -407,6 +425,7 @@ impl WebSession {
                 environment: context.environment.clone(),
                 workspace: context.workspace.clone(),
                 branch: None,
+                worktree: meta.request.worktree.clone(),
                 preset,
                 character: meta.request.character.clone().unwrap_or_else(|| {
                     crate::infrastructure::character::FIRST_CHARACTER.to_string()
@@ -1131,20 +1150,12 @@ fn resolve_profile(
     if request.allow_exec && !CAN_START_PROCESSES {
         bail!("commands cannot be run on this device");
     }
-    let workspace = request
-        .workspace
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(expand_home)
-        .transpose()?
-        .map(|path| bench.default_workspace.join(path));
     let mut profile = config.ad_hoc_profile(
         bench.user,
         WEB_ENVIRONMENT,
         &[],
         Permissions {
-            workspace: Some(workspace.unwrap_or_else(|| bench.default_workspace.to_path_buf())),
+            workspace: None,
             allow_writes: request.allow_writes,
             allow_exec: request.allow_exec,
             approval_mode: request.approval_mode,
@@ -1158,46 +1169,70 @@ fn resolve_profile(
         .into_iter()
         .collect();
     let selection = profile.choose_model(config, &layers)?;
-    if let Some(path) = profile.context.workspace.take() {
-        let inside_root = |canonical: &Path| {
-            match bench.workspace_root {
-            Some(root) if !canonical.starts_with(root) => bail!(
-                "the workspace must be inside {} (start ano web with --allow-any-workspace to choose any folder): {}",
-                root.display(),
-                path.display()
-            ),
-            _ => Ok(()),
-        }
-        };
-        let canonical = match std::fs::canonicalize(&path) {
-            Ok(canonical) => canonical,
-            // A folder the page chose may be created, where it may work.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let target = new_folder(&path)?;
-                inside_root(&target)?;
-                if !request.create_workspace {
-                    return Err(MissingWorkspace(target).into());
-                }
-                std::fs::create_dir_all(&target)
-                    .with_context(|| format!("failed to create {}", target.display()))?;
-                std::fs::canonicalize(&target)?
-            }
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "workspace does not exist or cannot be accessed: {}",
-                        path.display()
-                    )
-                })
-            }
-        };
-        if !canonical.is_dir() {
-            bail!("workspace is not a directory: {}", path.display());
-        }
-        inside_root(&canonical)?;
-        profile.context.workspace = Some(canonical);
-    }
+    let workspace = resolve_folder(
+        bench,
+        request.workspace.as_deref(),
+        request.create_workspace,
+    )?;
+    profile.context.workspace = Some(workspace);
     Ok((profile, selection))
+}
+
+/// The folder `path` that the page chose, canonical: from `~`, or relative
+/// to the server's folder, which it is when empty. It must be one sessions
+/// may work in. A missing one is made with `create`, and otherwise fails
+/// with [`MissingWorkspace`].
+pub(super) fn resolve_folder(
+    bench: &Workbench<'_>,
+    path: Option<&str>,
+    create: bool,
+) -> Result<PathBuf> {
+    let path = path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .map(expand_home)
+        .transpose()?
+        .map_or_else(
+            || bench.default_workspace.to_path_buf(),
+            |path| bench.default_workspace.join(path),
+        );
+    let inside_root = |canonical: &Path| {
+        match bench.workspace_root {
+        Some(root) if !canonical.starts_with(root) => bail!(
+            "the workspace must be inside {} (start ano web with --allow-any-workspace to choose any folder): {}",
+            root.display(),
+            path.display()
+        ),
+        _ => Ok(()),
+    }
+    };
+    let canonical = match std::fs::canonicalize(&path) {
+        Ok(canonical) => canonical,
+        // A folder the page chose may be created, where it may work.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let target = new_folder(&path)?;
+            inside_root(&target)?;
+            if !create {
+                return Err(MissingWorkspace(target).into());
+            }
+            std::fs::create_dir_all(&target)
+                .with_context(|| format!("failed to create {}", target.display()))?;
+            std::fs::canonicalize(&target)?
+        }
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "workspace does not exist or cannot be accessed: {}",
+                    path.display()
+                )
+            })
+        }
+    };
+    if !canonical.is_dir() {
+        bail!("workspace is not a directory: {}", path.display());
+    }
+    inside_root(&canonical)?;
+    Ok(canonical)
 }
 
 /// Where the folder `path` would be created: its nearest existing ancestor,
