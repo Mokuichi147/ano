@@ -596,10 +596,8 @@ impl Settings {
                 self.checkbox(field["label"].as_str().unwrap_or_default(), &at, &at, true)?;
             // Off while what it needs is off, whatever it says.
             toggle.set_enabled(self.has_needs(key));
+            toggle.set_tooltip(field["help"].as_str());
             inner.append(&toggle);
-            if let Some(help) = field["help"].as_str() {
-                inner.append(&self.under_checkbox(help, TextColor::Secondary)?);
-            }
         }
 
         // While the feature is off its tools show what they go back to, and
@@ -608,10 +606,12 @@ impl Settings {
         let disabled = self.disabled_tools();
         for tool in group["tools"].as_array().into_iter().flatten() {
             let name = tool["name"].as_str().unwrap_or_default().to_string();
-            let item = ui.stack(Orientation::Vertical)?;
-            item.set_spacing(2.0);
-            item.set_align(Align::Fill);
-            let toggle = ui.checkbox(&name)?;
+            // Called by what it does. Its name, as the file has it, and what
+            // else there is to say are in the tooltip.
+            let description = tool["description"].as_str().unwrap_or(&name);
+            let (does, more) = description.split_once('。').unwrap_or((description, ""));
+            let toggle = ui.checkbox(does)?;
+            toggle.set_tooltip(Some(format!("{name}\n{more}").trim_end()));
             toggle.set_checked(!disabled.contains(&name));
             toggle.set_enabled(usable);
             toggle.on_toggle({
@@ -621,11 +621,7 @@ impl Settings {
                     this.set(&disabled_path(), names.map(|names| json!(names)));
                 }
             });
-            item.append(&toggle);
-            if let Some(description) = tool["description"].as_str() {
-                item.append(&self.under_checkbox(description, TextColor::Secondary)?);
-            }
-            inner.append(&item);
+            inner.append(&toggle);
         }
 
         // Where the feature keeps its files, and what it needs to work,
@@ -1435,7 +1431,10 @@ impl Settings {
         defaults: &Path,
     ) -> naui::Result<()> {
         let ui = &self.app.ui;
-        let recognized = self.note("", TextColor::Secondary)?;
+        let misplaced = self.note(
+            "引数は「引数」に1行に1つずつ書いてください",
+            TextColor::Warning,
+        )?;
         let mut target = None;
         #[cfg(target_os = "ios")]
         let mut token = None;
@@ -1457,7 +1456,7 @@ impl Settings {
                     });
                     let (row, input) = self.target_input(&field, path)?;
                     container.append(&row);
-                    container.append(&recognized);
+                    container.append(&misplaced);
                     target = Some(input);
                     continue;
                 }
@@ -1523,16 +1522,7 @@ impl Settings {
                     && server["command"]
                         .as_str()
                         .is_some_and(|command| command.trim().contains(char::is_whitespace));
-                recognized.set_text(match Connection::of(&server) {
-                    Connection::Unset => "",
-                    Connection::Command if spaced => {
-                        "コマンドとして起動します。引数は下の「引数」に1行に1つずつ書いてください"
-                    }
-                    Connection::Command => "コマンドとして起動します",
-                    Connection::Url => "URL に接続します",
-                    Connection::Api => "OpenAI の Responses API が接続します",
-                });
-                recognized.set_visible(!recognized.text().is_empty());
+                misplaced.set_visible(Connection::of(&server) == Connection::Command && spaced);
             }
         });
         update();
@@ -2120,14 +2110,6 @@ impl Settings {
         line.append(&list);
         let Some(listed) = listed else {
             row.append(&line);
-            row.append(&caption(
-                if usable {
-                    "ツールはまだ取り込んでいません。取り込まなくても、次の会話で自動で取り込みます"
-                } else {
-                    "ツールはまだ取り込んでいません"
-                },
-                TextColor::Secondary,
-            )?);
             let allowed = with(&server_path(index), Step::Key("allowed_tools".into()));
             if self.value(&allowed) == Some(json!([])) {
                 row.append(&caption(
@@ -2158,9 +2140,6 @@ impl Settings {
                 }
             });
             item.append(&toggle);
-            if let Some(line) = description.lines().next() {
-                item.append(&self.under_checkbox(line, TextColor::Secondary)?);
-            }
             if !tool.available {
                 item.append(
                     &self.under_checkbox(

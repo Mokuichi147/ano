@@ -1090,6 +1090,9 @@ pub fn dictation(app: &App) -> naui::Result<Stack> {
     section.set_align(Align::Fill);
     let sends = app.ui.checkbox("音声入力を自動で送信する")?;
     sends.set_checked(state["sends"] == true);
+    sends.set_tooltip(Some(
+        "キーボードのマイクで話した文だけを送ります。返答の途中に話した分は、作業の区切りで伝わります",
+    ));
     section.append(&sends);
     let label = app.ui.label("")?;
     let pause = app.ui.slider(
@@ -1123,12 +1126,6 @@ pub fn dictation(app: &App) -> naui::Result<Stack> {
     });
     section.append(&label);
     section.append(&pause);
-    let note = app.ui.label(
-        "キーボードのマイクで話した文を、この時間だけ次の文字が入らなければ送ります。返答の途中に話した分は、作業の区切りで伝わります。マイクを使わずに打った文は送りません。",
-    )?;
-    note.set_wrap(true);
-    note.set_color(TextColor::Secondary);
-    section.append(&note);
     Ok(section)
 }
 
