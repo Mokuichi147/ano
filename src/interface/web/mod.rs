@@ -528,7 +528,10 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}/preset", post(set_preset))
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
-        .route("/folders", get(folders::list_folders))
+        .route(
+            "/folders",
+            get(folders::list_folders).post(folders::create_folder),
+        )
         .route("/branches", get(folders::list_branches))
         .route("/models", get(models::list_models))
         .route(
@@ -693,7 +696,7 @@ async fn options(State(state): State<Arc<WebState>>) -> Response {
         // Told apart by it, and named by it at first, on other devices.
         "instance": state.instance,
         "name": folders::machine_name(),
-        // `/api/folders` lists folders, and a new session takes a `branch`.
+        // `/api/folders` lists and makes folders, and a new session takes a `branch`.
         "can_choose_folders": true,
         "can_choose_branches": crate::infrastructure::tools::CAN_START_PROCESSES,
     }))

@@ -10,7 +10,7 @@ use crate::infrastructure::tools::{
     worktree::{self, Opened, Removal},
     CAN_START_PROCESSES,
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use axum::{
     extract::{Query, State},
     http::StatusCode,
@@ -19,7 +19,11 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{path::Path, sync::Arc};
+use std::{
+    io::ErrorKind,
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 /// Folders listed at most.
 const MAX_FOLDERS: usize = 1000;
@@ -59,6 +63,61 @@ pub(super) async fn list_folders(
         folders_in(&folder, state.workspace_root.as_deref())
     });
     answer(listed.await.map_err(anyhow::Error::from).flatten())
+}
+
+#[derive(Deserialize)]
+pub(super) struct NewFolder {
+    /// The folder to make it in, as in [`FolderQuery`].
+    #[serde(default)]
+    path: String,
+    name: String,
+}
+
+/// Make a folder in one that sessions may work in. Answers with the folders
+/// there then, and which of them is the one `created`.
+pub(super) async fn create_folder(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<NewFolder>,
+) -> Response {
+    let created = tokio::task::spawn_blocking(move || {
+        let folder = resolve_folder(&state.workbench(), Some(&request.path), false)?;
+        let created = make_folder(&folder, &request.name)?;
+        let mut listed = folders_in(&folder, state.workspace_root.as_deref())?;
+        listed["created"] = json!(created);
+        Ok(listed)
+    });
+    match created.await.map_err(anyhow::Error::from).flatten() {
+        Ok(listed) => (StatusCode::CREATED, Json(listed)).into_response(),
+        failed => answer(failed),
+    }
+}
+
+fn make_folder(folder: &Path, name: &str) -> Result<PathBuf> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("フォルダの名前を入力してください");
+    }
+    // It is to be in `folder` itself, and to be listed there.
+    if name.starts_with('.') {
+        bail!("「.」で始まる名前は使えません");
+    }
+    let mut parts = Path::new(name).components();
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    if !plain || name.contains(['/', '\\']) {
+        bail!("フォルダの名前「{name}」は使えません");
+    }
+    let path = folder.join(name);
+    match std::fs::create_dir(&path) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            bail!("「{name}」は既にあります")
+        }
+        made => made.with_context(|| format!("「{name}」を作成できません"))?,
+    }
+    // Under the name it got, which is the one listed.
+    Ok(std::fs::canonicalize(path)?)
 }
 
 pub(super) fn folders_in(folder: &Path, root: Option<&Path>) -> Result<Value> {

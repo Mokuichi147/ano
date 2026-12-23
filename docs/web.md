@@ -132,6 +132,7 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 | `DELETE /api/mcp/login` | 進行中のログインを取り消す |
 | `POST /api/mcp/tools` | `{"label": "名前"}` で、保存済みの設定ファイルにある MCP server に接続し、提供するツールを取り込んで、すべて返す。`tools` の各項目は `name`・`description`・設定で有効か（`enabled`）・有効にすれば使えるか（`available`。`tool_catalog` に無いツールは `false`）・ユーザーのポリシーで使えるか（`allowed`）。`unknown` は設定に書かれているのに server が提供していない名前。知らない名前は 404、接続できなければ 502 |
 | `GET /api/folders?path=PATH` | フォルダ PATH（`workspace` と同じ書き方。省略すると起動したフォルダ）の中のフォルダの一覧（`folders`。`name`・`path`・Git のリポジトリか `repository`）と、そのフォルダの `path`・`parent`（選べる範囲の一番上では `null`）・リポジトリの中か（`repository`）。作業フォルダに選べる範囲だけを返し、`.` で始まるフォルダは省く。1000 件を超えると `truncated` が `true`。無いフォルダは 404 |
+| `POST /api/folders` | フォルダ `path`（`GET` と同じ書き方）の中に、`name` のフォルダを 1 つ作る。201 で、`GET` と同じ形の `path` の一覧と、作ったフォルダのパス（`created`）を返す。`path` は作業フォルダに選べる範囲に限る。既にある名前と、`.` で始まる名前・区切り文字を含む名前は 400 |
 | `GET /api/branches?path=PATH` | フォルダ PATH のリポジトリの、チェックアウト中のブランチ（`current`）と、選べるブランチ（`branches`。最近コミットした順の `name` と、リモートにしか無ければ `remote`。リモートは最後に fetch した時点のもの）。リポジトリの外や、git を動かせないデバイスでは `branches` が `null` |
 | `GET /api/sessions` | セッションの一覧（最近使った順。`title`・`updated_at_unix`・`saved` と、承認を待っているか `waiting_approval` を含む） |
 | `POST /api/sessions` | セッションを作成（`workspace`・`preset`・`allow_writes`・`allow_exec`・`approval_mode`・`create_workspace`・`branch`・`create_branch`）。`branch` を指定すると、そのブランチで作業する（[ブランチ](#ブランチ)）。作業フォルダが存在せず作成できる場合は、`create_workspace: true` が無ければ 400 と `missing_workspace`（作成先）を、`branch` がリポジトリにもリモートにも無い場合は、`create_branch: true` が無ければ 400 と `missing_branch`（その名前）を返す。上限（50）に達していれば 409 |

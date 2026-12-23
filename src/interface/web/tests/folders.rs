@@ -56,6 +56,45 @@ async fn delete(server: &Server, session: &Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
+async fn a_folder_is_made_where_sessions_may_work() {
+    let server = Server::start("http://127.0.0.1:9/v1").await;
+    let repo = repository(&server);
+    let make = async |path: &str, name: &str| {
+        let body = json!({"path": path, "name": name});
+        let response = server.post("/api/folders", body).await;
+        let status = response.status();
+        (status, response.json::<Value>().await.unwrap())
+    };
+
+    let (status, made) = make("repo", " 新しい フォルダ ").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let created = PathBuf::from(made["created"].as_str().unwrap());
+    assert!(created.is_dir());
+    assert_eq!(created.parent().unwrap(), repo);
+    assert_eq!(made["path"], json!(repo));
+    let listed = made["folders"].as_array().unwrap();
+    assert!(listed
+        .iter()
+        .any(|folder| folder["path"] == made["created"]));
+    // One can work in it.
+    let (status, _) = create(&server, json!({"workspace": created})).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, again) = make("repo", "src").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(again["error"], "「src」は既にあります");
+    for name in [
+        "", " ", ".", "..", ".git2", "a/b", "../out", r"a\b", "/tmp/a",
+    ] {
+        let (status, _) = make("repo", name).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+    }
+    assert_eq!(make("missing", "a").await.0, StatusCode::NOT_FOUND);
+    let root = repo.parent().unwrap();
+    assert!(!root.join("missing").exists() && !root.join("out").exists());
+}
+
+#[tokio::test]
 async fn the_folders_and_branches_to_work_on_are_listed() {
     let server = Server::start("http://127.0.0.1:9/v1").await;
     let repo = repository(&server);
