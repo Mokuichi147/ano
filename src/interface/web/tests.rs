@@ -2379,6 +2379,451 @@ async fn an_mcp_login_stands_when_listing_the_tools_fails() {
     );
 }
 
+/// A Responses API that keeps the texts of each request's input in `asked`
+/// and answers `answer N`. "boom" fails.
+async fn counting_api(asked: Arc<Mutex<Vec<Vec<String>>>>) -> String {
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |Json(payload): Json<Value>| {
+            let asked = Arc::clone(&asked);
+            async move {
+                let texts: Vec<String> = payload["input"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|item| item["content"].as_array().cloned().unwrap_or_default())
+                    .filter_map(|part| part["text"].as_str().map(str::to_string))
+                    .collect();
+                let failed = texts.last().is_some_and(|text| text == "boom");
+                let count = {
+                    let mut asked = asked.lock().unwrap();
+                    asked.push(texts);
+                    asked.len()
+                };
+                if failed {
+                    return Err(StatusCode::BAD_REQUEST);
+                }
+                Ok(Json(json!({"id": "response", "status": "completed", "output": [
+                    {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": format!("answer {count}")}]}
+                ]})))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    url
+}
+
+/// Say `text` in the session `id` and wait for the turn to end. Returns the
+/// turn's id.
+async fn say_in(server: &Server, id: &str, text: &str) -> String {
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": text}),
+        )
+        .await;
+    idle(server, id).await;
+    turns_of(server, id).pop().unwrap()
+}
+
+/// Wait until no turn runs in the session and it takes changes.
+async fn idle(server: &Server, id: &str) {
+    let session = server.state.session(id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while session.log.progress().running || !session.is_between_turns() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the turn did not end");
+}
+
+/// What a page that opens the session now shows as said.
+fn shown(server: &Server, id: &str) -> Vec<String> {
+    let events = events_of(server, id);
+    messages_and_replies(&events)
+}
+
+fn events_of(server: &Server, id: &str) -> Vec<Value> {
+    let session = server.state.session(id).unwrap();
+    let (backlog, _) = session.log.subscribe(0);
+    backlog
+        .iter()
+        .map(|event| serde_json::from_str(&event.data).unwrap())
+        .collect()
+}
+
+fn messages_and_replies(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| event["type"] == "user_message" || event["type"] == "message")
+        .map(|event| event["text"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn turns_of(server: &Server, id: &str) -> Vec<String> {
+    events_of(server, id)
+        .iter()
+        .filter_map(|event| event["turn"].as_str())
+        .map(str::to_string)
+        .collect()
+}
+
+async fn new_session(server: &Server) -> String {
+    let created: Value = server
+        .post("/api/sessions", json!({}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    created["id"].as_str().unwrap().to_string()
+}
+
+/// Going back takes what followed out of what the model is sent, not only
+/// off the page, and holds after a restart; saying the same again asks for
+/// another answer.
+#[tokio::test]
+async fn a_session_goes_back_and_answers_again() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let api = counting_api(Arc::clone(&asked)).await;
+    let folder = tempfile::tempdir().unwrap();
+    for saved in [None, Some(folder.path())] {
+        asked.lock().unwrap().clear();
+        let server = Server::start_saving(&api, saved).await;
+        let id = new_session(&server).await;
+        let rewind = format!("/api/sessions/{id}/rewind");
+        let one = say_in(&server, &id, "one").await;
+        let two = say_in(&server, &id, "two").await;
+        say_in(&server, &id, "three").await;
+
+        let back = server.post(&rewind, json!({"turn": two})).await;
+        assert_eq!(back.status(), StatusCode::OK);
+        let back: Value = back.json().await.unwrap();
+        assert_eq!(back["text"], "two");
+        assert_eq!(shown(&server, &id), ["one", "answer 1"]);
+        // It is gone, so there is no going back to it.
+        let gone = server.post(&rewind, json!({"turn": two})).await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        // Nor to answer it again, after which the session goes on.
+        let gone = server
+            .post(&rewind, json!({"turn": two, "resend": true}))
+            .await;
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+
+        say_in(&server, &id, "other").await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["one", "answer 1", "other"]
+        );
+
+        // The first message again: everything after it goes.
+        let again = server
+            .post(&rewind, json!({"turn": one, "resend": true}))
+            .await;
+        assert_eq!(again.status(), StatusCode::ACCEPTED);
+        idle(&server, &id).await;
+        assert_eq!(asked.lock().unwrap().last().unwrap(), &["one"]);
+        assert_eq!(shown(&server, &id), ["one", "answer 5"]);
+        assert_eq!(server.state.session(&id).unwrap().title(), "one");
+
+        // A turn that failed can be tried again.
+        let failed = say_in(&server, &id, "boom").await;
+        let again = server
+            .post(&rewind, json!({"turn": failed, "resend": true}))
+            .await;
+        assert_eq!(again.status(), StatusCode::ACCEPTED);
+        idle(&server, &id).await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["one", "answer 5", "boom"]
+        );
+
+        let Some(saved) = saved else { continue };
+        close_sessions(&server.state).await;
+        let server = Server::start_saving(&api, Some(saved)).await;
+        assert_eq!(shown(&server, &id), ["one", "answer 5", "boom"]);
+        let turns = turns_of(&server, &id);
+        assert_eq!(turns.len(), 2);
+        let back = server.post(&rewind, json!({"turn": turns[0]})).await;
+        assert_eq!(back.status(), StatusCode::OK);
+        assert!(shown(&server, &id).is_empty());
+        // The next message names the session, as it has none left.
+        say_in(&server, &id, "fresh").await;
+        assert_eq!(asked.lock().unwrap().last().unwrap(), &["fresh"]);
+        assert_eq!(server.state.session(&id).unwrap().title(), "fresh");
+    }
+}
+
+/// Neither going back nor branching off gets in the way of a running turn.
+#[tokio::test]
+async fn a_running_session_neither_goes_back_nor_branches_off() {
+    let hanging = Arc::new(Notify::new());
+    let api = fake_api(Arc::clone(&hanging)).await;
+    let server = Server::start(&api).await;
+    let id = new_session(&server).await;
+    let turn = say_in(&server, &id, "hello").await;
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": "hang"}),
+        )
+        .await;
+    hanging.notified().await;
+    for (path, body) in [
+        ("rewind", json!({"turn": turn})),
+        ("rewind", json!({"turn": turn, "resend": true})),
+        ("fork", json!({"before": turn})),
+        ("fork", json!({})),
+    ] {
+        let refused = server
+            .post(&format!("/api/sessions/{id}/{path}"), body)
+            .await;
+        assert_eq!(refused.status(), StatusCode::CONFLICT, "{path}");
+    }
+    let missing = server.post("/api/sessions/00000000/fork", json!({})).await;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    // The turn still runs, and stops as usual.
+    assert!(server.state.session(&id).unwrap().cancel());
+    idle(&server, &id).await;
+    assert_eq!(shown(&server, &id), ["hello", "**done**", "hang"]);
+}
+
+/// A branch goes on from a copy: neither session sees what is said in the
+/// other, and deleting the branch, also from the raw history, leaves the
+/// original able to go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_branch_goes_on_apart_from_its_original() {
+    use crate::infrastructure::chronotope::{Chronotope, HistorySettings};
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let api = counting_api(Arc::clone(&asked)).await;
+    let root = tempfile::tempdir().unwrap();
+    let history = Arc::new(
+        Chronotope::new(HistorySettings {
+            enabled: true,
+            store_dir: Some(root.path().join("chronotope")),
+            data_dir: Some(root.path().join("history")),
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    let folder = root.path().join("sessions");
+    for saved in [None, Some(folder.as_path())] {
+        asked.lock().unwrap().clear();
+        let start = || {
+            Server::start_with(&api, saved, |harness| {
+                harness.history = Some(Arc::clone(&history));
+            })
+        };
+        let mut server = start().await;
+        // A folder that outlives the server the session was made on.
+        let created: Value = server
+            .post("/api/sessions", json!({"workspace": root.path()}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+        say_in(&server, &id, "one").await;
+        let two = say_in(&server, &id, "two").await;
+
+        let fork = format!("/api/sessions/{id}/fork");
+        let whole = server.post(&fork, json!({})).await;
+        assert_eq!(whole.status(), StatusCode::CREATED);
+        let whole: Value = whole.json().await.unwrap();
+        assert_eq!(whole["session"]["title"], "one（分岐）");
+        let whole = whole["session"]["id"].as_str().unwrap().to_string();
+        assert_ne!(whole, id);
+        let early: Value = server
+            .post(&fork, json!({"before": two}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let early = early["session"]["id"].as_str().unwrap().to_string();
+        assert_eq!(shown(&server, &early), ["one", "answer 1"]);
+
+        if saved.is_some() {
+            close_sessions(&server.state).await;
+            server = start().await;
+        }
+        say_in(&server, &whole, "in the branch").await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["one", "answer 1", "two", "answer 2", "in the branch"]
+        );
+        say_in(&server, &early, "instead").await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["one", "answer 1", "instead"]
+        );
+        // The branch can go back into what it copied.
+        let turns = turns_of(&server, &whole);
+        let back = server
+            .post(
+                &format!("/api/sessions/{whole}/rewind"),
+                json!({"turn": turns[1]}),
+            )
+            .await;
+        assert_eq!(back.status(), StatusCode::OK);
+        assert_eq!(shown(&server, &whole), ["one", "answer 1"]);
+
+        for branch in [&whole, &early] {
+            let deleted = server
+                .request(reqwest::Method::DELETE, &format!("/api/sessions/{branch}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
+        }
+        assert_eq!(shown(&server, &id), ["one", "answer 1", "two", "answer 2"]);
+        say_in(&server, &id, "still here").await;
+        assert_eq!(
+            asked.lock().unwrap().last().unwrap(),
+            &["one", "answer 1", "two", "answer 2", "still here"]
+        );
+    }
+}
+
+/// What the agent of another session wrote is said again as an agent's
+/// words, not as the user's.
+#[tokio::test]
+async fn an_agents_message_said_again_stays_an_agents() {
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let server = Server::start(&api).await;
+    let id = new_session(&server).await;
+    let session = server.state.session(&id).unwrap();
+    let turn = session
+        .start_agent_turn("do it".into(), "origin".into())
+        .unwrap();
+    server.state.spawn_turn(turn);
+    idle(&server, &id).await;
+    let turn = turns_of(&server, &id).pop().unwrap();
+    let rewind = format!("/api/sessions/{id}/rewind");
+    server
+        .post(&rewind, json!({"turn": turn, "resend": true}))
+        .await;
+    idle(&server, &id).await;
+    assert!(session.agent_turn());
+    let events = events_of(&server, &id);
+    let said = events
+        .iter()
+        .find(|event| event["type"] == "user_message")
+        .unwrap();
+    assert_eq!(said["from"], "origin");
+    // Nor does it come back as something the user typed.
+    let turn = turns_of(&server, &id).pop().unwrap();
+    let back: Value = server
+        .post(&rewind, json!({"turn": turn}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(back["text"], "");
+}
+
+/// What the user said while an agent's turn ran is still the user's when that
+/// turn runs again.
+#[tokio::test]
+async fn what_the_user_added_to_an_agents_turn_stays_the_users() {
+    let api = fake_api(Arc::new(Notify::new())).await;
+    let server = Server::start(&api).await;
+    let created: Value = server
+        .post("/api/sessions", json!({"approval_mode": "ask"}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    let id = created["id"].as_str().unwrap().to_string();
+    let approve = async || {
+        let events = server.wait_for(&id, "approval_requested", 1).await;
+        let asked = events
+            .iter()
+            .find(|event| event["type"] == "approval_requested")
+            .unwrap();
+        let approval = asked["id"].as_str().unwrap();
+        let path = format!("/api/sessions/{id}/approvals/{approval}");
+        server.post(&path, json!({"approved": true})).await;
+        idle(&server, &id).await;
+    };
+    let session = server.state.session(&id).unwrap();
+    let turn = session
+        .start_agent_turn("approve".into(), "origin".into())
+        .unwrap();
+    server.state.spawn_turn(turn);
+    server.wait_for(&id, "approval_requested", 1).await;
+    server
+        .post(
+            &format!("/api/sessions/{id}/messages"),
+            json!({"text": "do not push"}),
+        )
+        .await;
+    approve().await;
+
+    let turn = turns_of(&server, &id).pop().unwrap();
+    server
+        .post(
+            &format!("/api/sessions/{id}/rewind"),
+            json!({"turn": turn, "resend": true}),
+        )
+        .await;
+    // It comes with the first tool's result this time, after which this model
+    // asks for no other tool.
+    idle(&server, &id).await;
+    let events = events_of(&server, &id);
+    assert_eq!(
+        messages_in(&events),
+        [
+            "user_message: approve",
+            "turn_started",
+            "message_queued: do not push",
+            "user_message: do not push",
+            "message: **done**",
+            "turn_finished",
+        ]
+    );
+    let from: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "user_message")
+        .map(|event| event["from"].as_str())
+        .collect();
+    assert_eq!(from, [Some("origin"), None]);
+}
+
+/// What was taken back does not return when the file of what was said could
+/// not be written then.
+#[tokio::test]
+async fn a_timeline_that_could_not_be_written_is_written_whole_later() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let api = counting_api(asked).await;
+    let saved = tempfile::tempdir().unwrap();
+    let server = Server::start_saving(&api, Some(saved.path())).await;
+    let id = new_session(&server).await;
+    say_in(&server, &id, "one").await;
+    let two = say_in(&server, &id, "two").await;
+
+    let folder = saved.path().join("default").join(&id);
+    let (file, aside) = (folder.join("timeline.jsonl"), folder.join("aside"));
+    // A folder in its place cannot be replaced.
+    std::fs::rename(&file, &aside).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("x"), "").unwrap();
+    let rewind = format!("/api/sessions/{id}/rewind");
+    let back = server.post(&rewind, json!({"turn": two})).await;
+    assert_eq!(back.status(), StatusCode::OK);
+    std::fs::remove_dir_all(&file).unwrap();
+    std::fs::rename(&aside, &file).unwrap();
+
+    say_in(&server, &id, "three").await;
+    let kept = std::fs::read_to_string(&file).unwrap();
+    let texts: Vec<Value> = kept
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["text"].clone())
+        .collect();
+    assert_eq!(texts, ["one", "answer 1", "three", "answer 3"]);
+}
+
 /// Deleting a session deletes its conversation from chronotope too. When
 /// that cannot be done now, the session is deleted all the same and the
 /// answer says so.

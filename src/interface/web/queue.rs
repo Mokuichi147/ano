@@ -17,6 +17,8 @@ pub(super) struct Said {
     /// The title of the user's session whose agent wrote it, instead of the
     /// user.
     pub(super) from: Option<String>,
+    /// The id of the turn it starts, once it does.
+    pub(super) turn: Option<String>,
     /// Its id while it waited; `None` when it did not.
     queued: Option<String>,
 }
@@ -27,6 +29,7 @@ impl Said {
             text,
             spoken,
             from: None,
+            turn: None,
             queued: None,
         }
     }
@@ -44,6 +47,7 @@ impl Said {
             text: self.text.clone(),
             queued: self.queued.clone(),
             from: self.from.clone(),
+            turn: self.turn.clone(),
         }
     }
 
@@ -99,7 +103,7 @@ impl Queue {
     }
 
     /// Take `said` for a turn, or let it wait.
-    pub(super) fn admit(&self, mut said: Said) -> Admission {
+    pub(super) fn admit(&self, said: Said) -> Admission {
         let mut state = self.lock();
         if !state.working {
             state.working = true;
@@ -109,26 +113,44 @@ impl Queue {
         if state.waiting.len() >= MAX_WAITING {
             return Admission::Full;
         }
+        self.wait(&mut state, said);
+        Admission::Waits
+    }
+
+    /// Let `said`, which joined a turn that runs again, wait for it.
+    pub(super) fn wait_again(&self, said: Vec<Said>) {
+        let mut state = self.lock();
+        for said in said {
+            self.wait(&mut state, said);
+        }
+    }
+
+    /// Under the lock, so it is shown before the message can be taken.
+    fn wait(&self, state: &mut State, mut said: Said) {
         let id = Uuid::new_v4().to_string();
         said.queued = Some(id.clone());
-        // Under the lock, so it is shown before the message can be taken.
         self.log.push(UiEvent::MessageQueued {
             id,
             text: said.text.clone(),
         });
         state.waiting.push(said);
-        Admission::Waits
     }
 
-    /// Take `said` for a turn, unless one runs: it does not wait.
-    pub(super) fn start(&self, said: Said) -> Option<(Said, Working)> {
+    /// Let the caller start a turn, unless one runs. What the user says from
+    /// here on waits for it.
+    pub(super) fn start(&self) -> Option<Working> {
         let mut state = self.lock();
         if state.working {
             return None;
         }
         state.working = true;
         state.stopped = false;
-        Some((said, Working(Some(self.clone()))))
+        Some(Working(Some(self.clone())))
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_idle(&self) -> bool {
+        !self.lock().working
     }
 
     /// The waiting messages, oldest first, for the agent.

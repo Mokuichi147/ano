@@ -27,6 +27,14 @@ impl MemoryConversation {
         }
     }
 
+    /// Go on with `data`, such as a copy of another conversation.
+    pub fn continuing(data: SessionData) -> Self {
+        Self {
+            data,
+            replays_history: true,
+        }
+    }
+
     /// 原文履歴の記録だけに使い、リクエストはセッションなしと同じ形で送る。
     pub fn transcript_only(binding: SessionBinding) -> Self {
         Self {
@@ -94,6 +102,21 @@ impl ConversationStore for MemoryConversation {
 
     fn fail(&mut self, error: &str) -> Result<()> {
         self.data.fail(error)
+    }
+
+    fn checkpoint(&mut self, turn: &str) {
+        self.data.checkpoint(turn);
+    }
+
+    fn before_turn(&self, turn: &str) -> Result<SessionData> {
+        self.data.before_turn(turn, |_| {
+            anyhow::bail!("the conversation was compacted since, and what it was before is not kept because the conversation is not saved")
+        })
+    }
+
+    fn rewind(&mut self, turn: &str) -> Result<()> {
+        self.data = self.before_turn(turn)?;
+        Ok(())
     }
 
     fn switch_model(&mut self, choice: &ModelChoice, endpoint: &str) -> Result<()> {

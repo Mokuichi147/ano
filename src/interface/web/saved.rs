@@ -3,7 +3,10 @@
 //! and `conversation.json` (the conversation, as `--session` files keep it).
 
 use super::{events::UiEvent, session::NewSession};
-use crate::infrastructure::fs::{atomic_write, user_directory};
+use crate::{
+    domain::session::SessionData,
+    infrastructure::fs::{atomic_write, user_directory},
+};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,10 +19,8 @@ const META_FILE: &str = "meta.json";
 /// be removed yet (Windows keeps files open while they are in use).
 const DELETED_FILE: &str = "deleted";
 const CONVERSATION_FILE: &str = "conversation.json";
-/// What was said, one JSON object per line: `{"role": "user" | "assistant",
-/// "text": ...}`, with `"from"` (a session's title) for a message that the
-/// agent of another session sent. The conversation file holds more, such as internal
-/// notices, that the page never showed.
+/// What was said, one [`Line`] as JSON per line. The conversation file holds
+/// more, such as internal notices, that the page never showed.
 const TIMELINE_FILE: &str = "timeline.jsonl";
 /// Longest title, in characters.
 pub(super) const MAX_TITLE_CHARS: usize = 60;
@@ -27,6 +28,45 @@ pub(super) const MAX_TITLE_CHARS: usize = 60;
 /// `web-sessions` in the platform's data directory.
 pub fn default_sessions_dir() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "ano").map(|dirs| dirs.data_dir().join("web-sessions"))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Role {
+    User,
+    Assistant,
+}
+
+/// Something said in a session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct Line {
+    pub(super) role: Role,
+    pub(super) text: String,
+    /// The title of the session whose agent sent it, when it was not typed
+    /// by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) from: Option<String>,
+    /// The id of the turn it started; `None` for what joined a turn, for
+    /// replies, and before turns had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) turn: Option<String>,
+}
+
+impl Line {
+    /// What the page shows of it. The page can go back to before the turns
+    /// that `data`, the conversation, knows the beginnings of.
+    pub(super) fn event(&self, data: &SessionData) -> UiEvent {
+        let text = self.text.clone();
+        match self.role {
+            Role::User => UiEvent::UserMessage {
+                text,
+                queued: None,
+                from: self.from.clone(),
+                turn: self.turn.clone().filter(|turn| data.has_checkpoint(turn)),
+            },
+            Role::Assistant => UiEvent::message(text),
+        }
+    }
 }
 
 /// What is kept about a session besides its conversation.
@@ -169,33 +209,26 @@ impl SavedSessions {
         sessions
     }
 
-    /// Add what `role` (`user` or `assistant`) said to the session's
-    /// timeline; `from` is the title of the session whose agent sent it.
-    pub(super) fn append_said(
-        &self,
-        id: &str,
-        role: &str,
-        text: &str,
-        from: Option<&str>,
-    ) -> Result<()> {
+    /// Add `line` to the session's timeline.
+    pub(super) fn append_line(&self, id: &str, line: &Line) -> Result<()> {
         let path = self.folder(id)?.join(TIMELINE_FILE);
-        let mut said = serde_json::json!({"role": role, "text": text});
-        if let Some(from) = from {
-            said["from"] = from.into();
-        }
-        let mut line = said.to_string();
-        line.push('\n');
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
-            .and_then(|mut file| file.write_all(line.as_bytes()))
+            .and_then(|mut file| file.write_all(json_lines(std::slice::from_ref(line)).as_bytes()))
             .with_context(|| format!("failed to write {}", path.display()))
     }
 
-    /// What was said in the session `id`, as the page shows it. Lines that
-    /// cannot be read are skipped.
-    pub(super) fn said(&self, id: &str) -> Result<Vec<UiEvent>> {
+    /// Replace the session's timeline with `lines`.
+    pub(super) fn write_timeline(&self, id: &str, lines: &[Line]) -> Result<()> {
+        let path = self.folder(id)?.join(TIMELINE_FILE);
+        atomic_write(&path, json_lines(lines).as_bytes(), None)
+    }
+
+    /// What was said in the session `id`. Lines that cannot be read are
+    /// skipped.
+    pub(super) fn timeline(&self, id: &str) -> Result<Vec<Line>> {
         let path = self.folder(id)?.join(TIMELINE_FILE);
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
@@ -206,20 +239,45 @@ impl SavedSessions {
         };
         Ok(text
             .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter_map(|line| {
-                let text = line["text"].as_str()?.to_string();
-                match line["role"].as_str()? {
-                    "user" => Some(UiEvent::UserMessage {
-                        text,
-                        queued: None,
-                        from: line["from"].as_str().map(str::to_string),
-                    }),
-                    "assistant" => Some(UiEvent::message(text)),
-                    _ => None,
-                }
-            })
+            .filter_map(|line| serde_json::from_str(line).ok())
             .collect())
+    }
+
+    /// Write the conversation `data` and its `timeline`, copied from the
+    /// session `source`, as those of the new session `id`, with the archives
+    /// that going back past a compaction needs.
+    pub(super) fn write_copy(
+        &self,
+        source: &str,
+        id: &str,
+        data: &SessionData,
+        timeline: &[Line],
+    ) -> Result<()> {
+        let (from, to) = (self.folder(source)?, self.folder(id)?);
+        std::fs::create_dir_all(&to)
+            .with_context(|| format!("failed to create {}", to.display()))?;
+        for archive in data
+            .compactions
+            .iter()
+            .filter_map(|record| record.archive_file.as_deref())
+            // Only names of files in the session's folder.
+            .filter(|name| Path::new(name).file_name() == Some(name.as_ref()))
+        {
+            match std::fs::copy(from.join(archive), to.join(archive)) {
+                Ok(_) => {}
+                // The copy only cannot go back past it, as the original.
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).with_context(|| format!("failed to copy {archive}"))
+                }
+            }
+        }
+        atomic_write(
+            &self.conversation_path(id)?,
+            &serde_json::to_vec_pretty(data)?,
+            None,
+        )?;
+        self.write_timeline(id, timeline)
     }
 
     /// Delete the files of the session `id`. The folder is marked deleted
@@ -239,6 +297,13 @@ impl SavedSessions {
             }
         }
     }
+}
+
+fn json_lines(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .map(|line| format!("{}\n", serde_json::json!(line)))
+        .collect()
 }
 
 /// A title from the first message of a session: its first line, cut.

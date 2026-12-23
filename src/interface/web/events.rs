@@ -40,6 +40,10 @@ pub(super) enum UiEvent {
         /// not typed by the user.
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<String>,
+        /// The id of the turn it starts, with which the page can go back to
+        /// before it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        turn: Option<String>,
     },
     /// What the user said while a turn runs: it waits until the agent takes
     /// it (`UserMessage`) or it is dropped.
@@ -90,6 +94,16 @@ pub(super) enum UiEvent {
         error: Option<String>,
         cancelled: bool,
     },
+    /// The conversation went back to before `turn`: the message that
+    /// started it and all that follows it are no longer part of it.
+    Rewound {
+        turn: String,
+        /// The plan as it was then.
+        plan: TaskPlan,
+    },
+    /// The page starts over with what was said before, which follows up to a
+    /// `Rewound`.
+    Reset,
     /// The session ended; no more events follow.
     Closed,
 }
@@ -102,6 +116,7 @@ impl UiEvent {
             text,
             queued: None,
             from: None,
+            turn: None,
         }
     }
 
@@ -139,6 +154,8 @@ pub(super) struct Progress {
 #[derive(Default)]
 struct LogState {
     next_id: u64,
+    /// The last event dropped from `events` because there were too many.
+    dropped: u64,
     events: VecDeque<Outgoing>,
     /// The message being generated.
     partial: String,
@@ -188,7 +205,8 @@ impl EventLog {
         };
         state.events.push_back(outgoing.clone());
         if state.events.len() > MAX_LOGGED_EVENTS {
-            state.events.pop_front();
+            let oldest = state.events.pop_front();
+            state.dropped = oldest.and_then(|event| event.id).unwrap_or(state.dropped);
         }
         // Nobody may be listening.
         self.sender.send(outgoing).ok();
@@ -292,6 +310,38 @@ impl EventLog {
         self.push_locked(&mut state, &finished);
     }
 
+    /// Take back `turn` and what followed. `kept` is what was said before
+    /// it, with which the log starts over when it no longer holds the
+    /// beginning of the turn.
+    pub(super) fn rewind(&self, turn: &str, plan: &TaskPlan, kept: Vec<UiEvent>) {
+        let mut state = self.lock();
+        let start = state.events.iter().position(|event| {
+            // Few events name the turn, so few are parsed.
+            event.data.contains(turn)
+                && serde_json::from_str::<Value>(&event.data)
+                    .is_ok_and(|event| event["type"] == "user_message" && event["turn"] == turn)
+        });
+        state.progress.plan = Some(plan.clone());
+        // Ids go on from the last one, so a page that reconnects after an
+        // event taken back still gets what follows.
+        match start {
+            Some(start) => state.events.truncate(start),
+            None => {
+                state.events.clear();
+                state.dropped = 0;
+                self.push_locked(&mut state, &UiEvent::Reset);
+                for event in &kept {
+                    self.push_locked(&mut state, event);
+                }
+            }
+        }
+        let rewound = UiEvent::Rewound {
+            turn: turn.to_string(),
+            plan: plan.clone(),
+        };
+        self.push_locked(&mut state, &rewound);
+    }
+
     /// A log for a conversation kept from before: what was said in it
     /// (`timeline`, oldest first), with the plan and usage. What the agent
     /// did in between is not kept, so it is not shown.
@@ -368,9 +418,8 @@ impl EventLog {
     /// and `truncated` tells it that older ones are missing.
     pub(super) fn subscribe(&self, after: u64) -> (Vec<Outgoing>, broadcast::Receiver<Outgoing>) {
         let state = self.lock();
-        let first = state.events.front().and_then(|event| event.id);
         let mut backlog = Vec::new();
-        if first.is_some_and(|first| first > after + 1) {
+        if state.dropped > after {
             backlog.push(Outgoing {
                 id: None,
                 data: json!({"type": "reset", "truncated": true})
@@ -494,6 +543,51 @@ mod tests {
         let (backlog, _) = log.subscribe(2);
         assert_eq!(backlog.len(), MAX_LOGGED_EVENTS);
         assert_eq!(backlog[0].id, Some(3));
+    }
+
+    fn turn(log: &EventLog, id: &str) {
+        log.start_turn(&[UiEvent::UserMessage {
+            text: id.into(),
+            queued: None,
+            from: None,
+            turn: Some(id.into()),
+        }]);
+        log.push(UiEvent::message(format!("re: {id}")));
+    }
+
+    #[test]
+    fn a_turn_taken_back_leaves_the_log_and_every_page_hears_of_it() {
+        let log = EventLog::default();
+        turn(&log, "one");
+        turn(&log, "two");
+        let (_, mut live) = log.subscribe(6);
+        log.rewind("two", &TaskPlan::default(), Vec::new());
+        assert_eq!(live.try_recv().unwrap().id, Some(7));
+        // A new page sees only what is left, and one that was at an event
+        // taken back hears what became of it.
+        let left = ["user_message", "turn_started", "message", "rewound"];
+        assert_eq!(types(&log.subscribe(0).0), left);
+        assert_eq!(types(&log.subscribe(5).0), ["rewound"]);
+        // Going back to the start is not events lost.
+        log.rewind("one", &TaskPlan::default(), Vec::new());
+        assert_eq!(types(&log.subscribe(0).0), ["rewound"]);
+    }
+
+    #[test]
+    fn a_log_without_the_beginning_of_the_turn_starts_over() {
+        let log = EventLog::default();
+        turn(&log, "one");
+        turn(&log, "two");
+        for _ in 0..MAX_LOGGED_EVENTS {
+            log.push(UiEvent::TurnStarted);
+        }
+        let kept = vec![UiEvent::said("one".into())];
+        log.rewind("two", &TaskPlan::default(), kept);
+        for after in [0, MAX_LOGGED_EVENTS as u64] {
+            let shown = types(&log.subscribe(after).0);
+            // The last one brings the plan, and that no turn runs.
+            assert_eq!(shown, ["reset", "user_message", "rewound"]);
+        }
     }
 
     #[test]

@@ -223,6 +223,18 @@ pub trait ConversationStore: Send + Sync {
     fn skip_pending(&mut self, message: &str) -> Result<()>;
     fn complete(&mut self) -> Result<()>;
     fn fail(&mut self, error: &str) -> Result<()>;
+    /// Note, before a turn starts, that `turn` begins here, so that the
+    /// conversation can go back to before it. It is saved with the turn.
+    fn checkpoint(&mut self, _turn: &str) {}
+    /// The conversation as it was before `turn`, which is not changed.
+    fn before_turn(&self, _turn: &str) -> Result<SessionData> {
+        anyhow::bail!("this conversation store cannot go back")
+    }
+    /// Go back to before `turn`: it and what followed are no longer part of
+    /// the conversation. What they did is not undone.
+    fn rewind(&mut self, _turn: &str) -> Result<()> {
+        anyhow::bail!("this conversation store cannot go back")
+    }
     /// 以後の応答を別のモデル・接続先から受け取る。
     /// 詳細は [`crate::domain::session::SessionData::switch_model`]。
     fn switch_model(

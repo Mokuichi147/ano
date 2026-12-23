@@ -378,6 +378,16 @@ impl Agent {
         Ok(())
     }
 
+    /// Take the conversation in `store` back to before `turn`. The raw
+    /// history keeps what was taken back, and that it was; the next run
+    /// sends that along.
+    pub fn rewind(&self, store: &mut dyn ConversationStore, turn: &str) -> Result<()> {
+        match &self.history {
+            Some(history) => history.wrap(store)?.rewind(turn),
+            None => store.rewind(turn),
+        }
+    }
+
     /// Stream the text of the model's messages to `listener` while they are
     /// generated. Every message of the run, including progress before tool
     /// calls, is delivered; `AgentResult::streamed` then tells the caller

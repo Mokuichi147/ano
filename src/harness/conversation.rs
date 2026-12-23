@@ -37,6 +37,14 @@ pub struct Conversation {
     pub connections: Connections,
 }
 
+impl Conversation {
+    /// Go back to before `turn` (`TurnInput::turn`). What the turns taken
+    /// back did is not undone.
+    pub fn rewind(&mut self, turn: &str) -> Result<()> {
+        self.agent.rewind(self.store.as_mut(), turn)
+    }
+}
+
 /// A conversation before its agent is built: its run settings, with the
 /// instructions of the workspace and the user's skills, and its models.
 pub struct Opening {
@@ -201,6 +209,9 @@ pub struct TurnInput {
     pub instructions: Option<String>,
     /// Written by an agent rather than the user.
     pub from_agent: bool,
+    /// The turn's name, with which the conversation can go back to before it
+    /// (`Conversation::rewind`).
+    pub turn: Option<String>,
 }
 
 /// How a turn ended.
@@ -302,6 +313,11 @@ fn lock_control(control: &Mutex<TurnControl>) -> std::sync::MutexGuard<'_, TurnC
 }
 
 impl Turn {
+    /// The conversation the turn holds, before it runs.
+    pub fn conversation(&mut self) -> &mut Conversation {
+        &mut self.conversation
+    }
+
     /// Give the conversation back without running the turn.
     pub fn release(self) -> OwnedMutexGuard<Conversation> {
         self.conversation
@@ -316,6 +332,7 @@ impl Turn {
             approval_request,
             instructions,
             from_agent,
+            turn,
         } = input;
         let Self {
             mut conversation,
@@ -337,6 +354,9 @@ impl Turn {
             instructions,
             from_agent,
         };
+        if let Some(turn) = &turn {
+            store.checkpoint(turn);
+        }
         // A dropped sender cancels as well. Cancellation comes first, so a
         // turn cancelled before it ran does not start.
         let outcome = tokio::select! {
