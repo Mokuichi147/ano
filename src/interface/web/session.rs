@@ -5,7 +5,7 @@ use super::{
     approval::{PendingApprovals, WebApproval},
     events::{EventLog, Progress, UiEvent},
     queue::{Admission, Queue, Said, Working},
-    saved::{title_from, SavedMeta, SavedSessions},
+    saved::{title_from, Line, Role, SavedMeta, SavedSessions, MAX_TITLE_CHARS},
     SPOKEN_FROM_HERE, SPOKEN_REPLY,
 };
 pub(super) use crate::harness::conversation::TurnRefused;
@@ -17,10 +17,10 @@ use crate::{
         ports::{ConversationStore, McpGateway},
     },
     config::{AppConfig, ModelRequest, ModelSelection, DEFAULT_PRESET},
-    domain::approval::ApprovalMode,
+    domain::{approval::ApprovalMode, session::SessionData, text::cut_within},
     harness::{
         approval::ApprovalFactory,
-        conversation::{Opening, TurnInput, TurnOutcome, Turns},
+        conversation::{Conversation, Opening, Turn, TurnInput, TurnOutcome, Turns},
         models::switch_model,
         profile::{ExecutionProfile, Permissions},
         Harness,
@@ -146,6 +146,8 @@ pub(super) struct WebSession {
     /// Where the session is kept, when it is.
     saved: Option<Arc<SavedSessions>>,
     meta: Arc<Mutex<SavedMeta>>,
+    /// What was said, as it is kept.
+    timeline: Arc<Mutex<Timeline>>,
     /// The raw history of the conversation, when it is recorded.
     recorded: Option<Recorded>,
     /// The last turn was started by the agent of another session.
@@ -194,6 +196,26 @@ struct Chosen {
     endpoint: String,
 }
 
+/// Where a session that opens comes from.
+pub(super) enum Origin {
+    New(NewSession),
+    /// It was kept, and continues its conversation.
+    Saved(SavedMeta),
+    /// It continues a copy of another session's conversation.
+    Copy(Box<SessionCopy>),
+}
+
+/// A copy of a session's conversation, or of its beginning, for a session
+/// of its own.
+pub(super) struct SessionCopy {
+    /// The new session's.
+    pub(super) meta: SavedMeta,
+    /// The id of the session it was copied from.
+    source: String,
+    data: SessionData,
+    timeline: Vec<Line>,
+}
+
 /// What sessions are built from: shared by the sessions of a server.
 pub(super) struct Workbench<'a> {
     pub(super) config: &'a AppConfig,
@@ -208,16 +230,28 @@ pub(super) struct Workbench<'a> {
 }
 
 impl WebSession {
-    /// Resolve `request` and build the session's agent. Nothing contacts the
-    /// model until the first turn. With `saved`, the session is kept there:
-    /// a new one when `existing` is `None`, or the saved session `existing`,
-    /// which continues its conversation.
+    /// Resolve what `origin` asks for and build the session's agent. Nothing
+    /// contacts the model until the first turn. With `saved`, the session is
+    /// kept there.
     pub(super) async fn open(
         bench: Workbench<'_>,
-        mut request: NewSession,
+        origin: Origin,
         saved: Option<Arc<SavedSessions>>,
-        mut existing: Option<SavedMeta>,
     ) -> Result<Arc<Self>> {
+        let (mut request, mut existing, copied) = match origin {
+            Origin::New(request) => (request, None, None),
+            Origin::Saved(meta) => (meta.request.clone(), Some(meta), None),
+            Origin::Copy(copy) => {
+                let SessionCopy {
+                    meta,
+                    source,
+                    data,
+                    timeline,
+                } = *copy;
+                let request = meta.request.clone();
+                (request, Some(meta), Some((source, data, timeline)))
+            }
+        };
         // A saved session whose preset was removed from the settings goes
         // on with the default one, rather than not opening at all.
         if let Some(meta) = existing.as_mut() {
@@ -270,8 +304,11 @@ impl WebSession {
             updated_at_unix: now,
             request,
         });
-        let (store, log): (Box<dyn ConversationStore>, EventLog) = match &saved {
+        let (store, timeline): (Box<dyn ConversationStore>, Vec<Line>) = match &saved {
             Some(saved) => {
+                if let Some((source, data, timeline)) = &copied {
+                    saved.write_copy(source, &meta.id, data, timeline)?;
+                }
                 // A turn the server was stopped in is recorded as failed.
                 let path = saved.conversation_path(&meta.id)?;
                 // The settings may have moved the session's preset to
@@ -286,15 +323,28 @@ impl WebSession {
                 } else {
                     Session::open_as_character(path, opening.binding(), true)?
                 };
-                let data = session.data();
-                let log = EventLog::restored(saved.said(&meta.id)?, &data.plan, &data.usage);
+                let timeline = saved.timeline(&meta.id)?;
                 saved.write_meta(&meta)?;
-                (Box::new(session), log)
+                (Box::new(session), timeline)
             }
-            None => (
-                Box::new(MemoryConversation::new(opening.binding().clone())),
-                EventLog::default(),
-            ),
+            None => match copied {
+                Some((_, mut data, timeline)) => {
+                    if data.binding.endpoint != opening.binding().endpoint {
+                        data.switch_model(&choice, &opening.binding().endpoint)?;
+                    }
+                    data.binding = opening.binding().clone();
+                    (Box::new(MemoryConversation::continuing(data)), timeline)
+                }
+                None => (
+                    Box::new(MemoryConversation::new(opening.binding().clone())),
+                    Vec::new(),
+                ),
+            },
+        };
+        let log = {
+            let data = store.data();
+            let said = timeline.iter().map(|line| line.event(data)).collect();
+            EventLog::restored(said, &data.plan, &data.usage)
         };
         let recorded = bench.harness.history.as_ref().map(|history| Recorded {
             history: Arc::clone(history),
@@ -316,6 +366,10 @@ impl WebSession {
             log: Arc::clone(&log),
             saved: saved.clone(),
             meta: Arc::new(Mutex::new(meta.clone())),
+            timeline: Arc::new(Mutex::new(Timeline {
+                lines: timeline,
+                stale: false,
+            })),
         };
         let (heard, waiting) = (record.clone(), queue.clone());
         let events = Arc::clone(&log);
@@ -377,6 +431,7 @@ impl WebSession {
             chosen: Mutex::new(chosen),
             saved,
             meta: record.meta,
+            timeline: record.timeline,
             recorded,
             agent_turn: Arc::default(),
         }))
@@ -397,6 +452,12 @@ impl WebSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .title
             .clone()
+    }
+
+    /// Whether the conversation can be changed now.
+    #[cfg(test)]
+    pub(super) fn is_between_turns(&self) -> bool {
+        self.turns.between_turns().is_ok() && self.queue.is_idle()
     }
 
     /// Whether the last turn, which may still run, was started by the agent
@@ -499,27 +560,130 @@ impl WebSession {
         text: String,
         from: String,
     ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
-        let (said, working) = self
+        let working = self.queue.start().ok_or(TurnRefused::Busy)?;
+        self.run_turns(Said::by_agent(text, from), working)
+    }
+
+    /// Take the conversation back to before `turn`, between turns. Returns
+    /// what the user said in that turn, to say it differently. What the
+    /// turns taken back did, such as changes of files, is not undone.
+    pub(super) fn rewind(&self, turn: &str) -> Result<String, RewindRefused> {
+        let mut conversation = self.turns.between_turns().map_err(RewindRefused::Turn)?;
+        let taken = self.take_back(&mut conversation, turn)?;
+        Ok(typed_in_first_turn(&taken))
+    }
+
+    /// Take the conversation back to before `turn`, and run that turn again
+    /// with what was said in it. The caller spawns the returned future, as
+    /// that of `send_message`.
+    pub(super) fn rerun(
+        &self,
+        turn: &str,
+        spoken: bool,
+    ) -> Result<impl Future<Output = ()> + Send + 'static, RewindRefused> {
+        // Taken before going back, so nothing else is said in between.
+        let working = self
             .queue
-            .start(Said::by_agent(text, from))
-            .ok_or(TurnRefused::Busy)?;
-        self.run_turns(said, working)
+            .start()
+            .ok_or(RewindRefused::Turn(TurnRefused::Busy))?;
+        let mut next = self.turns.start().map_err(RewindRefused::Turn)?;
+        let taken = self.take_back(next.conversation(), turn)?;
+        let mut said: Vec<Said> = first_turn(&taken)
+            // What an agent wrote stays that: it must not pass for the
+            // user's words.
+            .map(|line| {
+                let mut said = Said::new(line.text.clone(), spoken);
+                said.from.clone_from(&line.from);
+                said
+            })
+            .collect();
+        // What the user said while an agent's turn ran joins it again as
+        // theirs, rather than starting it as the agent's.
+        let joined = if by_agent(&said) {
+            said.split_off(1)
+        } else {
+            Vec::new()
+        };
+        let work = self.work(next, said, working);
+        self.queue.wait_again(joined);
+        Ok(work)
+    }
+
+    /// Take back `turn` and what followed it. Returns what was said since.
+    fn take_back(
+        &self,
+        conversation: &mut Conversation,
+        turn: &str,
+    ) -> Result<Vec<Line>, RewindRefused> {
+        let record = self.record();
+        if record.position(turn).is_none() {
+            return Err(RewindRefused::Unknown);
+        }
+        conversation.rewind(turn).map_err(RewindRefused::Failed)?;
+        Ok(record.take_back(turn, conversation.store.data()))
+    }
+
+    /// Copy the conversation, or what it was before the turn `before`, for a
+    /// session of its own; between turns.
+    pub(super) fn copy(&self, before: Option<&str>) -> Result<SessionCopy, RewindRefused> {
+        let conversation = self.turns.between_turns().map_err(RewindRefused::Turn)?;
+        let store = conversation.store.as_ref();
+        let record = self.record();
+        let mut timeline = record.timeline().lines.clone();
+        let mut data = match before {
+            Some(turn) => {
+                let start = record.position(turn).ok_or(RewindRefused::Unknown)?;
+                timeline.truncate(start);
+                store.before_turn(turn).map_err(RewindRefused::Failed)?
+            }
+            None => store.data().clone(),
+        };
+        data.branch_off();
+        let mut meta = self
+            .meta
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        // With nothing said yet, the first message names it.
+        meta.title = if timeline.is_empty() {
+            String::new()
+        } else {
+            branch_title(&meta.title)
+        };
+        meta.id = Uuid::new_v4().to_string();
+        meta.created_at_unix = unix_now();
+        meta.updated_at_unix = meta.created_at_unix;
+        Ok(SessionCopy {
+            meta,
+            source: self.id().to_string(),
+            data,
+            timeline,
+        })
     }
 
     /// Run a turn with `said`, and those that follow from what waited.
     fn run_turns(
         &self,
         said: Said,
-        mut working: Working,
+        working: Working,
     ) -> Result<impl Future<Output = ()> + Send + 'static, TurnRefused> {
-        let mut turn = self.turns.start()?;
-        let mut said = vec![said];
+        let turn = self.turns.start()?;
+        Ok(self.work(turn, vec![said], working))
+    }
+
+    /// Run `turn` with `said`, and the turns that follow from what waited.
+    fn work(
+        &self,
+        mut turn: Turn,
+        mut said: Vec<Said>,
+        mut working: Working,
+    ) -> impl Future<Output = ()> + Send + 'static {
         let (turns, queue) = (self.turns.clone(), self.queue.clone());
         let agent_turn = Arc::clone(&self.agent_turn);
         let record = self.record();
         agent_turn.store(by_agent(&said), Ordering::SeqCst);
-        record.start_turn(&said);
-        Ok(async move {
+        record.start_turn(&mut said);
+        async move {
             loop {
                 // Only the user's messages wait, so one of an agent is alone.
                 let from_agent = by_agent(&said);
@@ -534,6 +698,7 @@ impl WebSession {
                     .first()
                     .filter(|_| from_agent)
                     .map(|said| format!("{SENT_BY_AGENT_REQUEST}{}", said.text));
+                let id = said.first().and_then(|said| said.turn.clone());
                 let input = said
                     .into_iter()
                     .map(|said| InputPart::Text(said.text))
@@ -544,6 +709,7 @@ impl WebSession {
                         approval_request,
                         instructions,
                         from_agent,
+                        turn: id,
                     })
                     .await;
                 // What the user said for the turn they stopped must not start
@@ -552,7 +718,7 @@ impl WebSession {
                 record.finish_turn(conversation.store.as_ref(), outcome);
                 let mut held = conversation;
                 loop {
-                    let Some((waiting, still, conversation)) = working.next(held) else {
+                    let Some((mut waiting, still, conversation)) = working.next(held) else {
                         return;
                     };
                     // Fails only when the session has ended.
@@ -564,7 +730,7 @@ impl WebSession {
                     // had no turn to cancel.
                     if !queue.drop_if_stopped() {
                         agent_turn.store(by_agent(&waiting), Ordering::SeqCst);
-                        record.start_turn(&waiting);
+                        record.start_turn(&mut waiting);
                         (turn, said) = (next, waiting);
                         break;
                     }
@@ -572,7 +738,7 @@ impl WebSession {
                     held = next.release();
                 }
             }
-        })
+        }
     }
 
     fn record(&self) -> Record {
@@ -580,6 +746,7 @@ impl WebSession {
             log: Arc::clone(&self.log),
             saved: self.saved.clone(),
             meta: Arc::clone(&self.meta),
+            timeline: Arc::clone(&self.timeline),
         }
     }
 
@@ -665,6 +832,43 @@ pub(super) enum SendRefused {
     Full,
 }
 
+/// Why a session did not go back.
+#[derive(Debug)]
+pub(super) enum RewindRefused {
+    Turn(TurnRefused),
+    /// The turn is not in the conversation (any more).
+    Unknown,
+    /// The conversation as it was cannot be read or saved; it is unchanged.
+    Failed(anyhow::Error),
+}
+
+/// What was said in the turn that `lines` start with.
+fn first_turn(lines: &[Line]) -> impl Iterator<Item = &Line> {
+    lines
+        .iter()
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || line.turn.is_none())
+        .map(|(_, line)| line)
+        .filter(|line| line.role == Role::User)
+}
+
+/// What the user typed in the turn that `lines` start with.
+fn typed_in_first_turn(lines: &[Line]) -> String {
+    first_turn(lines)
+        .filter(|line| line.from.is_none())
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The title of a session that branched off the one titled `title`.
+fn branch_title(title: &str) -> String {
+    const MARK: &str = "（分岐）";
+    let title = title.strip_suffix(MARK).unwrap_or(title);
+    let title = cut_within(title, MAX_TITLE_CHARS - MARK.chars().count());
+    format!("{title}{MARK}")
+}
+
 /// Where a session records what happens in its turns: for the pages that
 /// show it, and in its files when it is kept. Clones share it.
 #[derive(Clone)]
@@ -672,23 +876,87 @@ struct Record {
     log: Arc<EventLog>,
     saved: Option<Arc<SavedSessions>>,
     meta: Arc<Mutex<SavedMeta>>,
+    timeline: Arc<Mutex<Timeline>>,
+}
+
+/// What was said in a session, oldest first.
+#[derive(Default)]
+struct Timeline {
+    lines: Vec<Line>,
+    /// Writing it failed, so its file differs: the next write replaces the
+    /// file rather than adding to it.
+    stale: bool,
 }
 
 impl Record {
-    fn start_turn(&self, said: &[Said]) {
+    /// Start a turn with `said`, giving it an id.
+    fn start_turn(&self, said: &mut [Said]) {
+        if let Some(first) = said.first_mut() {
+            first.turn = Some(Uuid::new_v4().to_string());
+        }
         self.log
             .start_turn(&said.iter().map(Said::event).collect::<Vec<_>>());
         self.touch(said.first().map(|said| said.text.as_str()));
         for said in said {
-            self.keep_said("user", &said.text, said.from.as_deref());
+            self.keep_said(said);
         }
+    }
+
+    fn timeline(&self) -> std::sync::MutexGuard<'_, Timeline> {
+        self.timeline
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Where `turn` starts in the timeline.
+    fn position(&self, turn: &str) -> Option<usize> {
+        self.timeline()
+            .lines
+            .iter()
+            .position(|line| line.turn.as_deref() == Some(turn))
+    }
+
+    /// The conversation went back to before `turn` and is now `data`. Returns
+    /// what was said since.
+    fn take_back(&self, turn: &str, data: &SessionData) -> Vec<Line> {
+        let start = self.position(turn);
+        let mut timeline = self.timeline();
+        let taken = start
+            .map(|start| timeline.lines.split_off(start))
+            .unwrap_or_default();
+        let kept = timeline.lines.iter().map(|line| line.event(data)).collect();
+        self.log.rewind(turn, &data.plan, kept);
+        {
+            let mut meta = self
+                .meta
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // What named the session was taken back; the next message does.
+            if timeline.lines.is_empty()
+                && taken
+                    .first()
+                    .is_some_and(|line| title_from(&line.text) == meta.title)
+            {
+                meta.title.clear();
+            }
+            if let Some(saved) = &self.saved {
+                let written = saved.write_timeline(&meta.id, &timeline.lines);
+                timeline.stale = written.is_err();
+                if let Err(error) = written {
+                    eprintln!("warning: cannot save session {}: {error:#}", meta.id);
+                }
+            }
+        }
+        drop(timeline);
+        self.touch(None);
+        taken
     }
 
     /// The agent takes `said` while a turn runs.
     fn interject(&self, said: Vec<Said>) -> Interjection {
         for said in &said {
             self.log.push(said.event());
-            self.keep_said("user", &said.text, said.from.as_deref());
+            self.keep_said(said);
         }
         Interjection {
             // The turn may have started without being asked to speak.
@@ -704,7 +972,12 @@ impl Record {
         let finished = match outcome {
             TurnOutcome::Completed(result) => {
                 if !result.text.trim().is_empty() {
-                    self.keep_said("assistant", &result.text, None);
+                    self.keep(Line {
+                        role: Role::Assistant,
+                        text: result.text.clone(),
+                        from: None,
+                        turn: None,
+                    });
                 }
                 let finished = turn_finished(store, Some(&result), None, false);
                 if !result.streamed && !result.text.trim().is_empty() {
@@ -743,7 +1016,18 @@ impl Record {
         }
     }
 
-    fn keep_said(&self, role: &str, text: &str, from: Option<&str>) {
+    fn keep_said(&self, said: &Said) {
+        self.keep(Line {
+            role: Role::User,
+            text: said.text.clone(),
+            from: said.from.clone(),
+            turn: said.turn.clone(),
+        });
+    }
+
+    fn keep(&self, line: Line) {
+        let mut timeline = self.timeline();
+        timeline.lines.push(line);
         if let Some(saved) = &self.saved {
             let id = self
                 .meta
@@ -751,7 +1035,12 @@ impl Record {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .id
                 .clone();
-            if let Err(error) = saved.append_said(&id, role, text, from) {
+            let written = match timeline.lines.last() {
+                Some(line) if !timeline.stale => saved.append_line(&id, line),
+                _ => saved.write_timeline(&id, &timeline.lines),
+            };
+            timeline.stale = written.is_err();
+            if let Err(error) = written {
                 eprintln!("warning: cannot save session {id}: {error:#}");
             }
         }

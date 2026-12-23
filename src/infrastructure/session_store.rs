@@ -265,6 +265,36 @@ impl ConversationStore for Session {
         self.save()
     }
 
+    fn checkpoint(&mut self, turn: &str) {
+        self.data.checkpoint(turn);
+    }
+
+    fn before_turn(&self, turn: &str) -> Result<SessionData> {
+        self.data.before_turn(turn, |record| {
+            let archive = record
+                .archive_file
+                .as_deref()
+                .context("the conversation was compacted since without an archive")?;
+            // The archives are siblings of the session file.
+            let name = Path::new(archive)
+                .file_name()
+                .filter(|name| *name == archive)
+                .context("invalid archive name in the session file")?;
+            Self::inspect(self.path.with_file_name(name))
+                .context("the conversation was compacted since, and its archive cannot be read")
+        })
+    }
+
+    fn rewind(&mut self, turn: &str) -> Result<()> {
+        let data = self.before_turn(turn)?;
+        let original = std::mem::replace(&mut self.data, data);
+        if let Err(error) = self.save() {
+            self.data = original;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     fn switch_model(&mut self, choice: &ModelChoice, endpoint: &str) -> Result<()> {
         let original = self.data.clone();
         self.data.switch_model(choice, endpoint)?;
@@ -461,6 +491,39 @@ mod tests {
             .find(|entry| entry.file_name().to_string_lossy().contains("archive-"))
             .unwrap();
         assert_eq!(Session::inspect(archive.path()).unwrap().history, original);
+    }
+
+    #[test]
+    fn a_reopened_session_goes_back_past_its_compaction() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("work.json");
+        let say = |session: &mut Session, turn: &str| {
+            session.checkpoint(turn);
+            session
+                .begin_turn(&json!([{"role":"user","content":turn}]))
+                .unwrap();
+            session.complete().unwrap();
+        };
+        {
+            let mut session = Session::open(&path, binding(), false).unwrap();
+            say(&mut session, "a");
+            say(&mut session, "b");
+            let (history, record) = compacted_history(&json!({"object":"response.compaction","id":"cmp1","output":[{"type":"compaction","encrypted_content":"opaque"}]}), &session.data.history).unwrap();
+            session.replace_history(history, record).unwrap();
+            say(&mut session, "c");
+        }
+        let mut session = Session::open(&path, binding(), false).unwrap();
+        let id = session.data.conversation_id.clone();
+        assert!(session.rewind("missing").is_err());
+        assert_eq!(session.data.history.len(), 2);
+        session.rewind("b").unwrap();
+        drop(session);
+
+        let saved = Session::inspect(&path).unwrap();
+        assert_eq!(saved.history, [json!({"role":"user","content":"a"})]);
+        assert_eq!(saved.conversation_id, id);
+        assert!(saved.compactions.is_empty());
+        assert!(saved.has_checkpoint("a") && !saved.has_checkpoint("c"));
     }
 
     #[test]

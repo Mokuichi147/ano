@@ -14,6 +14,7 @@ use naui::{
 use serde_json::Value;
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     future::Future,
     rc::Rc,
 };
@@ -60,6 +61,9 @@ pub struct App {
     /// The working folder and preset chosen last, for the next session.
     last: RefCell<Option<Choice>>,
     chat: RefCell<Option<Rc<Chat>>>,
+    /// What came back from conversations not shown then, for their composers
+    /// when they are, by session.
+    drafts: RefCell<HashMap<String, String>>,
     /// Whether the session shown runs a turn, to list the sessions again
     /// when it ends.
     running: Cell<bool>,
@@ -308,6 +312,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         options: RefCell::new(None),
         last: RefCell::new(None),
         chat: RefCell::new(None),
+        drafts: RefCell::new(HashMap::new()),
         running: Cell::new(false),
         view: Cell::new(0),
     });
@@ -387,6 +392,13 @@ impl App {
 
     pub fn chat(&self) -> Option<Rc<Chat>> {
         self.chat.borrow().clone()
+    }
+
+    /// Keep `text` for the composer of `session` when it is shown again.
+    pub fn keep_draft(&self, session: &str, text: &str) {
+        self.drafts
+            .borrow_mut()
+            .insert(session.to_string(), text.to_string());
     }
 
     /// Let go of the conversation shown, and of its layout for the
@@ -959,6 +971,9 @@ impl App {
                     chat.focus();
                 }
                 let id = chat.id().to_string();
+                if let Some(draft) = self.drafts.borrow_mut().remove(&id) {
+                    chat.put_before(&draft);
+                }
                 *self.chat.borrow_mut() = Some(chat);
                 self.offer_delete();
                 self.show(Some(session_key(&id)));

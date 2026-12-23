@@ -424,6 +424,23 @@ impl ConversationStore for RecordedConversation<'_> {
         self.inner.fail(error)?;
         self.clear_active()
     }
+    fn checkpoint(&mut self, turn: &str) {
+        self.inner.checkpoint(turn);
+    }
+    fn before_turn(&self, turn: &str) -> Result<SessionData> {
+        self.inner.before_turn(turn)
+    }
+    /// 取り消した発言も原文には残るので、取り消したことを続けて記録する。
+    fn rewind(&mut self, turn: &str) -> Result<()> {
+        // 戻れないときに、戻ったという記録だけを残さない。
+        self.inner.before_turn(turn)?;
+        let turns = self.inner.data().turns_from(turn);
+        self.notice(
+            &format!("ユーザーが会話を巻き戻しました。直前の {turns} ターンの発言と返答は取り消され、以後の会話には含まれません"),
+            "ok",
+        )?;
+        self.inner.rewind(turn)
+    }
     fn switch_model(&mut self, choice: &ModelChoice, endpoint: &str) -> Result<()> {
         self.inner.switch_model(choice, endpoint)?;
         self.notice(

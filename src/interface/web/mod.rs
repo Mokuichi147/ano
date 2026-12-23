@@ -50,7 +50,10 @@ use queue::Said;
 use saved::SavedSessions;
 use serde::Deserialize;
 use serde_json::json;
-use session::{MissingWorkspace, NewSession, SendRefused, TurnRefused, WebSession, Workbench};
+use session::{
+    MissingWorkspace, NewSession, Origin, RewindRefused, SendRefused, SessionCopy, TurnRefused,
+    WebSession, Workbench,
+};
 use std::{
     collections::BTreeMap,
     convert::Infallible,
@@ -176,10 +179,45 @@ impl WebState {
     /// when there are too many.
     async fn create_session(&self, request: NewSession) -> Result<Arc<WebSession>> {
         let _creating = self.creating.lock().await;
+        self.add_session(Origin::New(request)).await
+    }
+
+    /// Open a session that continues a copy of the conversation of the
+    /// session `id`, or of what it was before the turn `before`. `None`
+    /// without the session.
+    async fn fork_session(
+        &self,
+        id: &str,
+        before: Option<&str>,
+    ) -> Option<Result<Arc<WebSession>, RewindRefused>> {
+        // Nor is the session deleted while it is copied.
+        let _creating = self.creating.lock().await;
+        let copy = match self.session(id)?.copy(before) {
+            Ok(copied) => copied,
+            Err(refused) => return Some(Err(refused)),
+        };
+        Some(self.open_copy(copy).await.map_err(RewindRefused::Failed))
+    }
+
+    async fn open_copy(&self, copy: SessionCopy) -> Result<Arc<WebSession>> {
+        let id = copy.meta.id.clone();
+        let opened = self.add_session(Origin::Copy(Box::new(copy))).await;
+        if let (Err(_), Some(saved)) = (&opened, &self.saved) {
+            // Part of it may have been written.
+            if let Err(error) = saved.remove(&id) {
+                eprintln!("warning: {error:#}");
+            }
+        }
+        opened
+    }
+
+    /// Open a session from `origin`, which is not kept yet, while the caller
+    /// holds `creating`.
+    async fn add_session(&self, origin: Origin) -> Result<Arc<WebSession>> {
         if self.sessions().len() >= MAX_SESSIONS {
             return Err(SessionLimit.into());
         }
-        let session = WebSession::open(self.workbench(), request, self.saved.clone(), None).await?;
+        let session = WebSession::open(self.workbench(), origin, self.saved.clone()).await?;
         self.sessions
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -402,9 +440,8 @@ async fn restore_sessions(state: &WebState) {
         let id = meta.id.clone();
         match WebSession::open(
             state.workbench(),
-            meta.request.clone(),
+            Origin::Saved(meta),
             Some(Arc::clone(saved)),
-            Some(meta),
         )
         .await
         {
@@ -471,6 +508,8 @@ fn router(state: Arc<WebState>) -> Router {
         .route("/sessions/{id}", get(get_session).delete(delete_session))
         .route("/sessions/{id}/messages", post(send_message))
         .route("/sessions/{id}/cancel", post(cancel_turn))
+        .route("/sessions/{id}/rewind", post(rewind_session))
+        .route("/sessions/{id}/fork", post(fork_session))
         .route("/sessions/{id}/preset", post(set_preset))
         .route("/sessions/{id}/approvals/{approval}", post(answer_approval))
         .route("/sessions/{id}/events", get(session_events))
@@ -1169,6 +1208,83 @@ async fn send_message(
     };
     state.spawn_turn(turn);
     StatusCode::ACCEPTED.into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RewindRequest {
+    /// The `turn` of a `user_message`.
+    turn: String,
+    /// Say what was said in that turn again, for another answer.
+    #[serde(default)]
+    resend: bool,
+    /// With `resend`, as of a message.
+    #[serde(default)]
+    spoken: bool,
+}
+
+/// Take session `id` back to before a turn, between turns. Completed actions
+/// are not undone.
+async fn rewind_session(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+    Json(request): Json<RewindRequest>,
+) -> Response {
+    let Some(session) = state.session(&id) else {
+        return session_not_found();
+    };
+    if request.resend {
+        return match session.rerun(&request.turn, request.spoken) {
+            Ok(turn) => {
+                state.spawn_turn(turn);
+                StatusCode::ACCEPTED.into_response()
+            }
+            Err(refused) => rewind_refused(refused),
+        };
+    }
+    match session.rewind(&request.turn) {
+        Ok(text) => Json(json!({ "text": text })).into_response(),
+        Err(refused) => rewind_refused(refused),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForkRequest {
+    /// The `turn` of a `user_message`, to branch off before it; without it,
+    /// the whole conversation is copied.
+    #[serde(default)]
+    before: Option<String>,
+}
+
+/// Open a session that goes on from a copy of session `id`, which stays as
+/// it is.
+async fn fork_session(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+    Json(request): Json<ForkRequest>,
+) -> Response {
+    match state.fork_session(&id, request.before.as_deref()).await {
+        Some(Ok(session)) => (
+            StatusCode::CREATED,
+            Json(json!({ "session": session.status() })),
+        )
+            .into_response(),
+        Some(Err(refused)) => rewind_refused(refused),
+        None => session_not_found(),
+    }
+}
+
+fn rewind_refused(refused: RewindRefused) -> Response {
+    match refused {
+        RewindRefused::Turn(TurnRefused::Closed) => session_not_found(),
+        RewindRefused::Turn(busy) => error_response(StatusCode::CONFLICT, &busy.to_string()),
+        RewindRefused::Unknown => error_response(
+            StatusCode::NOT_FOUND,
+            "that turn is not in the conversation any more",
+        ),
+        RewindRefused::Failed(error) => error_response(StatusCode::CONFLICT, &format!("{error:#}")),
+    }
 }
 
 async fn cancel_turn(State(state): State<Arc<WebState>>, Path(id): Path<String>) -> Response {

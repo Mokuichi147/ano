@@ -9,8 +9,9 @@ use crate::{
     timeline::{self, one_line, pretty},
 };
 use naui::{
-    Align, Button, EventResponse, Expander, GridCell, Key, KeyEvent, Label, Orientation, Padding,
-    Scroll, ScrollPolicy, Sizing, Stack, TextArea, TextColor, TextStyle, Timer, Track, Widget,
+    Align, Button, DialogButtons, DialogResponse, EventResponse, Expander, GridCell, Key, KeyEvent,
+    Label, Orientation, Padding, Scroll, ScrollPolicy, Sizing, Stack, TextArea, TextColor,
+    TextStyle, Timer, Track, Widget,
 };
 use serde_json::{json, Value};
 use std::{
@@ -61,6 +62,9 @@ pub struct Chat {
     outbox: RefCell<VecDeque<(String, bool)>>,
     /// Messages sent from here whose turn or place in one has not come.
     awaited: Cell<usize>,
+    /// Those of `awaited` that come only after the messages the page starts
+    /// over with.
+    awaited_after: Cell<usize>,
     /// Messages that wait for the running turn, by id, below the timeline.
     waiting: RefCell<Vec<(String, Label)>>,
     waiting_box: Stack,
@@ -84,11 +88,37 @@ pub struct Chat {
     #[cfg(target_os = "ios")]
     dictated: RefCell<Option<crate::host::Subscription>>,
     stream: RefCell<Option<EventStream>>,
-    /// The copy and read-aloud buttons, which only the latest reply shows.
-    reply_actions: RefCell<Option<Stack>>,
+    /// The turns the conversation can go back to before, oldest first.
+    turns: RefCell<Vec<Turn>>,
+    /// The replies, oldest first.
+    replies: RefCell<Vec<Reply>>,
+    /// Going back or branching off is under way.
+    changing: Cell<bool>,
     /// The name of the character the conversation is with, over each of
     /// its replies; `None` when there are no characters.
     speaker: Option<String>,
+}
+
+/// A turn in the timeline.
+struct Turn {
+    id: String,
+    /// Where its message is in the timeline.
+    index: usize,
+    /// What can be done with the message.
+    buttons: Vec<Button>,
+}
+
+/// A reply in the timeline.
+struct Reply {
+    /// How long the timeline was with it at the end.
+    end: usize,
+    bubble: Stack,
+    text: String,
+    /// What can be done with it, at the end of its bubble; only the latest
+    /// reply shows it.
+    actions: Option<Stack>,
+    /// Those of `actions` that change the conversation.
+    buttons: Vec<Button>,
 }
 
 struct Live {
@@ -257,6 +287,7 @@ impl Chat {
             running: Cell::new(false),
             outbox: RefCell::new(VecDeque::new()),
             awaited: Cell::new(0),
+            awaited_after: Cell::new(0),
             waiting: RefCell::new(Vec::new()),
             waiting_box: waiting_box.clone(),
             activity,
@@ -270,7 +301,9 @@ impl Chat {
             #[cfg(target_os = "ios")]
             dictated: RefCell::new(None),
             stream: RefCell::new(None),
-            reply_actions: RefCell::new(None),
+            turns: RefCell::new(Vec::new()),
+            replies: RefCell::new(Vec::new()),
+            changing: Cell::new(false),
             speaker: crate::character::name_of(
                 &app.home_value(),
                 status["character"].as_str().unwrap_or_default(),
@@ -394,6 +427,7 @@ impl Chat {
         }
         self.preset
             .set_enabled(!running && !self.choosing.get() && self.options.borrow().is_some());
+        self.enable_changes();
         let following = self.following();
         self.doing.set_text("実行中…");
         self.activity.set_visible(running);
@@ -525,6 +559,7 @@ impl Chat {
         if self.sending.replace(true) {
             return;
         }
+        self.enable_changes();
         let chat = Rc::clone(self);
         app.spawn(async move {
             let path = format!("/api/sessions/{}/messages", chat.id);
@@ -541,6 +576,7 @@ impl Chat {
                 }
             }
             chat.sending.set(false);
+            chat.enable_changes();
         });
     }
 
@@ -556,7 +592,13 @@ impl Chat {
     fn take_back(&self, text: String) {
         let mut lines = vec![text];
         lines.extend(self.outbox.borrow_mut().drain(..).map(|(text, _)| text));
-        lines.push(self.prompt.text());
+        self.put_before(&lines.join("\n"));
+    }
+
+    /// Put `text` in the composer, before what was typed there.
+    pub fn put_before(&self, text: &str) {
+        let typed = self.prompt.text();
+        let mut lines = vec![text, &typed];
         lines.retain(|line| !line.is_empty());
         self.set_prompt(&lines.join("\n"));
     }
@@ -601,6 +643,14 @@ impl Chat {
             waiting.remove(index);
         }
         self.waiting_box.set_visible(!waiting.is_empty());
+    }
+
+    /// Nothing waits any more: the page missed what became of it.
+    fn forget_waiting(&self) {
+        let waited = self.waiting.borrow_mut().drain(..).count();
+        self.awaited.set(self.awaited.get().saturating_sub(waited));
+        self.waiting_box.clear();
+        self.waiting_box.set_visible(false);
     }
 
     /// Stop the running turn, unless it is not running or already stopping.
@@ -775,6 +825,9 @@ impl Chat {
                     }
                 }
                 if let Ok(message) = user_message(&app, text, event["from"].as_str()) {
+                    if let Some(turn) = event["turn"].as_str() {
+                        self.add_turn(&app, turn, &message);
+                    }
                     self.append(&message);
                 }
             }
@@ -790,20 +843,34 @@ impl Chat {
                 );
             }
             "turn_started" => self.set_running(true),
-            // The events that follow are all those the server kept.
+            "rewound" => {
+                self.drop_turn(&app, event["turn"].as_str().unwrap_or_default());
+                self.render_plan(&event["plan"]);
+                // It happens between turns. A page that was disconnected
+                // when the last one ended does not hear of that otherwise.
+                self.stop_speaking();
+                self.forget_waiting();
+                self.set_running(false);
+                self.awaited
+                    .set(self.awaited.get() + self.awaited_after.take());
+            }
+            // The events that follow are all those the server kept, or what
+            // was said before a turn that was taken back, up to `rewound`.
             "reset" => {
                 self.timeline.clear();
+                self.turns.borrow_mut().clear();
+                self.replies.borrow_mut().clear();
                 self.live.borrow_mut().take();
                 self.end_work();
                 self.approvals.borrow_mut().clear();
-                // The events that would settle a sent message or a stop
-                // may be among those dropped.
-                self.awaited.set(0);
                 self.cancelling.set(false);
-                self.waiting.borrow_mut().clear();
-                self.waiting_box.clear();
-                self.waiting_box.set_visible(false);
-                if event["truncated"] == true {
+                self.forget_waiting();
+                let awaited = self.awaited.take();
+                // The events that would settle a sent message may be among
+                // those dropped.
+                let truncated = event["truncated"] == true;
+                self.awaited_after.set(if truncated { 0 } else { awaited });
+                if truncated {
                     self.notice(
                         "古いイベントは保持の上限を超えたため表示されません。",
                         TextColor::Secondary,
@@ -900,7 +967,7 @@ impl Chat {
 
     /// A complete message, its Markdown `text` laid out, with a button that
     /// copies it; it takes the place of the streamed text.
-    fn show_message(&self, app: &App, text: &str) {
+    fn show_message(self: &Rc<Self>, app: &App, text: &str) {
         #[cfg(target_os = "ios")]
         if self.speaking.get() {
             crate::device::reply(text, true);
@@ -927,32 +994,314 @@ impl Chat {
             platform::show_markdown(&app.ui, &body, text);
             bubble.append(&body);
         }
-        // The browser allows the clipboard only on https and this computer;
-        // elsewhere the reader selects the text.
-        let buttons = app.ui.stack(Orientation::Horizontal);
-        if let Ok(buttons) = buttons {
-            buttons.set_spacing(8.0);
-            if platform::can_copy() {
-                if let Ok(copy) = copy_button(app, text) {
-                    buttons.append(&copy);
-                }
+        if let Some(earlier) = self.replies.borrow_mut().last_mut() {
+            if let Some(actions) = &earlier.actions {
+                actions.set_visible(false);
             }
-            #[cfg(target_os = "ios")]
-            if let Ok((speak, watch)) = crate::device::speak_button(app, text) {
-                buttons.append(&speak);
-                // The earlier reply's buttons are hidden, and stop following.
-                *self.speak_watch.borrow_mut() = Some(watch);
-            }
-            if !buttons.is_empty() {
-                bubble.append(&buttons);
-                if let Some(earlier) = self.reply_actions.borrow_mut().replace(buttons) {
-                    earlier.set_visible(false);
-                }
-            }
+            earlier.buttons.clear();
         }
+        self.replies.borrow_mut().push(Reply {
+            end: self.timeline.len(),
+            bubble,
+            text: text.to_string(),
+            actions: None,
+            buttons: Vec::new(),
+        });
+        self.show_reply_actions(app);
         if following {
             self.scroll.scroll_to_end();
         }
+    }
+
+    /// Show under the latest reply what can be done with it.
+    fn show_reply_actions(self: &Rc<Self>, app: &App) {
+        let mut replies = self.replies.borrow_mut();
+        let Some(reply) = replies.last_mut() else {
+            return;
+        };
+        // Built again, so the read-aloud button follows what is read.
+        if reply.actions.take().is_some() {
+            reply.bubble.remove(reply.bubble.len() - 1);
+        }
+        reply.buttons.clear();
+        let Ok(row) = app.ui.stack(Orientation::Horizontal) else {
+            return;
+        };
+        row.set_spacing(8.0);
+        // The browser allows the clipboard only on https and this computer;
+        // elsewhere the reader selects the text.
+        if platform::can_copy() {
+            if let Ok(copy) = copy_button(app, &reply.text) {
+                row.append(&copy);
+            }
+        }
+        #[cfg(target_os = "ios")]
+        if let Ok((speak, watch)) = crate::device::speak_button(app, &reply.text) {
+            row.append(&speak);
+            // The earlier reply's buttons are hidden, and stop following.
+            *self.speak_watch.borrow_mut() = Some(watch);
+        }
+        let end = reply.end;
+        // The turn it answers, unless it is from before turns had ids.
+        let turn = self
+            .turns
+            .borrow()
+            .iter()
+            .rev()
+            .find(|turn| turn.index < end)
+            .map(|turn| turn.id.clone());
+        if let Some(turn) = turn {
+            let regenerate = self.change_button(app, REGENERATE, move |chat| {
+                chat.go_back(turn.clone(), true);
+            });
+            if let Ok(regenerate) = regenerate {
+                row.append(&regenerate);
+                reply.buttons.push(regenerate);
+            }
+        }
+        let fork = self.change_button(app, FORK, move |chat| {
+            // Without a turn that came after it, such as one that failed.
+            let next = chat
+                .turns
+                .borrow()
+                .iter()
+                .find(|turn| turn.index >= end)
+                .map(|turn| turn.id.clone());
+            chat.fork(next);
+        });
+        if let Ok(fork) = fork {
+            row.append(&fork);
+            reply.buttons.push(fork);
+        }
+        if !row.is_empty() {
+            reply.bubble.append(&row);
+            reply.actions = Some(row);
+        }
+    }
+
+    /// Remember that `turn` starts with `message`, which is about to join the
+    /// timeline, and put what can be done with it under it.
+    fn add_turn(self: &Rc<Self>, app: &App, turn: &str, message: &Stack) {
+        let build = || -> naui::Result<Vec<Button>> {
+            let row = app.ui.stack(Orientation::Horizontal)?;
+            row.set_spacing(8.0);
+            let id = turn.to_string();
+            let rewind = self.change_button(app, REWIND, {
+                let id = id.clone();
+                move |chat| chat.go_back(id.clone(), false)
+            })?;
+            let resend =
+                self.change_button(app, RESEND, move |chat| chat.go_back(id.clone(), true))?;
+            let buttons = vec![rewind, resend];
+            for button in &buttons {
+                row.append(button);
+            }
+            message.append(&row);
+            Ok(buttons)
+        };
+        self.turns.borrow_mut().push(Turn {
+            id: turn.to_string(),
+            index: self.timeline.len(),
+            buttons: build().unwrap_or_default(),
+        });
+    }
+
+    /// A button that changes the conversation as `f` does, while no turn
+    /// runs.
+    fn change_button(
+        self: &Rc<Self>,
+        app: &App,
+        look: Look,
+        f: impl Fn(&Rc<Self>) + 'static,
+    ) -> naui::Result<Button> {
+        let button = app
+            .ui
+            .button(if look.icon.is_some() { "" } else { look.name })?;
+        button.set_icon(look.icon);
+        button.set_accessible_label(Some(look.name));
+        button.set_tooltip(Some(look.tooltip));
+        button.set_enabled(self.may_change());
+        let weak = Rc::downgrade(self);
+        button.on_click(move || {
+            if let Some(chat) = weak.upgrade().filter(|chat| chat.may_change()) {
+                f(&chat);
+            }
+        });
+        Ok(button)
+    }
+
+    /// Whether the conversation can go back or branch off now.
+    fn may_change(&self) -> bool {
+        !self.is_running() && !self.changing.get()
+    }
+
+    /// Let the buttons that change the conversation be pressed only while
+    /// they can.
+    fn enable_changes(&self) {
+        let enabled = self.may_change();
+        for turn in self.turns.borrow().iter() {
+            for button in &turn.buttons {
+                button.set_enabled(enabled);
+            }
+        }
+        for button in self
+            .replies
+            .borrow()
+            .iter()
+            .flat_map(|reply| &reply.buttons)
+        {
+            button.set_enabled(enabled);
+        }
+    }
+
+    /// Go back to before `turn`: with `resend` to say the same again for
+    /// another answer, and otherwise with what was said in the composer.
+    /// Asks first when later turns would go too.
+    fn go_back(self: &Rc<Self>, turn: String, resend: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let last = self
+            .turns
+            .borrow()
+            .last()
+            .is_some_and(|last| last.id == turn);
+        if last {
+            self.rewind(turn, resend);
+            return;
+        }
+        let (title, action) = if resend {
+            ("ここから送り直しますか？", "送り直す")
+        } else {
+            ("ここまで巻き戻しますか？", "巻き戻す")
+        };
+        let Ok(dialog) = app.ui.dialog(title) else {
+            return;
+        };
+        dialog.set_message(
+            "この発言より後のやり取りも会話から消え、元に戻せません。残しておくには、先に最新の回答の「分岐」を使います。\n\nファイルの変更など、エージェントが済ませた操作は元に戻りません。",
+        );
+        dialog.set_buttons(DialogButtons::new().primary(action).cancel("キャンセル"));
+        let weak = Rc::downgrade(self);
+        dialog.on_response(move |response| {
+            if response != DialogResponse::Primary {
+                return;
+            }
+            if let Some(chat) = weak.upgrade().filter(|chat| chat.may_change()) {
+                chat.rewind(turn.clone(), resend);
+            }
+        });
+        dialog.open();
+    }
+
+    fn rewind(self: &Rc<Self>, turn: String, resend: bool) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        self.stop_speaking();
+        self.changing.set(true);
+        self.enable_changes();
+        #[cfg(target_os = "ios")]
+        let spoken = resend && crate::device::reads_replies();
+        #[cfg(not(target_os = "ios"))]
+        let spoken = false;
+        if resend {
+            // Its message comes back as one sent from here.
+            self.awaited.set(self.awaited.get() + 1);
+        }
+        let chat = Rc::clone(self);
+        app.clone().spawn(async move {
+            let path = format!("/api/sessions/{}/rewind", chat.id);
+            let body = json!({ "turn": turn, "resend": resend, "spoken": spoken });
+            match api::post(&path, &body).await {
+                Ok(_) if resend => {}
+                Ok(reply) => {
+                    let text = reply["text"].as_str().unwrap_or_default();
+                    // The user may have gone elsewhere meanwhile, or come
+                    // back since.
+                    match app.chat().filter(|shown| shown.id == chat.id) {
+                        Some(shown) => {
+                            shown.put_before(text);
+                            if !platform::IOS {
+                                shown.focus();
+                            }
+                        }
+                        None => app.keep_draft(&chat.id, text),
+                    }
+                }
+                Err(error) => {
+                    if resend {
+                        chat.settle();
+                    }
+                    let what = if resend {
+                        "送り直せませんでした"
+                    } else {
+                        "巻き戻せませんでした"
+                    };
+                    chat.notice(&format!("{what}: {error}"), TextColor::Danger);
+                }
+            }
+            chat.changing.set(false);
+            chat.enable_changes();
+        });
+    }
+
+    /// Go on in a new session with a copy of the conversation, or of what it
+    /// was before the turn `before`. What was typed here moves there too.
+    fn fork(self: &Rc<Self>, before: Option<String>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        self.changing.set(true);
+        self.enable_changes();
+        let chat = Rc::clone(self);
+        app.clone().spawn(async move {
+            let path = format!("/api/sessions/{}/fork", chat.id);
+            let forked = api::post(&path, &json!({ "before": before })).await;
+            chat.changing.set(false);
+            chat.enable_changes();
+            match forked {
+                // The user may have gone elsewhere meanwhile.
+                Ok(_) if !app.chat().is_some_and(|shown| Rc::ptr_eq(&shown, &chat)) => {
+                    app.refresh_sidebar().await;
+                }
+                Ok(reply) => {
+                    let typed = chat.prompt.text();
+                    app.open_session(&reply["session"]);
+                    if let Some(opened) = app.chat() {
+                        opened.put_before(&typed);
+                    }
+                }
+                Err(error) => {
+                    chat.notice(&format!("分岐できませんでした: {error}"), TextColor::Danger)
+                }
+            }
+        });
+    }
+
+    /// The conversation went back to before `turn`: remove it and what
+    /// followed from the timeline.
+    fn drop_turn(self: &Rc<Self>, app: &App, turn: &str) {
+        let index = {
+            let mut turns = self.turns.borrow_mut();
+            // Not here when the page connected after it was taken back.
+            let Some(position) = turns.iter().position(|shown| shown.id == turn) else {
+                return;
+            };
+            let index = turns[position].index;
+            turns.truncate(position);
+            index
+        };
+        self.live.borrow_mut().take();
+        self.end_work();
+        self.approvals.borrow_mut().clear();
+        for index in (index..self.timeline.len()).rev() {
+            self.timeline.remove(index);
+        }
+        self.replies.borrow_mut().retain(|reply| reply.end <= index);
+        #[cfg(target_os = "ios")]
+        self.speak_watch.borrow_mut().take();
+        self.show_reply_actions(app);
     }
 
     /// A collapsed row whose details show `body`.
@@ -1359,6 +1708,7 @@ fn user_message(app: &App, text: &str, from: Option<&str>) -> naui::Result<Stack
     frame.set_sizing(Sizing::new().max_width(USER_MESSAGE_WIDTH));
     frame.set_child(&label);
     let row = app.ui.stack(Orientation::Vertical)?;
+    row.set_spacing(4.0);
     row.set_sizing(Sizing::fill_width());
     row.set_align(Align::End);
     // A long message keeps a margin on the left, so it still reads as the
@@ -1408,6 +1758,36 @@ fn code(app: &App, text: &str) -> naui::Result<Scroll> {
     label.set_style(TextStyle::Caption);
     capped(app, &label)
 }
+
+/// How a button that changes the conversation looks.
+#[derive(Clone, Copy)]
+struct Look {
+    /// Shown instead of the name, which a screen reader says then.
+    icon: Option<naui::ToolbarIcon>,
+    name: &'static str,
+    tooltip: &'static str,
+}
+
+const REWIND: Look = Look {
+    icon: Some(naui::ToolbarIcon::Undo),
+    name: "巻き戻し",
+    tooltip: "この発言の前まで会話を巻き戻し、発言を入力欄に戻します（済んだ操作は元に戻りません）",
+};
+const RESEND: Look = Look {
+    icon: Some(naui::ToolbarIcon::Refresh),
+    name: "再送信",
+    tooltip: "この発言の前まで会話を巻き戻し、同じ発言を送り直します（済んだ操作は元に戻りません）",
+};
+const REGENERATE: Look = Look {
+    icon: Some(naui::ToolbarIcon::Refresh),
+    name: "再生成",
+    tooltip: "この回答を取り消して、もう一度答えてもらいます（済んだ操作は元に戻りません）",
+};
+const FORK: Look = Look {
+    icon: None,
+    name: "分岐",
+    tooltip: "ここまでの会話を引き継いだ、新しいセッションを始めます（このセッションは残ります）",
+};
 
 /// How long the copy button says how copying went.
 const COPY_FEEDBACK: Duration = Duration::from_secs(2);
