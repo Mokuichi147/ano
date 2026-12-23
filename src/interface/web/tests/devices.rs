@@ -135,7 +135,10 @@ async fn a_session_on_another_device_runs_there() {
     let (_, device) = register(&server, &remote.url).await;
     let id = device["id"].as_str().unwrap().to_string();
 
-    std::fs::create_dir(remote._workspace.path().join("project")).unwrap();
+    let made = json!({"path": "", "name": "project"});
+    let (status, _) = read(server.post(&on(&id, "folders"), made).await).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(remote._workspace.path().join("project").is_dir());
     let (_, folders) = get(&server, &on(&id, "folders?path=")).await;
     assert_eq!(folders["folders"][0]["name"], "project");
     let created = server

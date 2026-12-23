@@ -275,8 +275,8 @@ fn asked(method: &Method, segments: &[&str]) -> Option<Asked> {
         method == Method::DELETE,
     );
     let allowed = match segments {
-        ["options" | "folders" | "branches"] => get,
-        ["sessions"] => get || post,
+        ["options" | "branches"] => get,
+        ["folders" | "sessions"] => get || post,
         ["sessions", _] => get || delete,
         ["sessions", _, "events"] => return get.then_some(Asked::Events),
         ["sessions", _, "messages" | "cancel" | "preset" | "rewind" | "fork"] => post,
@@ -422,10 +422,9 @@ mod tests {
             assert_eq!(asks(Method::GET, path), Some(Asked::Answer), "{path}");
         }
         assert_eq!(asks(Method::GET, "sessions/a/events"), Some(Asked::Events));
-        assert_eq!(
-            asks(Method::POST, "sessions/a/approvals/b"),
-            Some(Asked::Answer)
-        );
+        for path in ["folders", "sessions", "sessions/a/approvals/b"] {
+            assert_eq!(asks(Method::POST, path), Some(Asked::Answer), "{path}");
+        }
         for (method, path) in [
             (Method::GET, "settings"),
             (Method::PUT, "settings"),
@@ -434,6 +433,7 @@ mod tests {
             (Method::GET, "devices"),
             (Method::GET, "devices/a/api/sessions"),
             (Method::POST, "options"),
+            (Method::DELETE, "folders"),
             (Method::PUT, "sessions/a"),
             (Method::GET, "sessions/a/other"),
         ] {
