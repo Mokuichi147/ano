@@ -64,6 +64,12 @@ pub struct Chat {
     /// Messages that wait for the running turn, by id, below the timeline.
     waiting: RefCell<Vec<(String, Label)>>,
     waiting_box: Stack,
+    /// Says at the end of the timeline that a turn runs.
+    activity: Stack,
+    /// What the model is doing, in `activity`.
+    doing: Label,
+    /// Stops the running turn; shown beside the send button while one runs.
+    stop: Button,
     /// A message was sent and its turn has not started yet.
     sending: Cell<bool>,
     /// Stopping the turn was asked and it has not finished yet.
@@ -137,11 +143,32 @@ impl Chat {
         waiting_box.set_sizing(Sizing::fill_width());
         waiting_box.set_align(Align::Fill);
         waiting_box.set_visible(false);
-        // What waits stays below what is said, whatever joins that meanwhile.
+        let activity = ui.stack(Orientation::Horizontal)?;
+        activity.set_spacing(10.0);
+        activity.set_padding(Padding {
+            top: 0.0,
+            bottom: 20.0,
+            start: 24.0,
+            end: 24.0,
+        });
+        activity.set_align(Align::Center);
+        activity.set_visible(false);
+        let busy = ui.progress_bar()?;
+        busy.set_indeterminate(true);
+        // iOS shows a spinner in the middle of it, not a bar.
+        let width = if platform::IOS { 20.0 } else { 64.0 };
+        busy.set_sizing(Sizing::new().width(naui::Length::Fixed(width)));
+        busy.set_accessible_label(Some("実行中"));
+        let doing = ui.label("")?;
+        doing.set_color(TextColor::Secondary);
+        activity.append(&busy);
+        activity.append(&doing);
+        // These stay below what is said, whatever joins that meanwhile.
         let conversation = ui.stack(Orientation::Vertical)?;
         conversation.set_sizing(Sizing::fill_width());
         conversation.set_align(Align::Fill);
         conversation.append(&timeline);
+        conversation.append(&activity);
         conversation.append(&waiting_box);
         scroll.set_child(&conversation);
 
@@ -158,6 +185,12 @@ impl Chat {
         let choices = choice_row(app)?;
         choices.append(&preset);
         choices.append(&folder);
+        let stop = icon_button(app, naui::ToolbarIcon::Stop, "停止")?;
+        stop.set_tooltip(Some(
+            "実行中のターンを止めます（入力欄で Esc でも止まります）",
+        ));
+        stop.set_visible(false);
+        choices.append(&stop);
         choices.append(&send);
 
         let main = ui.stack(Orientation::Vertical)?;
@@ -226,6 +259,9 @@ impl Chat {
             awaited: Cell::new(0),
             waiting: RefCell::new(Vec::new()),
             waiting_box: waiting_box.clone(),
+            activity,
+            doing,
+            stop: stop.clone(),
             sending: Cell::new(false),
             cancelling: Cell::new(false),
             speaking: Cell::new(false),
@@ -251,6 +287,14 @@ impl Chat {
             move || {
                 if let Some(chat) = weak.upgrade() {
                     chat.submit();
+                }
+            }
+        });
+        stop.on_click({
+            let weak = weak.clone();
+            move || {
+                if let Some(chat) = weak.upgrade() {
+                    chat.cancel();
                 }
             }
         });
@@ -350,6 +394,13 @@ impl Chat {
         }
         self.preset
             .set_enabled(!running && !self.choosing.get() && self.options.borrow().is_some());
+        let following = self.following();
+        self.doing.set_text("実行中…");
+        self.activity.set_visible(running);
+        self.stop.set_visible(running);
+        if following {
+            self.scroll.scroll_to_end();
+        }
         if let Some(app) = self.app.upgrade() {
             app.set_running(running);
         }
@@ -410,7 +461,6 @@ impl Chat {
             match api::post(&path, &json!({ "preset": name })).await {
                 Ok(status) => {
                     app.remember_preset(&name);
-                    app.show_session_header(&status);
                     chat.info_box.clear();
                     if let Ok(grid) = info(&app, &status) {
                         chat.info_box.append(&grid);
@@ -462,6 +512,8 @@ impl Chat {
         self.outbox
             .borrow_mut()
             .push_back((text.to_string(), spoken));
+        // Where it appears, and that a turn runs, wherever the reader was.
+        self.scroll.scroll_to_end();
         self.post_messages();
     }
 
@@ -759,12 +811,12 @@ impl Chat {
                 }
             }
             "delta" => {
-                app.set_activity("実行中…");
+                self.doing.set_text("実行中…");
                 self.stream_text(&app, text, true);
             }
             "partial" => self.stream_text(&app, text, false),
             "reasoning" => {
-                app.set_activity("考え中…");
+                self.doing.set_text("考え中…");
                 self.stream_thought(&app, text, true);
             }
             "reasoning_partial" => self.stream_thought(&app, text, false),
@@ -1439,9 +1491,12 @@ pub fn composer(
         "メッセージ（Enter で送信、Shift+Enter で改行）"
     });
     prompt.set_sizing(Sizing::fill_width().height(naui::Length::Fixed(72.0)));
-    let send = ui.button("送信")?;
-    // Kept whole beside a long folder name.
-    send.set_sizing(Sizing::new().width(naui::Length::Fixed(64.0)));
+    let send = icon_button(app, naui::ToolbarIcon::Send, "送信")?;
+    send.set_tooltip(Some(if platform::IOS {
+        "送信します"
+    } else {
+        "送信します（Enter でも送れます）"
+    }));
     let row = ui.stack(Orientation::Horizontal)?;
     row.set_spacing(10.0);
     row.set_padding(Padding {
@@ -1455,6 +1510,16 @@ pub fn composer(
         row.append(&prompt);
     }
     Ok((prompt, send, row))
+}
+
+/// A button under the composer that shows `icon`, and is called `name`.
+fn icon_button(app: &App, icon: naui::ToolbarIcon, name: &str) -> naui::Result<Button> {
+    let button = app.ui.button("")?;
+    button.set_icon(Some(icon));
+    button.set_accessible_label(Some(name));
+    // Kept whole beside a long folder name.
+    button.set_sizing(Sizing::new().width(naui::Length::Fixed(48.0)));
+    Ok(button)
 }
 
 /// A composer's text area that goes on in the next view.
