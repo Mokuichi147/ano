@@ -9,9 +9,9 @@ use crate::{
 };
 use naui::{
     Align, Button, DialogButtons, DialogResponse, EditableComboBox, Label, Length, List, ListRow,
-    Orientation, Padding, Sheet, Sizing, Stack, TextColor, ToolbarIcon,
+    Orientation, Padding, Sheet, Sizing, Stack, TextColor, TextInput, ToolbarIcon,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -42,7 +42,15 @@ struct Browser {
     /// Goes to the folder the shown one is in.
     up: Button,
     path: Label,
+    /// The row with those two, in whose place a new folder is named.
+    head: Stack,
+    naming: Stack,
+    name: TextInput,
+    create: Button,
+    /// A folder is being made.
+    creating: Cell<bool>,
     list: List,
+    width: f64,
     rows: RefCell<Rc<Vec<Row>>>,
     /// The folder the list shows the insides of, as the server describes it.
     shown: RefCell<Value>,
@@ -88,15 +96,25 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     path.set_color(TextColor::Secondary);
     path.set_sizing(Sizing::fill_width());
     let head = row(app)?;
+    let add = chat::icon_button(app, ToolbarIcon::Add, "新しいフォルダ")?;
+    add.set_tooltip(Some("ここに新しいフォルダを作ります"));
     head.append(&up);
     head.append(&path);
+    head.append(&add);
+    let name = ui.text_input("")?;
+    name.set_placeholder("新しいフォルダの名前");
+    name.set_accessible_label(Some("新しいフォルダの名前"));
+    name.set_sizing(Sizing::fill_width());
+    let create = ui.button("作成")?;
+    let leave = ui.button("やめる")?;
+    let naming = row(app)?;
+    naming.append(&name);
+    naming.append(&create);
+    naming.append(&leave);
+    naming.set_visible(false);
 
     let list = ui.list()?;
-    list.set_sizing(
-        Sizing::new()
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(264.0)),
-    );
+    list.set_sizing(list_sizing(width, false));
     list.set_row_height(if crate::platform::IOS { 44.0 } else { 34.0 });
     let note = ui.label("")?;
     note.set_wrap(true);
@@ -119,8 +137,10 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     content.set_sizing(Sizing::new().width(Length::Fixed(width)));
     content.append(&device);
     content.append(&head);
-    content.append(&list);
+    content.append(&naming);
+    // Above the list, which a phone's keyboard covers while naming a folder.
     content.append(&note);
+    content.append(&list);
     content.append(&branch_row);
     sheet.set_child(&content);
     sheet.set_buttons(DialogButtons::new().primary("決定").cancel("キャンセル"));
@@ -133,7 +153,13 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
         place: RefCell::new(start.place.clone()),
         up: up.clone(),
         path,
+        head,
+        naming,
+        name: name.clone(),
+        create: create.clone(),
+        creating: Cell::new(false),
         list: list.clone(),
+        width,
         rows: RefCell::default(),
         shown: RefCell::new(Value::Null),
         root: RefCell::new(None),
@@ -174,6 +200,42 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
             }
         }
     });
+    add.on_click({
+        let weak = weak.clone();
+        move || {
+            if let Some(browser) = weak.upgrade() {
+                browser.name_folder(true);
+            }
+        }
+    });
+    leave.on_click({
+        let weak = weak.clone();
+        move || {
+            if let Some(browser) = weak.upgrade() {
+                browser.name_folder(false);
+            }
+        }
+    });
+    name.on_change({
+        let create = create.clone();
+        move |name| create.set_enabled(!name.trim().is_empty())
+    });
+    create.on_click({
+        let weak = weak.clone();
+        move || {
+            if let Some(browser) = weak.upgrade() {
+                browser.create_folder();
+            }
+        }
+    });
+    name.on_submit({
+        let weak = weak.clone();
+        move |_| {
+            if let Some(browser) = weak.upgrade() {
+                browser.create_folder();
+            }
+        }
+    });
     list.on_select(move |_| {
         if let Some(browser) = weak.upgrade() {
             browser.offer_branches();
@@ -191,6 +253,19 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     });
     sheet.open();
     Ok(())
+}
+
+/// The list is lower while a folder is named on a phone, whose keyboard
+/// leaves little room.
+fn list_sizing(width: f64, naming: bool) -> Sizing {
+    let height = if naming && crate::platform::IOS {
+        132.0
+    } else {
+        264.0
+    };
+    Sizing::new()
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
 }
 
 fn row(app: &App) -> naui::Result<Stack> {
@@ -266,6 +341,62 @@ impl Browser {
         });
     }
 
+    /// Ask for the name of a folder to make in the one shown, or no longer.
+    fn name_folder(&self, naming: bool) {
+        // Not before it is known where.
+        let known = !self.shown.borrow().is_null();
+        let naming = naming && known;
+        self.head.set_visible(!naming);
+        self.naming.set_visible(naming);
+        self.list.set_sizing(list_sizing(self.width, naming));
+        // It would choose another folder than the one being named.
+        self.sheet
+            .set_button_enabled(DialogResponse::Primary, known && !naming);
+        self.name.set_text("");
+        self.create.set_enabled(false);
+        self.note.set_visible(false);
+        if naming {
+            self.name.request_focus();
+        }
+    }
+
+    /// Make the folder named in the one shown, and select it.
+    fn create_folder(self: &Rc<Self>) {
+        let name = self.name.text().trim().to_string();
+        let within = self.shown.borrow()["path"].as_str().map(str::to_string);
+        let Some(within) = within.filter(|_| !name.is_empty() && !self.creating.get()) else {
+            return;
+        };
+        self.creating.set(true);
+        self.create.set_enabled(false);
+        let asked = self.begin();
+        let place = self.place.borrow().clone();
+        let this = Rc::clone(self);
+        self.app.spawn(async move {
+            let body = json!({"path": within, "name": name});
+            let made = api::post(&place.api("folders"), &body).await;
+            this.creating.set(false);
+            if this.asked.get() != asked {
+                return;
+            }
+            match made {
+                Ok(folder) => {
+                    let created = folder["created"].as_str().unwrap_or_default().to_string();
+                    if rows_of(&folder).iter().any(|row| row.path == created) {
+                        this.fill(folder, Some(&created));
+                    } else {
+                        // Among more than are listed.
+                        this.show(created, None);
+                    }
+                }
+                Err(error) => {
+                    this.create.set_enabled(true);
+                    this.say(&error, TextColor::Danger);
+                }
+            }
+        });
+    }
+
     fn begin(&self) -> u64 {
         self.asked.set(self.asked.get() + 1);
         self.asked.get()
@@ -277,9 +408,8 @@ impl Browser {
         *self.shown.borrow_mut() = Value::Null;
         self.list.set_rows(&[]);
         self.up.set_enabled(false);
-        self.note.set_visible(false);
-        self.sheet
-            .set_button_enabled(DialogResponse::Primary, false);
+        // Nor where to make one.
+        self.name_folder(false);
     }
 
     fn fill(self: &Rc<Self>, folder: Value, select: Option<&str>) {
@@ -298,17 +428,16 @@ impl Browser {
         });
         self.list.set_selected(selected);
         self.list.scroll_to_row(selected);
-        if folder["truncated"] == true {
+        let truncated = folder["truncated"] == true;
+        *self.shown.borrow_mut() = folder;
+        self.name_folder(false);
+        if truncated {
             self.say(
                 "フォルダが多いため、一部だけを表示しています。",
                 TextColor::Secondary,
             );
-        } else {
-            self.note.set_visible(false);
         }
         *self.rows.borrow_mut() = rows;
-        *self.shown.borrow_mut() = folder;
-        self.sheet.set_button_enabled(DialogResponse::Primary, true);
         self.offer_branches();
     }
 
