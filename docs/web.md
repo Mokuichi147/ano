@@ -8,6 +8,7 @@
 - [画面](#画面)
 - [セッション](#セッション)
 - [ブランチ](#ブランチ)
+- [ほかのデバイス](#ほかのデバイス)
 - [セッションの保存](#セッションの保存)
 - [API](#api)
 - [画面の実装（naui）](#画面の実装naui)
@@ -103,6 +104,22 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 - worktree を置けるように、リポジトリが選べる範囲（`--workspace` のフォルダの中）に入っている必要があります。
 - git を動かせない iPhone / iPad では、ブランチを選べません。
 
+## ほかのデバイス
+
+ほかのデバイスで動く `ano web` を登録すると、そのデバイスのフォルダで作業するセッションを、手元の画面から始めて続けられます。セッションはエージェントもツールも会話の保存も、すべて登録先のデバイスで動きます。手元のデバイスがスリープしたり画面を閉じたりしても作業は続き、モデル・承認モード・使えるツールは登録先の設定に従います。
+
+登録される側のデバイスでは、ほかのデバイスから届くアドレスで `ano web` を起動します。
+
+```sh
+ano web --bind 0.0.0.0:8787 --workspace ~/src
+```
+
+- `--workspace` のフォルダと、その中のフォルダで作業できます。
+- トークンは起動し直しても変わらないので、登録は一度で済みます。`--new-token` で作り直したときは、登録し直します。
+- 表示される `http://<this machine's address>:8787/?token=...` の、ホストの部分をそのデバイスのアドレスに置き換えた URL で登録します。
+
+登録したデバイスは、設定ファイルではなく OS のデータフォルダの `devices/` に、トークンと一緒に保存します（自分だけが読めるファイル）。中継できるのはセッションと、作業フォルダ・ブランチの選択だけで、登録先の設定は変えられません。登録先に登録されたデバイスへの、さらに先の中継もしません。
+
 ## セッションの保存
 
 セッションは既定で、OS 標準のデータディレクトリの `web-sessions/<ユーザー>/<セッション ID>/` に保存します（macOS は `~/Library/Application Support/ano/web-sessions`、Linux は `$XDG_DATA_HOME/ano/web-sessions`（既定 `~/.local/share/ano/web-sessions`）、Windows は `%APPDATA%\ano\data\web-sessions`）。`--sessions-dir PATH` で場所を変え、`--no-save` でメモリだけに置けます（終了やサーバーの停止で消えます）。
@@ -145,6 +162,11 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 | `POST /api/sessions/{id}/preset` | `{"preset": "名前"}` で以後のターンのモデルを、登録した名前で切り替え（`default` は `[agent]` の設定）。実行中や登録していない名前なら 409 で、何も変えない |
 | `POST /api/sessions/{id}/approvals/{approval}` | `{"approved": true}` で承認要求に答える。待っている要求が無ければ 404 |
 | `GET /api/sessions/{id}/events` | イベントの Server-Sent Events |
+| `GET /api/devices` | 登録したデバイスの一覧（`id`・`name`・`url`。トークンは返さない。[ほかのデバイス](#ほかのデバイス)） |
+| `POST /api/devices` | `{"url": "http://host:8787/?token=...", "name": "名前"}` でデバイスを登録（201）。先にその URL の ano に接続し、使えなければ理由を付けて 400。`name` を省くとデバイスの名乗る名前にする。登録済みの URL なら、トークンを新しいものに替える |
+| `PUT /api/devices/{id}` | `name`・`url` のうち渡したものを変える。`url` は接続を確かめてから変え、トークンが付いていなければ、同じ URL のときだけ前のトークンを使う |
+| `DELETE /api/devices/{id}` | 登録を消す（そのデバイスのセッションは残る） |
+| `* /api/devices/{id}/api/...` | そのデバイスの `/api/...` に、登録したトークンを付けて中継する。通すのは `options`・`folders`・`branches`・`sessions` とその下だけ。接続できないときや、トークンが受け付けられないときは 502（`unreachable: true`） |
 | `GET /api/home` | ホームの中身（`character`（最初のキャラクター）・`characters`・`memory`（最初のキャラクターの記憶）・`character_memory`（キャラクターごとの `id`・`name`・`facts`）・`objectives`・`routines`・`feed`・`spaces`。無効な機能は `null`、読めなかったものは `{"error": ...}`。`character_enabled` はキャラクターが有効か） |
 | `GET /api/characters` | キャラクターの一覧（最初のキャラクター（`id` は `main`）から作った順に、`id`・`name`・`tagline`・`soul`・`voice`・`model`。`[character]` が無効なら `enabled: false`） |
 | `POST /api/characters` | `{"name", "tagline", "soul", "voice", "model"}` でキャラクターを作り、`id` を付けて返す（`name` が必要。`model` は設定にある名前か `default`） |
@@ -158,9 +180,9 @@ Ctrl+C で止めると、実行中のターンを中断し、MCP の接続を閉
 | `PUT /api/settings` | `{"revision": ..., "values": {...}}` で、`values` と違う項目だけを書き換える。`mcp_tools`（省略可。`[{"server": mcp_servers の番号, "enable": [...], "disable": [...]}]`）を付けると、`values` にそのツールの有効・無効を重ねて一緒に保存する（書き方は `ano mcp edit` と同じ）。ファイルが読んだ後に変わっていれば 409、正しい設定にならなければ 400 |
 | `POST /api/restart` | 保存した設定で `ano web` を起動し直す（起動できない設定なら 400）。新しいサーバーは `GET /api/options` の `instance` が変わる |
 
-イベントは `{"type": ...}` の JSON です。番号付きのもの（`user_message`・`turn_started`・`thinking`・`message`・`agent`・`approval_requested`・`approval_resolved`・`turn_finished`・`rewound`・`closed`）はセッションごとに保持し、`Last-Event-ID` を付けて接続し直すとその続きから送ります。生成中の文章（`delta`）と思考（`reasoning`）は保持せず、接続時にそれまでの全体を `partial`・`reasoning_partial` で送ります。思考は、ほかのイベントが起きた時点で `thinking` として保持します（推論の要約が届いた場合も、生成中に流れていなければ `thinking` にします）。`agent` は実行ループのイベント（Webhook の `recent_events` と同じ形）です。
+イベントは `{"type": ...}` の JSON です。番号付きのもの（`user_message`・`turn_started`・`thinking`・`message`・`agent`・`approval_requested`・`approval_resolved`・`turn_finished`・`rewound`・`closed`）はセッションごとに保持し、`Last-Event-ID` を付けて接続し直すとその続きから送ります（`id` は受け取ったまま返してください。サーバーの起動ごとに付け直すので、起動し直していれば `reset` に続けて最初から送ります）。中継したイベントでは、つながると `device_reachable`、つながらないと `device_unreachable`（理由は `error`）を送ってすぐに終わるので、そのまま接続し直します。生成中の文章（`delta`）と思考（`reasoning`）は保持せず、接続時にそれまでの全体を `partial`・`reasoning_partial` で送ります。思考は、ほかのイベントが起きた時点で `thinking` として保持します（推論の要約が届いた場合も、生成中に流れていなければ `thinking` にします）。`agent` は実行ループのイベント（Webhook の `recent_events` と同じ形）です。
 
-ターンを始めた `user_message` には、そのターンの ID が `turn` に入ります。会話を戻すと、そのターン以後のイベントを消して `rewound`（戻したターンの `turn` と、戻した後の `plan`）を送ります。ターンの先頭がもう保持されていなければ、`reset` に続けてそれより前の発言と返答を送り直し、`rewound` で終えます。`reset` を受け取ったら、それまでの表示を捨てて作り直します（`truncated` が付くものは、古いイベントが上限を超えて消えたことを表します）。
+ターンを始めた `user_message` には、そのターンの ID が `turn` に入ります。会話を戻すと、そのターン以後のイベントを消して `rewound`（戻したターンの `turn` と、戻した後の `plan`）を送ります。ターンの先頭がもう保持されていなければ、`reset` に続けてそれより前の発言と返答を送り直し、`rewound` で終えます。`reset` を受け取ったら、それまでの表示を捨てて作り直します（`truncated` が付くものは、古いイベントが上限を超えて消えたことを表します）。接続し直したときの `reset` には、今の状態が `progress`（`running`・`plan`・`usage`）として付きます。`closed` はセッションが削除されたことを表し、サーバーが止まるときは送らずに接続を閉じます。
 
 ## 画面の実装（naui）
 
@@ -189,6 +211,7 @@ naui に無いため今は諦めているもの:
 
 - 既定ではループバックアドレスで待ち受け、この PC からだけ開けます。`--bind 0.0.0.0:8787` などにすると、ほかの端末からも開けます。その場合もほかの端末からの操作にはトークンが必要ですが、通信は暗号化されない HTTP なので、トークンと会話の内容は同じネットワーク上で読み取られる可能性があります。信頼できるネットワークでだけ使い、それ以外では SSH のポート転送や、TLS を終端するリバースプロキシを使ってください。
 - ほかの端末からの要求は、トークンを Cookie か `Authorization: Bearer` ヘッダーで示します。トークンは起動し直しても変わらないので、知られると作り直すまで使われ続けます。作り直すには、`--new-token` を付けるか、`ANO_WEB_TOKEN` を変えて起動し直してください。同じユーザーで動かす `ano web` は、ポートや作業フォルダが違っても同じトークンを使います。
+- 登録した[ほかのデバイス](#ほかのデバイス)は、この `ano web` を使える人なら誰でも操作できます。トークンは画面には渡しませんが、デバイスの間の通信も、URL が `http://` なら暗号化されません。信頼できるネットワークの外では、VPN や TLS を終端するリバースプロキシ（`https://` の URL で登録）を使ってください。
 - この PC からの要求（接続元がループバックで、`Host` が `127.0.0.1`・`[::1]`・`localhost` のもの）にはトークンを求めません。そのため、同じ PC のほかのユーザーも操作できます。また、同じ PC で動くリバースプロキシを通すと、ほかの端末からの要求もこの PC からの要求に見えてトークンなしで通るので、その場合はプロキシ側で認証してください。
 - ほかのサイトのページからは操作できません。名前を 127.0.0.1 に向けたほかのサイト（DNS リバインディング）は `Host` が違うのでトークンが要り、状態を変える要求（POST・PUT・DELETE）は `Origin` がこのページと一致しなければ拒否します。トークンの Cookie は `HttpOnly`・`SameSite=Strict` で、ほかのサイトからの要求には付きません。
 - Content-Security-Policy で、スクリプトをこのサーバーのものだけに限り、回答に含まれる外部の画像も読み込ませません（URL にデータを載せた送信を防ぐため）。

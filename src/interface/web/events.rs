@@ -104,7 +104,7 @@ pub(super) enum UiEvent {
     /// The page starts over with what was said before, which follows up to a
     /// `Rewound`.
     Reset,
-    /// The session ended; no more events follow.
+    /// The session was deleted; no more events follow.
     Closed,
 }
 
@@ -422,9 +422,13 @@ impl EventLog {
         if state.dropped > after {
             backlog.push(Outgoing {
                 id: None,
-                data: json!({"type": "reset", "truncated": true})
-                    .to_string()
-                    .into(),
+                data: json!({
+                    "type": "reset",
+                    "truncated": true,
+                    "progress": state.progress,
+                })
+                .to_string()
+                .into(),
             });
         }
         backlog.extend(
@@ -451,6 +455,23 @@ impl EventLog {
             });
         }
         (backlog, self.sender.subscribe())
+    }
+
+    /// [`Self::subscribe`] for a page that followed another log, the
+    /// session's before the server was restarted: it starts over with this
+    /// one. What ran then may not be in it, so the `reset` says how the
+    /// session is now.
+    pub(super) fn subscribe_anew(&self) -> (Vec<Outgoing>, broadcast::Receiver<Outgoing>) {
+        let (mut backlog, receiver) = self.subscribe(0);
+        let reset = json!({"type": "reset", "progress": self.progress()});
+        backlog.insert(
+            0,
+            Outgoing {
+                id: None,
+                data: reset.to_string().into(),
+            },
+        );
+        (backlog, receiver)
     }
 }
 
@@ -537,7 +558,10 @@ mod tests {
         let (backlog, _) = log.subscribe(1);
         assert_eq!(backlog.len(), MAX_LOGGED_EVENTS + 1);
         let reset: Value = serde_json::from_str(&backlog[0].data).unwrap();
-        assert_eq!(reset, json!({"type": "reset", "truncated": true}));
+        assert_eq!(
+            reset,
+            json!({"type": "reset", "truncated": true, "progress": log.progress()})
+        );
         assert_eq!(backlog[1].id, Some(3));
         // A page that kept up resumes without a reset.
         let (backlog, _) = log.subscribe(2);

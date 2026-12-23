@@ -10,6 +10,7 @@ pub mod character;
 pub mod chat_completions;
 pub mod chatgpt;
 pub mod chronotope;
+pub mod devices;
 pub mod events;
 pub mod fallback;
 pub mod feed;

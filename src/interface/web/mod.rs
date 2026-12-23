@@ -10,6 +10,7 @@
 
 mod access;
 mod approval;
+mod devices;
 mod embedded;
 mod events;
 mod folders;
@@ -31,7 +32,8 @@ use crate::{
     domain::approval::ApprovalMode,
     harness::Harness,
     infrastructure::{
-        mcp_oauth::OAuthStore, mcp_tools::McpToolStore, tools::worktree::MissingBranch,
+        devices::DeviceStore, mcp_oauth::OAuthStore, mcp_tools::McpToolStore,
+        tools::worktree::MissingBranch,
     },
 };
 use access::Access;
@@ -47,6 +49,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use devices::Devices;
 use events::Outgoing;
 use futures::StreamExt;
 use queue::Said;
@@ -168,6 +171,11 @@ struct WebState {
     oauth: OAuthStore,
     /// The tools the MCP servers offered last.
     tool_store: McpToolStore,
+    /// The user's other devices, where sessions can work too.
+    devices: Devices,
+    /// The server stops. That ends the event streams, which it would
+    /// otherwise wait for; the pages follow again once it is back.
+    closing: tokio::sync::watch::Sender<bool>,
 }
 
 impl WebState {
@@ -259,6 +267,14 @@ impl WebState {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         while turns.try_join_next().is_some() {}
         turns.spawn(turn);
+    }
+
+    /// Waits until the server stops.
+    fn closed(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let mut closing = self.closing.subscribe();
+        Box::pin(async move {
+            closing.wait_for(|closing| *closing).await.ok();
+        })
     }
 
     fn sessions(&self) -> Vec<Arc<WebSession>> {
@@ -434,6 +450,8 @@ fn web_state(
         mcp_login: tokio::sync::Mutex::new(None),
         oauth: OAuthStore::default_location(),
         tool_store: McpToolStore::default_location(),
+        devices: Devices::new(DeviceStore::default_location())?,
+        closing: tokio::sync::watch::Sender::new(false),
     });
     if state.config.sessions.enabled {
         session_tools::register(&state)?;
@@ -521,6 +539,7 @@ fn startup_message(local: SocketAddr, token: Option<&str>) -> String {
 /// End every session. Dropping them ends their event streams, so the
 /// server's graceful shutdown does not wait on pages.
 async fn close_sessions(state: &WebState) {
+    state.closing.send_replace(true);
     let sessions = std::mem::take(
         &mut *state
             .sessions
@@ -530,7 +549,7 @@ async fn close_sessions(state: &WebState) {
     for session in sessions.values() {
         session.close();
     }
-    let ended = futures::future::join_all(sessions.values().map(|session| session.end()));
+    let ended = futures::future::join_all(sessions.values().map(|session| session.stop()));
     if tokio::time::timeout(SHUTDOWN_TIMEOUT, ended).await.is_err() {
         eprintln!("warning: a turn did not stop in time");
     }
@@ -560,6 +579,18 @@ fn router(state: Arc<WebState>) -> Router {
         )
         .route("/mcp/login/wait", post(mcp_login::wait_login))
         .route("/mcp/tools", post(mcp_tools::list_tools))
+        .route(
+            "/devices",
+            get(devices::list_devices).post(devices::add_device),
+        )
+        .route(
+            "/devices/{id}",
+            axum::routing::put(devices::change_device).delete(devices::remove_device),
+        )
+        .route(
+            "/devices/{id}/api/{*path}",
+            axum::routing::any(devices::forward),
+        )
         .route("/home", get(home))
         .route("/feed", get(list_feed))
         .route("/spaces", get(list_spaces))
@@ -786,7 +817,9 @@ async fn delete_session(State(state): State<Arc<WebState>>, Path(id): Path<Strin
         .remove(&id);
     match removed {
         Some(session) => {
-            session.end().await;
+            session.stop().await;
+            // The last event there is: the turn has stopped.
+            session.log.push(events::UiEvent::Closed);
             let erasure = session.erase_history();
             if let Err(error) = session.forget() {
                 eprintln!("warning: {error:#}");
@@ -1374,17 +1407,33 @@ async fn session_events(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    // The session is not gone, only this server: follow again later.
+    if *state.closing.borrow() {
+        return devices::event_stream(axum::body::Body::from("retry: 1000\n\n"));
+    }
     let Some(session) = state.session(&id) else {
         return session_not_found();
     };
-    let after = headers
+    // The numbers start over with the server, so an id says of which start
+    // it is. After one of another, the page starts over too.
+    let last = headers
         .get("last-event-id")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(0);
-    let (backlog, receiver) = session.log.subscribe(after);
+        .and_then(|value| value.to_str().ok());
+    let after = last.map(|id| {
+        let (instance, number) = id.rsplit_once('-')?;
+        (instance == state.instance)
+            .then(|| number.parse().ok())
+            .flatten()
+    });
+    let (backlog, receiver) = match after {
+        Some(Some(after)) => session.log.subscribe(after),
+        Some(None) => session.log.subscribe_anew(),
+        None => session.log.subscribe(0),
+    };
     // The stream must not keep a closed session alive.
     drop(session);
+    let closed = state.closed();
+    let instance = state.instance.clone();
     // A page that falls behind is disconnected; it reconnects and reads the
     // missed events from the log.
     let live = futures::stream::unfold(receiver, |mut receiver| async move {
@@ -1395,16 +1444,17 @@ async fn session_events(
     });
     let stream = futures::stream::iter(backlog)
         .chain(live)
-        .map(|event| Ok::<_, Infallible>(sse_event(&event)));
+        .map(move |event| Ok::<_, Infallible>(sse_event(&event, &instance)))
+        .take_until(closed);
     Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response()
 }
 
-fn sse_event(event: &Outgoing) -> Event {
+fn sse_event(event: &Outgoing, instance: &str) -> Event {
     let sse = Event::default().data(&*event.data);
     match event.id {
-        Some(id) => sse.id(id.to_string()),
+        Some(id) => sse.id(format!("{instance}-{id}")),
         None => sse,
     }
 }

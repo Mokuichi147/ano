@@ -830,11 +830,9 @@ impl WebSession {
         self.turns.close();
     }
 
-    /// End the session: close it, wait until its turn has stopped, and then
-    /// tell the pages, so nothing follows `Closed`.
-    pub(super) async fn end(&self) {
+    /// Close the session, and wait until its turn has stopped.
+    pub(super) async fn stop(&self) {
         self.turns.end().await;
-        self.log.push(UiEvent::Closed);
     }
 }
 

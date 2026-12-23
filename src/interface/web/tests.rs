@@ -1,6 +1,7 @@
 use super::{
     access::Access,
     close_sessions,
+    devices::Devices,
     queue::Said,
     restore_sessions, router,
     saved::SavedSessions,
@@ -13,7 +14,9 @@ use crate::{
     config::AppConfig,
     domain::tool::ToolDefinition,
     harness::Harness,
-    infrastructure::{mcp::McpPool, mcp_oauth::OAuthStore, mcp_tools::McpToolStore},
+    infrastructure::{
+        devices::DeviceStore, mcp::McpPool, mcp_oauth::OAuthStore, mcp_tools::McpToolStore,
+    },
 };
 use axum::{http::StatusCode, routing::post, Json, Router};
 use futures::StreamExt;
@@ -25,6 +28,7 @@ use std::{
 };
 use tokio::{sync::Notify, task::JoinSet};
 
+mod devices;
 mod folders;
 
 const TOKEN: &str = "secret-token";
@@ -155,10 +159,12 @@ impl Server {
             config_path: workspace.path().join(".ano/config.toml"),
             restart: Notify::new(),
             restarting: std::sync::atomic::AtomicBool::new(false),
-            instance: "test".into(),
+            instance: uuid::Uuid::new_v4().to_string(),
             mcp_login: tokio::sync::Mutex::new(None),
             oauth: OAuthStore::new(workspace.path().join("oauth")),
             tool_store: McpToolStore::new(workspace.path().join("mcp-tools")),
+            closing: tokio::sync::watch::Sender::new(false),
+            devices: Devices::new(DeviceStore::new(workspace.path().join("devices"))).unwrap(),
         });
         restore_sessions(&state).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -650,14 +656,18 @@ async fn a_session_works_in_its_folder_and_asks_the_page_for_approval() {
     let last_id = events.len() - 1;
     let stream = server
         .request(reqwest::Method::GET, &format!("/api/sessions/{id}/events"))
-        .header("last-event-id", last_id.to_string())
+        .header(
+            "last-event-id",
+            format!("{}-{last_id}", server.state.instance),
+        )
         .send()
         .await
         .unwrap();
     assert_eq!(stream.headers()["content-type"], "text/event-stream");
     let mut body = stream.bytes_stream();
     let chunk = String::from_utf8(body.next().await.unwrap().unwrap().to_vec()).unwrap();
-    assert!(chunk.contains(&format!("id: {}", last_id + 1)), "{chunk}");
+    let next = format!("id: {}-{}", server.state.instance, last_id + 1);
+    assert!(chunk.contains(&next), "{chunk}");
     assert!(chunk.contains("turn_finished"), "{chunk}");
     assert!(!chunk.contains("user_message"), "{chunk}");
     drop(body);
@@ -736,7 +746,15 @@ async fn shutting_down_ends_the_event_streams_of_open_pages() {
     })
     .await
     .expect("the event stream stays open");
-    assert!(received.contains(r#"{"type":"closed"}"#), "{received}");
+    // Which is not the end of the session.
+    assert!(!received.contains(r#""closed""#), "{received}");
+    let again = server
+        .request(reqwest::Method::GET, &format!("/api/sessions/{id}/events"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), StatusCode::OK);
+    assert!(again.text().await.unwrap().starts_with("retry: "));
     assert!(server.state.sessions().is_empty());
 }
 
