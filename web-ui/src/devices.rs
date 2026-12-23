@@ -86,6 +86,17 @@ impl Place {
     }
 }
 
+/// Where a session works.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Spot {
+    pub place: Place,
+    /// Its full path; empty for the folder the ano there started in, until it
+    /// has said which that is.
+    pub folder: String,
+    /// Empty for the one checked out.
+    pub branch: String,
+}
+
 /// The API path of `session`, which also tells it apart from all others.
 pub fn session_path(session: &Value) -> String {
     let id = session["id"].as_str().unwrap_or_default();

@@ -1918,12 +1918,19 @@ fn folder_and_branch(status: &Value) -> String {
     };
     // Not the folder of the worktree, which is called as the branch is.
     let path = status["worktree"]["folder"].as_str().unwrap_or(path);
-    let folder = crate::app::folder_name(path);
-    let shown = match status["branch"].as_str() {
+    place_name(
+        crate::app::folder_name(path),
+        status["branch"].as_str(),
+        &Place::of(status),
+    )
+}
+
+/// How the row under the composer names where a session works.
+pub fn place_name(folder: &str, branch: Option<&str>, place: &Place) -> String {
+    let shown = match branch {
         Some(branch) => format!("{folder}（{branch}）"),
         None => folder.to_string(),
     };
-    let place = Place::of(status);
     if place.is_here() {
         shown
     } else {

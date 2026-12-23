@@ -1,18 +1,19 @@
 //! A conversation not started yet: an empty chat whose first message starts
-//! the session, with the device, the working folder, and the branch chosen
-//! above the composer, and the preset under it. Sessions may write files and run commands, and approvals are
-//! answered as `[agent].approval_mode` says (`auto` unless set).
+//! the session. Under the composer, where the session then says where it
+//! works and with which preset, both can be chosen. Sessions may write files
+//! and run commands, and approvals are answered as `[agent].approval_mode`
+//! says (`auto` unless set).
 
 use crate::{
     api,
-    app::{append_capped_centered, folder_name, App, Choice, Message},
+    app::{append_capped_centered, default_folder, folder_name, may_work_in, App, Choice, Message},
     chat,
-    devices::Place,
+    devices::{Place, Spot},
     folders,
 };
 use naui::{
-    Align, ComboBox, DialogButtons, DialogResponse, EditableComboBox, EventResponse, Key, KeyEvent,
-    Label, Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextStyle,
+    Align, ComboBox, DialogButtons, DialogResponse, EventResponse, Key, KeyEvent, Label,
+    Orientation, Padding, Sizing, Stack, TextArea, TextColor, TextStyle,
 };
 use serde_json::{json, Value};
 use std::{
@@ -20,77 +21,28 @@ use std::{
     rc::Rc,
 };
 
-/// Whether the server limits workspaces to the folder it started in, in
-/// which case they are given relative to it.
-fn limited(options: &Value) -> bool {
-    options["workspace_root"].is_string()
-}
-
-/// The folder `path` as a new session is given it: relative to the server's
-/// folder when the server limits workspaces to it.
-pub fn workspace_for(options: &Value, path: &str) -> String {
-    let Some(root) = options["workspace_root"].as_str() else {
-        return path.to_string();
-    };
-    // A whole drive ends in the separator itself.
-    match path.strip_prefix(root.trim_end_matches(['/', '\\'])) {
-        // The device may be one with Windows.
-        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-            rest.trim_start_matches(['/', '\\']).to_string()
-        }
-        _ => String::new(),
-    }
-}
-
-/// The folder a new session is given when none was used before: the one the
-/// server started in.
-pub fn default_workspace(options: &Value) -> String {
-    if limited(options) {
-        String::new()
-    } else {
-        options["default_workspace"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    }
-}
-
-/// What the button that chooses the folder calls `workspace`, as a new session
-/// is given it.
-fn workspace_name<'a>(options: &'a Value, workspace: &'a str) -> &'a str {
-    if workspace.is_empty() {
-        folder_name(options["default_workspace"].as_str().unwrap_or_default())
-    } else {
-        folder_name(workspace)
-    }
-}
+/// The last of the places offered, which lets the user choose any.
+const ELSEWHERE: &str = "ほかの場所を選ぶ…";
 
 pub struct Draft {
     prompt: TextArea,
     send: naui::Button,
-    /// The device to start on, shown when there are several.
-    device: ComboBox,
-    /// The place of each item of `device`.
-    places: RefCell<Vec<Place>>,
-    place: RefCell<Place>,
+    /// Where to work: here, or where the user worked lately.
+    whereabouts: ComboBox,
+    /// The place of each item of `whereabouts` but the last, and what they
+    /// are called.
+    spots: RefCell<Vec<Spot>>,
+    names: RefCell<Vec<String>>,
+    spot: RefCell<Spot>,
     /// What the device offers; `None` until it has said.
     options: RefCell<Option<Rc<Value>>>,
     /// The device is being asked.
     asking: Cell<bool>,
     /// Counts the devices asked, so only the last counts.
     asked: Cell<u64>,
-    /// The folder to work in, as a new session is given it.
-    workspace: RefCell<String>,
-    /// Names that folder, and looks through the others.
-    folder: naui::Button,
-    /// The branch to work on: empty for the one checked out. Shown when the
-    /// folder is in a repository.
-    branch: EditableComboBox,
-    /// The row that holds it and the device on a phone.
-    second_row: Option<Stack>,
-    /// What the server said of the folder's branches.
-    branches: RefCell<Value>,
-    /// Counts the folders whose branches were asked for.
+    /// The branch checked out in the folder, once it is read.
+    checked_out: RefCell<Option<String>>,
+    /// Counts the folders whose branch was asked for.
     looked: Cell<u64>,
     preset: ComboBox,
     /// The character to talk as and the id of each item, when there are
@@ -146,54 +98,25 @@ pub fn build(
     let (prompt, send, composer) = chat::composer(app, None)?;
 
     let preset = chat::preset_box(app, &known, &last.preset)?;
-    let folder = ui.button("作業フォルダ")?;
-    folder.set_icon(Some(naui::ToolbarIcon::Open));
-    let branch = ui.editable_combo_box()?;
-    branch.set_accessible_label(Some("ブランチ"));
-    branch.set_tooltip(Some(
-        "作業するブランチ（空欄は今のブランチ）。ほかのブランチは、フォルダの今の状態を変えずに、専用の作業フォルダ（git worktree）に取り出して作業します。ない名前を入れると、新しく作ります。",
+    let whereabouts = ui.combo_box()?;
+    whereabouts.set_tooltip(Some(
+        "作業する場所（最初のメッセージを送ると変えられません）",
     ));
-    branch.set_visible(false);
     let character = crate::character::character_box(app, &last.character)?;
-    let device = ui.combo_box()?;
-    device.set_tooltip(Some("作業するデバイス（設定の「デバイス」で追加できます）"));
-
-    // Where to work, over the composer: in two rows on a phone, whose width
-    // has no room for all of it.
-    let row = |top: f64| -> naui::Result<Stack> {
-        let row = chat::choice_row(app)?;
-        row.set_padding(Padding {
-            top,
-            bottom: 0.0,
-            ..chat::choice_padding()
-        });
-        Ok(row)
-    };
-    let first_row = row(12.0)?;
-    let second_row = if app.is_narrow() {
-        let second = row(8.0)?;
-        branch.set_sizing(Sizing::fill_width());
-        folder.set_sizing(Sizing::fill_width());
-        first_row.append(&folder);
-        second.append(&device);
-        second.append(&branch);
-        Some(second)
-    } else {
-        branch.set_sizing(Sizing::new().width(naui::Length::Fixed(260.0)));
-        first_row.append(&device);
-        first_row.append(&folder);
-        first_row.append(&branch);
-        None
-    };
-
     let choices = chat::choice_row(app)?;
     if let Some((combo, _)) = &character {
         choices.append(combo);
     }
     choices.append(&preset);
-    let gap = ui.stack(Orientation::Horizontal)?;
-    gap.set_sizing(Sizing::fill_width());
-    choices.append(&gap);
+    choices.append(&whereabouts);
+    if app.is_narrow() {
+        // What is left of the row, cutting a long name off.
+        whereabouts.set_sizing(Sizing::fill_width());
+    } else {
+        let gap = ui.stack(Orientation::Horizontal)?;
+        gap.set_sizing(Sizing::fill_width());
+        choices.append(&gap);
+    }
     choices.append(&send);
 
     let view = ui.stack(Orientation::Vertical)?;
@@ -201,27 +124,24 @@ pub fn build(
     view.set_align(Align::Fill);
     view.append(&intro);
     view.append(&ui.separator(Orientation::Horizontal)?);
-    view.append(&first_row);
-    if let Some(row) = &second_row {
-        view.append(row);
-    }
     view.append(&composer);
     view.append(&choices);
 
     let draft = Rc::new(Draft {
         prompt: prompt.clone(),
         send: send.clone(),
-        device,
-        places: RefCell::new(Vec::new()),
-        place: RefCell::new(place.clone()),
+        whereabouts,
+        spots: RefCell::new(Vec::new()),
+        names: RefCell::new(Vec::new()),
+        spot: RefCell::new(Spot {
+            place: place.clone(),
+            folder: last.workspace.clone(),
+            branch: String::new(),
+        }),
         options: RefCell::new(options),
         asking: Cell::new(false),
         asked: Cell::new(0),
-        workspace: RefCell::new(String::new()),
-        folder,
-        branch,
-        second_row,
-        branches: RefCell::new(Value::Null),
+        checked_out: RefCell::new(None),
         looked: Cell::new(0),
         preset,
         character,
@@ -237,15 +157,24 @@ pub fn build(
         dictated: RefCell::new(None),
     });
     if draft.options.borrow().is_some() {
-        draft.show_place(app, &last);
+        draft.show_device(app, &last);
     } else {
         draft.ask(app);
     }
     // After asking, which takes down what was said before.
     draft.show_message(message);
-    draft.fill_devices(app);
     app.follow_devices(&draft);
     draft.listen(app);
+    if app.known_options(&Place::here()).is_none() {
+        // To name the folder of this device among the places.
+        let (weak, app) = (Rc::downgrade(&draft), Rc::clone(app));
+        app.clone().spawn(async move {
+            let read = app.read_options(&Place::here()).await;
+            if let (Ok(_), Some(draft)) = (read, weak.upgrade()) {
+                draft.fill_spots(&app);
+            }
+        });
+    }
     send.on_click({
         let app = Rc::clone(app);
         let draft = Rc::clone(&draft);
@@ -302,7 +231,7 @@ pub fn new_session(options: &Value, workspace: &str, preset: &str, character: &s
 /// user agrees.
 fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
     draft.set_starting(true);
-    let place = draft.place.borrow().clone();
+    let place = draft.spot.borrow().place.clone();
     app.clone().spawn(async move {
         match api::post_detailed(&place.api("sessions"), &body).await {
             Ok(status) => draft.hand_over(&app, &place.mark(status), &text),
@@ -330,7 +259,7 @@ fn confirm_new_branch(app: Rc<App>, draft: Rc<Draft>, mut body: Value, text: Str
         return;
     };
     let branch = body["branch"].as_str().unwrap_or_default();
-    let from = match draft.branches.borrow()["current"].as_str() {
+    let from = match draft.checked_out.borrow().as_deref() {
         Some(current) => format!("今のブランチ（{current}）"),
         None => "今のコミット".to_string(),
     };
@@ -386,14 +315,14 @@ impl Draft {
     fn listen(self: &Rc<Self>, app: &Rc<App>) {
         // The form's own widgets must not keep it.
         let weak = Rc::downgrade(self);
-        self.device.on_select({
+        self.whereabouts.on_select({
             let (weak, app) = (weak.clone(), Rc::clone(app));
             move |index| {
                 let Some(draft) = weak.upgrade() else { return };
-                let place = draft.places.borrow().get(index).cloned();
-                if let Some(place) = place {
-                    *draft.place.borrow_mut() = place;
-                    draft.ask(&app);
+                let spot = draft.spots.borrow().get(index).cloned();
+                match spot {
+                    Some(spot) => draft.work_at(&app, spot),
+                    None => draft.choose_elsewhere(&app),
                 }
             }
         });
@@ -407,66 +336,105 @@ impl Draft {
                 }
             });
         }
-        self.folder.on_click({
-            let app = Rc::clone(app);
-            move || {
-                let Some(draft) = weak.upgrade() else { return };
-                let place = draft.place.borrow().clone();
-                let (weak, chosen_app) = (weak.clone(), Rc::clone(&app));
-                let start = draft.workspace.borrow().clone();
-                folders::choose(&app, &place.clone(), &start, move |path| {
-                    // Another device may be chosen since.
-                    let Some(draft) = weak.upgrade().filter(|d| *d.place.borrow() == place) else {
-                        return;
-                    };
-                    let options = draft.options.borrow().clone().unwrap_or_default();
-                    draft.show_workspace(&options, workspace_for(&options, path));
-                    draft.look_up_branches(&chosen_app);
-                });
+    }
+
+    /// Let the user choose any device, folder, and branch.
+    fn choose_elsewhere(self: &Rc<Self>, app: &Rc<App>) {
+        // Not what the user works at.
+        self.mark_spot();
+        let (weak, chosen_app) = (Rc::downgrade(self), Rc::clone(app));
+        let start = self.spot.borrow().clone();
+        folders::choose(app, &start, move |spot| {
+            // The session may have started since.
+            if let Some(draft) = weak.upgrade().filter(|draft| !draft.starting.get()) {
+                draft.work_at(&chosen_app, spot);
             }
         });
     }
 
-    /// Offer the devices there are, keeping the one chosen.
-    fn fill_devices(&self, app: &App) {
-        let places = app.places();
-        let names: Vec<_> = places.iter().map(Place::name).collect();
-        self.device.set_items(&names);
-        let chosen = places
+    fn work_at(self: &Rc<Self>, app: &Rc<App>, spot: Spot) {
+        let moved = spot.place != self.spot.borrow().place;
+        *self.spot.borrow_mut() = spot;
+        if moved || self.options.borrow().is_none() {
+            self.ask(app);
+        } else {
+            self.look_up_branch(app);
+        }
+    }
+
+    /// Offer the places there are, with the one chosen among them.
+    fn fill_spots(&self, app: &App) {
+        let chosen = self.spot.borrow().clone();
+        let mut spots = app.recent_spots();
+        let same = |spot: &Spot| spot.place == chosen.place && spot.folder == chosen.folder;
+        match spots.iter_mut().find(|spot| same(spot)) {
+            Some(spot) => spot.branch.clone_from(&chosen.branch),
+            None => spots.insert(0, chosen.clone()),
+        }
+        let checked_out = self.checked_out.borrow();
+        let branch = Some(chosen.branch.as_str())
+            .filter(|branch| !branch.is_empty())
+            .or(checked_out.as_deref());
+        let mut names: Vec<String> = spots
             .iter()
-            .position(|place| *place == *self.place.borrow());
-        self.device.set_selected(chosen.unwrap_or(0));
-        self.device.set_visible(places.len() > 1);
-        *self.places.borrow_mut() = places;
-        self.show_second_row();
+            .map(|spot| spot_name(&spots, spot, branch.filter(|_| same(spot))))
+            .collect();
+        names.push(ELSEWHERE.to_string());
+        // Filling it again would close it while the user looks at it.
+        if *self.names.borrow() != names {
+            self.whereabouts.set_items(&names);
+            *self.names.borrow_mut() = names;
+        }
+        *self.spots.borrow_mut() = spots;
+        self.mark_spot();
+    }
+
+    /// Show the place chosen as the one selected.
+    fn mark_spot(&self) {
+        let chosen = self.spot.borrow();
+        let index = self.spots.borrow().iter().position(|spot| *spot == *chosen);
+        let index = index.unwrap_or(0);
+        self.whereabouts.set_selected(index);
+        if let Some(name) = self.names.borrow().get(index) {
+            // On a phone this is read in place of what is selected.
+            self.whereabouts
+                .set_accessible_label(Some(&format!("作業する場所: {name}")));
+        }
+    }
+
+    /// The sessions, whose folders are offered, were listed again.
+    pub fn sessions_changed(&self, app: &App) {
+        self.fill_spots(app);
     }
 
     /// The devices were changed on the settings page, over the form.
     pub fn devices_changed(self: &Rc<Self>, app: &Rc<App>) {
-        self.fill_devices(app);
-        let gone = !self.places.borrow().contains(&*self.place.borrow());
-        if gone {
-            *self.place.borrow_mut() = Place::here();
+        let mut places = app.places().into_iter();
+        let place = places.find(|place| *place == self.spot.borrow().place);
+        let gone = place.is_none();
+        match place {
+            // As it is called now.
+            Some(place) => self.spot.borrow_mut().place = place,
+            None => *self.spot.borrow_mut() = Spot::default(),
         }
         // Another ano may answer at another address, and one that could not
         // be reached may be now.
-        if (gone || !self.place.borrow().is_here()) && !self.starting.get() {
+        if (gone || !self.spot.borrow().place.is_here()) && !self.starting.get() {
             self.ask(app);
+        } else {
+            self.fill_spots(app);
         }
     }
 
     /// Ask the chosen device what it offers, and show that.
     fn ask(self: &Rc<Self>, app: &Rc<App>) {
-        let place = self.place.borrow().clone();
+        let place = self.spot.borrow().place.clone();
         self.options.borrow_mut().take();
         self.asking.set(true);
         self.asked.set(self.asked.get() + 1);
         let asked = self.asked.get();
-        self.hide_branches();
-        self.folder.set_text("接続しています…");
-        self.folder.set_accessible_label(None);
-        self.folder.set_tooltip(None);
-        self.folder.set_enabled(false);
+        self.forget_branch();
+        self.fill_spots(app);
         self.preset.set_enabled(false);
         self.show_message(None);
         self.show_character(app);
@@ -482,10 +450,9 @@ impl Draft {
                     let last = app.last_choice(&place, &options);
                     *draft.options.borrow_mut() = Some(options);
                     app.note_reach(&place, None);
-                    draft.show_place(&app, &last);
+                    draft.show_device(&app, &last);
                 }
                 Err(error) => {
-                    draft.folder.set_text("作業フォルダ");
                     draft.show_error(&error);
                     app.note_reach(&place, Some(&error));
                 }
@@ -494,37 +461,25 @@ impl Draft {
     }
 
     /// Show what the chosen device offers, starting with `last`.
-    fn show_place(self: &Rc<Self>, app: &Rc<App>, last: &Choice) {
+    fn show_device(self: &Rc<Self>, app: &Rc<App>, last: &Choice) {
         let options = self.options.borrow().clone().unwrap_or_default();
         chat::fill_preset_box(&self.preset, &options, &last.preset);
-        self.show_workspace(&options, last.workspace.clone());
+        {
+            let mut spot = self.spot.borrow_mut();
+            if spot.folder.is_empty() || !may_work_in(&options, &spot.folder) {
+                spot.folder = default_folder(&options);
+                spot.branch.clear();
+            }
+        }
         self.set_starting(self.starting.get());
         self.show_character(app);
-        self.look_up_branches(app);
-    }
-
-    /// Work in the folder `workspace`.
-    fn show_workspace(&self, options: &Value, workspace: String) {
-        let name = workspace_name(options, &workspace);
-        self.folder.set_text(name);
-        self.folder
-            .set_accessible_label(Some(&format!("作業フォルダ: {name}")));
-        // The whole of it, which tells folders of the same name apart.
-        let path = if workspace.is_empty() {
-            name
-        } else {
-            &workspace
-        };
-        self.folder.set_tooltip(Some(&format!(
-            "作業フォルダ: {path}\n最初のメッセージを送ると変えられません。"
-        )));
-        *self.workspace.borrow_mut() = workspace;
+        self.look_up_branch(app);
     }
 
     /// The characters are this device's: on another, the ano there talks as
     /// its own.
     fn show_character(&self, app: &App) {
-        let here = self.place.borrow().is_here();
+        let here = self.spot.borrow().place.is_here();
         if let Some((combo, _)) = &self.character {
             combo.set_visible(here);
         }
@@ -559,64 +514,35 @@ impl Draft {
             .unwrap_or_else(|| crate::character::FIRST.to_string())
     }
 
-    /// Offer the branches of the folder, once they are read.
-    fn look_up_branches(self: &Rc<Self>, app: &Rc<App>) {
-        self.hide_branches();
-        let can = self
-            .options
-            .borrow()
-            .as_ref()
-            .is_some_and(|options| options["can_choose_branches"] == true);
-        if !can {
+    /// Say which branch is checked out in the folder, once it is read.
+    fn look_up_branch(self: &Rc<Self>, app: &Rc<App>) {
+        self.forget_branch();
+        self.fill_spots(app);
+        let options = self.options.borrow().clone().unwrap_or_default();
+        if options["can_choose_branches"] != true {
             return;
         }
         let looked = self.looked.get();
-        let place = self.place.borrow().clone();
-        let path = place.api_about("branches", &self.workspace.borrow());
-        let draft = Rc::downgrade(self);
-        app.spawn(async move {
-            // A folder that is not there, or not to be used, has none; the
-            // user hears of that when starting.
+        let spot = self.spot.borrow().clone();
+        let path = spot.place.api_about("branches", &spot.folder);
+        let (draft, app) = (Rc::downgrade(self), Rc::clone(app));
+        app.clone().spawn(async move {
+            // A folder that is not there has none; the user hears of that
+            // when starting.
             let Ok(branches) = api::get(&path).await else {
                 return;
             };
             let Some(draft) = draft.upgrade().filter(|d| d.looked.get() == looked) else {
                 return;
             };
-            let Some(names) = branch_names(&branches) else {
-                return;
-            };
-            draft.branch.set_items(&names);
-            draft
-                .branch
-                .set_placeholder(&match branches["current"].as_str() {
-                    Some(current) => format!("今のブランチ（{current}）"),
-                    None => "今のコミット".to_string(),
-                });
-            *draft.branches.borrow_mut() = branches;
-            draft.show_branches(true);
+            *draft.checked_out.borrow_mut() = branches["current"].as_str().map(str::to_string);
+            draft.fill_spots(&app);
         });
     }
 
-    /// Work on the branch checked out, until those of another folder are
-    /// read.
-    fn hide_branches(&self) {
+    fn forget_branch(&self) {
         self.looked.set(self.looked.get() + 1);
-        *self.branches.borrow_mut() = Value::Null;
-        self.branch.clear();
-        self.show_branches(false);
-    }
-
-    fn show_branches(&self, shown: bool) {
-        self.branch.set_visible(shown);
-        self.show_second_row();
-    }
-
-    /// Show the second row while there is something in it.
-    fn show_second_row(&self) {
-        if let Some(row) = &self.second_row {
-            row.set_visible(self.device.is_visible() || self.branch.is_visible());
-        }
+        self.checked_out.borrow_mut().take();
     }
 
     /// Start a session with the composer's text as its first message,
@@ -651,9 +577,10 @@ impl Draft {
             return;
         }
         let options = self.options.borrow().clone().unwrap_or_default();
+        let spot = self.spot.borrow().clone();
         let choice = Choice {
-            place: self.place.borrow().clone(),
-            workspace: self.workspace.borrow().clone(),
+            place: spot.place,
+            workspace: spot.folder,
             preset: chat::preset_name(&options, self.preset.selected()),
             character: self.character(),
         };
@@ -664,10 +591,8 @@ impl Draft {
         };
         let mut body = new_session(&options, &choice.workspace, &choice.preset, character);
         app.remember_choice(choice);
-        let branch = self.branch.text().trim().to_string();
-        // Empty where there are none to choose.
-        if !branch.is_empty() {
-            body["branch"] = json!(branch);
+        if !spot.branch.is_empty() {
+            body["branch"] = json!(spot.branch);
         }
         start_session(Rc::clone(app), Rc::clone(self), body, text);
     }
@@ -728,10 +653,8 @@ impl Draft {
     fn set_starting(&self, starting: bool) {
         self.starting.set(starting);
         self.send.set_enabled(!starting);
-        self.device.set_enabled(!starting);
+        self.whereabouts.set_enabled(!starting);
         let known = self.options.borrow().is_some();
-        self.folder.set_enabled(known && !starting);
-        self.branch.set_enabled(!starting);
         self.preset.set_enabled(known && !starting);
         if let Some((combo, _)) = &self.character {
             combo.set_enabled(!starting);
@@ -755,36 +678,79 @@ impl Draft {
     }
 }
 
-/// The names in the server's answer about a folder's branches; `None` where
-/// there are none to choose.
-fn branch_names(branches: &Value) -> Option<Vec<String>> {
-    let branches = branches["branches"].as_array()?;
-    let names = branches.iter().filter_map(|branch| branch["name"].as_str());
-    Some(names.map(str::to_string).collect())
+/// What `spot`, one of `spots`, is called, with `branch` when that is known.
+fn spot_name(spots: &[Spot], spot: &Spot, branch: Option<&str>) -> String {
+    // The device has not said where it starts.
+    if spot.folder.is_empty() {
+        return spot.place.name().to_string();
+    }
+    let name = folder_name(&spot.folder);
+    let alike = spots.iter().any(|other| {
+        other.place == spot.place
+            && other.folder != spot.folder
+            && folder_name(&other.folder) == name
+    });
+    let name = if alike {
+        // Told apart by the folder each is in.
+        let above = spot.folder[..spot.folder.len() - name.len()].trim_end_matches(['/', '\\']);
+        chat::place_name(
+            &format!("{}/{name}", folder_name(above)),
+            branch,
+            &spot.place,
+        )
+    } else {
+        chat::place_name(name, branch, &spot.place)
+    };
+    // Among folders of other devices, this one is named too.
+    if spot.place.is_here() && spots.iter().any(|other| !other.place.is_here()) {
+        format!("{name} · {}", spot.place.name())
+    } else {
+        name
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_folder_shows_as_seen_from_where_the_server_started() {
-        let field =
-            |root: &str, path: &str| workspace_for(&json!({ "workspace_root": root }), path);
-        assert_eq!(field("/src", "/src/app"), "app");
-        assert_eq!(field("/src", "/src"), "");
-        assert_eq!(field("/src", "/srcs/app"), "");
-        assert_eq!(field("/", "/Users/me/app"), "Users/me/app");
-        assert_eq!(field("/", "/"), "");
-        assert_eq!(field(r"C:\", r"C:\src\app"), r"src\app");
-        assert_eq!(workspace_for(&json!({}), "/src/app"), "/src/app");
+    fn at(folder: &str) -> Spot {
+        Spot {
+            folder: folder.to_string(),
+            ..Spot::default()
+        }
     }
 
     #[test]
-    fn the_button_names_the_folder_even_where_none_was_chosen() {
-        let options = json!({ "default_workspace": "/Users/me/src" });
-        assert_eq!(workspace_name(&options, ""), "src");
-        assert_eq!(workspace_name(&options, "team/app"), "app");
-        assert_eq!(workspace_name(&options, "/"), "/");
+    fn folders_of_the_same_name_are_told_apart() {
+        let spots = [at("/src/app"), at("/work/app"), at("/src/notes"), at("")];
+        let name = |index: usize, branch| spot_name(&spots, &spots[index], branch);
+        assert_eq!(name(0, Some("main")), "src/app（main）");
+        assert_eq!(name(1, None), "work/app");
+        assert_eq!(name(2, None), "notes");
+        assert_eq!(name(3, None), "このデバイス");
+    }
+
+    #[test]
+    fn this_device_is_named_only_beside_others() {
+        let mac = Place::of(&json!({"device": {"id": "1", "name": "Mac"}}));
+        let there = Spot {
+            place: mac,
+            ..at("/src/app")
+        };
+        let spots = [at("/home/notes"), there];
+        assert_eq!(spot_name(&spots, &spots[0], None), "notes · このデバイス");
+        assert_eq!(spot_name(&spots, &spots[1], None), "app · Mac");
+        assert_eq!(spot_name(&spots[..1], &spots[0], None), "notes");
+    }
+
+    #[test]
+    fn only_folders_in_the_one_the_server_is_limited_to_are_offered() {
+        let may = |root: &str, path: &str| may_work_in(&json!({ "workspace_root": root }), path);
+        assert!(may("/src", "/src/app"));
+        assert!(may("/src", "/src"));
+        assert!(!may("/src", "/srcs/app"));
+        assert!(may("/", "/Users/me/app"));
+        assert!(may(r"C:\", r"C:\src\app"));
+        assert!(may_work_in(&json!({}), "/src/app"));
     }
 }

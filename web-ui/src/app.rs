@@ -5,7 +5,7 @@
 use crate::{
     api,
     chat::{self, Chat},
-    devices::{session_path, Place, Remote},
+    devices::{session_path, Place, Remote, Spot},
     home, settings, setup,
 };
 use naui::{
@@ -77,8 +77,10 @@ pub struct App {
     view: Cell<u64>,
 }
 
-/// The device, working folder (as the field takes it), and preset of a
-/// session.
+/// How many folders are offered as those worked in lately.
+const RECENT_SPOTS: usize = 6;
+
+/// The device, working folder, and preset of a session.
 #[derive(Debug, Clone)]
 pub struct Choice {
     pub place: Place,
@@ -885,6 +887,12 @@ impl App {
             .collect();
         self.sidebar.set_sections(&sections);
         self.mark_sidebar();
+        drop(remotes);
+        // It offers the folders of the sessions.
+        let form = self.form.borrow().upgrade();
+        if let Some(form) = form {
+            form.sessions_changed(self);
+        }
     }
 
     /// The key of the sidebar's item the content shows.
@@ -1147,13 +1155,9 @@ impl App {
         match session {
             Some(session) => Choice {
                 place: place.clone(),
-                // The folder that was chosen, not where another branch of it
-                // is checked out.
-                workspace: session["worktree"]["folder"]
-                    .as_str()
-                    .or(session["workspace"].as_str())
-                    .map(|path| setup::workspace_for(options, path))
-                    .unwrap_or_default(),
+                workspace: chosen_folder(&session)
+                    .filter(|path| may_work_in(options, path))
+                    .map_or_else(|| default_folder(options), str::to_string),
                 // A model the session got from its character is that
                 // character's default, not a choice to carry over.
                 preset: session["preset"]
@@ -1175,11 +1179,60 @@ impl App {
             },
             None => Choice {
                 place: place.clone(),
-                workspace: setup::default_workspace(options),
+                workspace: default_folder(options),
                 preset: crate::chat::DEFAULT_PRESET.to_string(),
                 character: crate::character::FIRST.to_string(),
             },
         }
+    }
+
+    /// The folder a new session on the device `place` starts with.
+    pub fn last_folder(&self, place: &Place) -> String {
+        let options = self.known_options(place).unwrap_or_default();
+        self.last_choice(place, &options).workspace
+    }
+
+    /// Where the user worked lately, the last first, with at least one folder
+    /// of every device.
+    pub fn recent_spots(&self) -> Vec<Spot> {
+        let mut sessions = self.all_sessions();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_unix"].as_u64()));
+        let places = self.places();
+        let mut spots: Vec<Spot> = Vec::new();
+        for session in &sessions {
+            let of = Place::of(session);
+            // As it is called now, and unless it was removed.
+            let Some(place) = places.iter().find(|place| **place == of) else {
+                continue;
+            };
+            let options = self.known_options(place).unwrap_or_default();
+            let Some(folder) = chosen_folder(session).filter(|path| may_work_in(&options, path))
+            else {
+                continue;
+            };
+            if spots.len() >= RECENT_SPOTS && spots.iter().any(|spot| spot.place == *place) {
+                continue;
+            }
+            let spot = Spot {
+                place: place.clone(),
+                folder: folder.to_string(),
+                branch: String::new(),
+            };
+            if !spots.contains(&spot) {
+                spots.push(spot);
+            }
+        }
+        for place in places {
+            if !spots.iter().any(|spot| spot.place == place) {
+                let options = self.known_options(&place).unwrap_or_default();
+                spots.push(Spot {
+                    folder: default_folder(&options),
+                    place,
+                    branch: String::new(),
+                });
+            }
+        }
+        spots
     }
 
     /// Start the next session as `choice` says.
@@ -1223,7 +1276,7 @@ impl App {
         }
     }
 
-    fn known_options(&self, place: &Place) -> Option<Rc<Value>> {
+    pub fn known_options(&self, place: &Place) -> Option<Rc<Value>> {
         let options = self.options.borrow();
         let known = options.iter().find(|(known, _)| known == place);
         known.map(|(_, options)| Rc::clone(options))
@@ -1461,6 +1514,35 @@ fn lost_entry(place: &Place) -> Entry {
     })
     .detail("選ぶと、接続し直します")
     .icon(naui::ToolbarIcon::Warning)
+}
+
+/// The folder the user chose for `session`, not where another branch of it is
+/// checked out.
+fn chosen_folder(session: &Value) -> Option<&str> {
+    session["worktree"]["folder"]
+        .as_str()
+        .or(session["workspace"].as_str())
+}
+
+/// The folder the ano that offers `options` started in; empty when it has not
+/// said.
+pub fn default_folder(options: &Value) -> String {
+    options["default_workspace"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether the ano that offers `options` lets sessions work in `path`, as far
+/// as is known: it may be limited to a folder and those in it.
+pub fn may_work_in(options: &Value, path: &str) -> bool {
+    let Some(root) = options["workspace_root"].as_str() else {
+        return true;
+    };
+    // A whole drive ends in the separator itself.
+    path.strip_prefix(root.trim_end_matches(['/', '\\']))
+        // The device may be one with Windows.
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
 }
 
 /// The one of `sessions` used last.
