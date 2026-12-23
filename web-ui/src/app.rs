@@ -1,7 +1,6 @@
 //! The page: a sidebar with the sessions and what ano keeps (the feed,
-//! objectives, routines, spaces, what it remembers), and beside it a header
-//! with the session's state and controls above either the form that starts a
-//! session, a page, or the session itself.
+//! objectives, routines, spaces, what it remembers), and beside it either the
+//! form that starts a session, a page, or the session itself.
 
 use crate::{
     api,
@@ -9,8 +8,8 @@ use crate::{
     home, settings, setup,
 };
 use naui::{
-    Align, Button, DialogButtons, DialogResponse, Label, Length, Orientation, Padding, ProgressBar,
-    Scroll, Sizing, Stack, Tasks, TextColor, Ui, Widget, Window,
+    Align, DialogButtons, DialogResponse, Orientation, Scroll, Sizing, Stack, Tasks, TextColor, Ui,
+    Widget, Window,
 };
 use serde_json::Value;
 use std::{
@@ -23,18 +22,6 @@ pub struct App {
     pub ui: Ui,
     pub window: Window,
     tasks: Tasks,
-    /// The session's folder, model, and state, with its line below; hidden
-    /// without a session.
-    header: Stack,
-    header_divider: naui::Separator,
-    summary: Label,
-    status: Label,
-    /// Moves while a turn runs.
-    busy: ProgressBar,
-    stop: Button,
-    /// Deletes the session shown, in the browser, where a phone cannot open
-    /// the sidebar's menu.
-    delete: Button,
     /// Starting a session, the sessions, and what ano keeps.
     pub sidebar: naui::Sidebar,
     /// What goes over the page: the settings.
@@ -58,7 +45,8 @@ pub struct App {
     /// The key of the sidebar's item the content shows, if any.
     shown: RefCell<Option<String>>,
     /// Settings, and in the app reading replies aloud.
-    _toolbar: naui::Toolbar,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    toolbar: naui::Toolbar,
     /// Holds the form or the session.
     content: Stack,
     /// Shows what the Swift side reports as a problem.
@@ -155,12 +143,18 @@ enum ToolbarAction {
     /// Reading replies aloud, in the app.
     #[cfg(target_os = "ios")]
     Speaker,
+    /// Deleting the session shown, in the browser, where a phone cannot open
+    /// the sidebar's menu.
+    #[cfg(target_arch = "wasm32")]
+    Delete,
     Settings,
 }
 
 const TOOLBAR: &[ToolbarAction] = &[
     #[cfg(target_os = "ios")]
     ToolbarAction::Speaker,
+    #[cfg(target_arch = "wasm32")]
+    ToolbarAction::Delete,
     ToolbarAction::Settings,
 ];
 
@@ -181,6 +175,12 @@ fn toolbar_items(
         .map(|action| match action {
             #[cfg(target_os = "ios")]
             ToolbarAction::Speaker => crate::device::speaker_item(speaker),
+            #[cfg(target_arch = "wasm32")]
+            ToolbarAction::Delete => naui::ToolbarItem::new(
+                naui::ToolbarIcon::Delete,
+                "削除：このセッションと保存した会話を削除します",
+            )
+            .enabled(false),
             ToolbarAction::Settings => naui::ToolbarItem::new(
                 naui::ToolbarIcon::Settings,
                 "設定：設定ファイルの内容を変更します",
@@ -262,34 +262,6 @@ fn toolbar_at_end(toolbar: &naui::Toolbar) {
 
 /// Build the page in `window`, in place of what it showed.
 pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
-    let root = ui.stack(Orientation::Vertical)?;
-    root.set_sizing(Sizing::fill());
-    root.set_align(Align::Fill);
-
-    let header = ui.stack(Orientation::Horizontal)?;
-    header.set_spacing(12.0);
-    header.set_padding(Padding::symmetric(8.0, 16.0));
-    header.set_align(Align::Center);
-    let summary = ui.label("")?;
-    summary.set_color(TextColor::Secondary);
-    summary.set_sizing(Sizing::fill_width());
-    let status = ui.label("")?;
-    status.set_color(TextColor::Secondary);
-    let busy = ui.progress_bar()?;
-    busy.set_indeterminate(true);
-    busy.set_sizing(Sizing::new().width(Length::Fixed(64.0)));
-    busy.set_accessible_label(Some("実行中"));
-    let stop = ui.button("停止")?;
-    stop.set_tooltip(Some(
-        "実行中のターンを止めます（入力欄で Esc でも止まります）",
-    ));
-    let delete = ui.button("削除")?;
-    delete.set_tooltip(Some("このセッションと保存した会話を削除します"));
-    header.append(&summary);
-    header.append(&status);
-    header.append(&busy);
-    header.append(&stop);
-    header.append(&delete);
     let toolbar = ui.toolbar()?;
     #[cfg(target_os = "ios")]
     let speaker = crate::device::speaker_state();
@@ -305,26 +277,15 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
     let content = ui.stack(Orientation::Vertical)?;
     content.set_sizing(Sizing::fill());
     content.set_align(Align::Fill);
-    let header_divider = ui.separator(Orientation::Horizontal)?;
-    root.append(&header);
-    root.append(&header_divider);
-    root.append(&content);
     // Settings go over the session, and back to it.
     let pages = ui.page_stack()?;
-    pages.set_root(&root);
+    pages.set_root(&content);
     window.set_child(&pages);
 
     let app = Rc::new(App {
         ui: ui.clone(),
         window: window.clone(),
         tasks: ui.tasks(),
-        header,
-        header_divider,
-        summary,
-        status,
-        busy,
-        stop: stop.clone(),
-        delete: delete.clone(),
         sidebar: sidebar.clone(),
         entries: RefCell::new(Vec::new()),
         sessions: RefCell::new(Vec::new()),
@@ -333,7 +294,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         speaking_as: RefCell::new(String::new()),
         editing_character: RefCell::new(None),
         shown: RefCell::new(None),
-        _toolbar: toolbar.clone(),
+        toolbar: toolbar.clone(),
         content,
         pages: pages.clone(),
         settings: RefCell::new(None),
@@ -351,29 +312,17 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         view: Cell::new(0),
     });
     app.fill_sidebar();
-    app.show_header(None);
+    // The navigation bar shows the window's title: it needs none.
+    if crate::platform::IOS {
+        window.set_title("");
+    }
     // The callbacks keep the app alive for the page's lifetime.
-    stop.on_click({
-        let app = Rc::clone(&app);
-        move || {
-            if let Some(chat) = app.chat() {
-                chat.cancel();
-            }
-        }
-    });
-    delete.on_click({
-        let app = Rc::clone(&app);
-        move || {
-            if let Some(chat) = app.chat() {
-                app.confirm_delete(chat.id(), app.running.get());
-            }
-        }
-    });
     pages.on_back({
         let app = Rc::downgrade(&app);
         move || {
             if let Some(app) = app.upgrade() {
                 app.settings.borrow_mut().take();
+                app.offer_delete();
             }
         }
     });
@@ -413,6 +362,12 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
             match TOOLBAR.get(index) {
                 #[cfg(target_os = "ios")]
                 Some(ToolbarAction::Speaker) => crate::device::toggle_reading(&app.ui),
+                #[cfg(target_arch = "wasm32")]
+                Some(ToolbarAction::Delete) => {
+                    if let Some(chat) = app.chat() {
+                        app.confirm_delete(chat.id(), app.running.get());
+                    }
+                }
                 Some(ToolbarAction::Settings) => {
                     app.spawn(async move { shown.show_settings().await })
                 }
@@ -441,6 +396,7 @@ impl App {
         if self.chat.borrow_mut().take().is_some() {
             self.window.on_resize(|_| {});
         }
+        self.offer_delete();
     }
 
     /// The session shown is about to be left: while its turn runs, only the
@@ -507,7 +463,6 @@ impl App {
         self.close_settings();
         self.close_chat();
         self.show(None);
-        self.show_header(None);
         self.content.clear();
         view
     }
@@ -715,7 +670,6 @@ impl App {
         self.next_view();
         self.close_chat();
         self.show(Some(key));
-        self.show_header(None);
         self.content.clear();
         match page {
             Ok(page) => self.put_page(&page, PAGE_WIDTH),
@@ -742,6 +696,7 @@ impl App {
                     return crate::platform::log_error(&error.to_string());
                 }
                 *self.settings.borrow_mut() = Some(holder.clone());
+                self.offer_delete();
                 holder
             }
         };
@@ -764,6 +719,7 @@ impl App {
     pub fn close_settings(&self) {
         if self.settings.borrow_mut().take().is_some() {
             self.pages.pop_all();
+            self.offer_delete();
         }
     }
 
@@ -852,7 +808,6 @@ impl App {
     fn show_setup_marking(self: &Rc<Self>, key: String, message: Option<Message>) {
         self.close_chat();
         self.show(Some(key));
-        self.show_header(None);
         self.content.clear();
         let view = self.next_view();
         let app = Rc::clone(self);
@@ -979,12 +934,6 @@ impl App {
         }
     }
 
-    /// Show what the header says about session `status` again, as after a
-    /// change of its preset.
-    pub fn show_session_header(&self, status: &Value) {
-        self.show_header(Some(status));
-    }
-
     /// Show session `status` (as the server describes it) and follow it.
     pub fn open_session(self: &Rc<Self>, status: &Value) {
         self.open_session_with(status, None);
@@ -1009,9 +958,9 @@ impl App {
                 if !crate::platform::IOS {
                     chat.focus();
                 }
-                self.show_header(Some(status));
                 let id = chat.id().to_string();
                 *self.chat.borrow_mut() = Some(chat);
+                self.offer_delete();
                 self.show(Some(session_key(&id)));
                 // A session just started is not in the sidebar yet.
                 if !self
@@ -1028,77 +977,25 @@ impl App {
         }
     }
 
-    /// The header for session `status`, or for no session.
-    ///
-    /// In the app the folder and model go in the navigation bar, which shows
-    /// the window's title anyway, and the header only shows while a turn
-    /// runs, with its progress and the stop button.
-    fn show_header(&self, status: Option<&Value>) {
-        self.header.set_visible(status.is_some());
-        self.header_divider.set_visible(status.is_some());
-        match status {
-            Some(status) => {
-                let workspace = status["workspace"].as_str();
-                let model = status["model"].as_str().unwrap_or_default();
-                let folder = workspace.map_or("（作業フォルダなし）", folder_name);
-                // Who the conversation is with comes first, as the title on
-                // a phone.
-                let summary = match crate::character::name_of(
-                    &self.home.borrow(),
-                    status["character"].as_str().unwrap_or_default(),
-                ) {
-                    Some(name) => format!("{name}  ·  {folder}  ·  {model}"),
-                    None => format!("{folder}  ·  {model}"),
-                };
-                if crate::platform::IOS {
-                    self.window.set_title(&summary);
-                    self.summary.set_visible(false);
-                } else {
-                    self.summary.set_text(&summary);
-                    self.summary.set_tooltip(workspace);
-                }
-                self.show_running(status["running"].as_bool().unwrap_or(false));
-                // The app deletes from the sidebar's menu, with a long press.
-                self.delete.set_visible(!crate::platform::IOS);
-            }
-            None => {
-                if crate::platform::IOS {
-                    self.window.set_title("");
-                }
-                self.summary.set_text("");
-                self.summary.set_tooltip(None);
-                self.status.set_text("");
-                self.busy.set_visible(false);
-                self.stop.set_visible(false);
-            }
+    /// Let the toolbar delete only a session that is in view.
+    fn offer_delete(&self) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(index) = TOOLBAR
+            .iter()
+            .position(|action| matches!(action, ToolbarAction::Delete))
+        {
+            let shown = self.chat.borrow().is_some() && self.settings.borrow().is_none();
+            self.toolbar.set_item_enabled(index, shown);
         }
     }
 
+    /// Whether the session shown runs a turn.
     pub fn set_running(self: &Rc<Self>, running: bool) {
         // A turn just ended may have named the session, or moved it up.
-        if self.running.get() && !running {
+        if self.running.replace(running) && !running {
             let app = Rc::clone(self);
             self.spawn(async move { app.refresh_sidebar().await });
         }
-        self.show_running(running);
-    }
-
-    /// Show whether the session shown runs a turn.
-    fn show_running(&self, running: bool) {
-        self.running.set(running);
-        self.status
-            .set_text(if running { "実行中…" } else { "待機中" });
-        self.busy.set_visible(running);
-        self.stop.set_visible(running);
-        if crate::platform::IOS {
-            self.header.set_visible(running);
-            self.header_divider.set_visible(running);
-        }
-    }
-
-    /// Show what the model is doing while a turn runs.
-    pub fn set_activity(&self, text: &str) {
-        self.status.set_text(text);
     }
 
     /// Ask before deleting session `id`, then list the sessions again, and
