@@ -4,33 +4,40 @@
 use crate::{
     api,
     app::{folder_name, App},
-    chat,
+    chat::icon_button,
     devices::{Place, Spot},
 };
 use naui::{
-    Align, Button, DialogButtons, DialogResponse, EditableComboBox, Label, Length, List, ListRow,
-    Orientation, Padding, Sheet, Sizing, Stack, TextColor, TextInput, ToolbarIcon,
+    Align, Button, DialogButtons, DialogResponse, EditableComboBox, Label, Length, Orientation,
+    Sheet, Sizing, Stack, TextColor, TextInput, ToolbarIcon, Tree, TreeItem,
 };
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
-    rc::{Rc, Weak},
+    rc::Rc,
 };
 
-/// How much of a folder's path shows: its end, which tells where it is.
-const PATH_SHOWN: usize = 28;
+/// What the row of the branch takes, with the space above it.
+const BRANCH_ROW: f64 = 40.0;
 
-/// Shown in place of the branches where there are none.
-const NO_BRANCHES: &str = "Git 管理外のフォルダ";
-
-/// One row of the list.
-#[derive(Clone)]
-struct Row {
-    /// Empty for the folder the others are in.
+/// A folder in the tree.
+#[derive(Clone, Default, Debug, PartialEq)]
+struct Node {
     name: String,
     path: String,
+    /// It is in a repository.
     repository: bool,
+    expanded: bool,
+    /// The folders in it, once they are read.
+    children: Option<Vec<Node>>,
+    /// There are more in it than were listed.
+    truncated: bool,
 }
+
+/// The paths of a folder in the tree and those it is in, from the topmost.
+/// Its own does not tell it from others: what a link leads to can be in the
+/// tree twice.
+type Trail = Vec<String>;
 
 struct Browser {
     app: Rc<App>,
@@ -39,28 +46,32 @@ struct Browser {
     start: Spot,
     places: Vec<Place>,
     place: RefCell<Place>,
-    /// Goes to the folder the shown one is in.
-    up: Button,
-    path: Label,
-    /// The row with those two, in whose place a new folder is named.
+    tree: Tree,
+    /// The size of the tree.
+    size: (f64, f64),
+    /// What the tree shows: the topmost folder, once it is read.
+    nodes: RefCell<Vec<Node>>,
+    /// The folder selected.
+    selected: RefCell<Trail>,
+    note: Label,
+    /// The device and the button to make a folder, in whose place that is
+    /// named.
     head: Stack,
+    add: Button,
     naming: Stack,
     name: TextInput,
     create: Button,
     /// A folder is being made.
     creating: Cell<bool>,
-    list: List,
-    width: f64,
-    rows: RefCell<Rc<Vec<Row>>>,
-    /// The folder the list shows the insides of, as the server describes it.
-    shown: RefCell<Value>,
-    /// The folder sessions there are limited to, if any.
-    root: RefCell<Option<String>>,
-    note: Label,
     branch: EditableComboBox,
+    /// Shown for a folder in a repository.
     branch_row: Stack,
-    /// Counts the folders asked for, so only the last shows.
-    asked: Cell<u64>,
+    /// The device can work on another branch than the current one.
+    branches: Cell<bool>,
+    /// Counts the devices looked through, so only the last shows.
+    visited: Cell<u64>,
+    /// Counts what the user did about the folder selected or to be named.
+    moved: Cell<u64>,
     /// Counts the folders whose branches were asked for.
     looked: Cell<u64>,
 }
@@ -78,7 +89,10 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     let sheet = ui.sheet("作業する場所")?;
     // A phone's whole width but the sheet's margins.
     let margins = if crate::platform::IOS { 40.0 } else { 60.0 };
-    let width = (app.window.size().0 - margins).clamp(240.0, 440.0);
+    let window = app.window.size();
+    let width = (window.0 - margins).clamp(240.0, 440.0);
+    // What the rest of the sheet leaves.
+    let height = (window.1 - 440.0).clamp(200.0, 340.0);
 
     let places = app.places();
     let device = ui.combo_box()?;
@@ -88,21 +102,25 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     device.set_selected(chosen.unwrap_or(0));
     device.set_accessible_label(Some("デバイス"));
     device.set_sizing(Sizing::fill_width());
-    device.set_visible(places.len() > 1);
-
-    let up = chat::icon_button(app, ToolbarIcon::Up, "上のフォルダ")?;
-    up.set_tooltip(Some("上のフォルダへ移ります"));
-    let path = ui.label("")?;
-    path.set_color(TextColor::Secondary);
-    path.set_sizing(Sizing::fill_width());
+    let add = icon_button(app, ToolbarIcon::NewFolder, "新しいフォルダ")?;
+    add.set_tooltip(Some("選んだフォルダの中に、新しいフォルダを作ります"));
     let head = row(app)?;
-    let add = chat::icon_button(app, ToolbarIcon::Add, "新しいフォルダ")?;
-    add.set_tooltip(Some("ここに新しいフォルダを作ります"));
-    head.append(&up);
-    head.append(&path);
+    if places.len() > 1 {
+        head.append(&device);
+    } else {
+        let only = ui.label(start.place.name())?;
+        only.set_sizing(Sizing::fill_width());
+        head.append(&only);
+    }
     head.append(&add);
+
+    let tree = ui.tree()?;
+    tree.set_accessible_label(Some("フォルダ"));
+    let note = ui.label("")?;
+    note.set_wrap(true);
+    note.set_visible(false);
+
     let name = ui.text_input("")?;
-    name.set_placeholder("新しいフォルダの名前");
     name.set_accessible_label(Some("新しいフォルダの名前"));
     name.set_sizing(Sizing::fill_width());
     let create = ui.button("作成")?;
@@ -111,14 +129,6 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     naming.append(&name);
     naming.append(&create);
     naming.append(&leave);
-    naming.set_visible(false);
-
-    let list = ui.list()?;
-    list.set_sizing(list_sizing(width, false));
-    list.set_row_height(if crate::platform::IOS { 44.0 } else { 34.0 });
-    let note = ui.label("")?;
-    note.set_wrap(true);
-    note.set_visible(false);
 
     let branch = ui.editable_combo_box()?;
     branch.set_accessible_label(Some("ブランチ"));
@@ -135,12 +145,10 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     content.set_spacing(10.0);
     content.set_align(Align::Fill);
     content.set_sizing(Sizing::new().width(Length::Fixed(width)));
-    content.append(&device);
     content.append(&head);
     content.append(&naming);
-    // Above the list, which a phone's keyboard covers while naming a folder.
+    content.append(&tree);
     content.append(&note);
-    content.append(&list);
     content.append(&branch_row);
     sheet.set_child(&content);
     sheet.set_buttons(DialogButtons::new().primary("決定").cancel("キャンセル"));
@@ -151,26 +159,43 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
         start: start.clone(),
         places,
         place: RefCell::new(start.place.clone()),
-        up: up.clone(),
-        path,
+        tree: tree.clone(),
+        size: (width, height),
+        nodes: RefCell::default(),
+        selected: RefCell::default(),
+        note,
         head,
+        add: add.clone(),
         naming,
         name: name.clone(),
         create: create.clone(),
         creating: Cell::new(false),
-        list: list.clone(),
-        width,
-        rows: RefCell::default(),
-        shown: RefCell::new(Value::Null),
-        root: RefCell::new(None),
-        note,
         branch,
         branch_row,
-        asked: Cell::new(0),
+        branches: Cell::new(false),
+        visited: Cell::new(0),
+        moved: Cell::new(0),
         looked: Cell::new(0),
     });
     // The sheet keeps the browser until it is answered; what is inside it
     // must not.
+    let weak = Rc::downgrade(&browser);
+    let with = move |act: fn(&Rc<Browser>)| {
+        let weak = weak.clone();
+        move || {
+            if let Some(browser) = weak.upgrade() {
+                act(&browser);
+            }
+        }
+    };
+    add.on_click(with(|browser| browser.name_folder(true)));
+    leave.on_click(with(|browser| browser.name_folder(false)));
+    create.on_click(with(Browser::create_folder));
+    name.on_submit({
+        let submit = with(Browser::create_folder);
+        move |_| submit()
+    });
+    name.on_change(move |name| create.set_enabled(!name.trim().is_empty()));
     let weak = Rc::downgrade(&browser);
     device.on_select({
         let weak = weak.clone();
@@ -184,61 +209,17 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
             }
         }
     });
-    up.on_click({
+    tree.on_expand({
         let weak = weak.clone();
-        move || {
-            let Some(browser) = weak.upgrade() else {
-                return;
-            };
-            let (above, from) = {
-                let shown = browser.shown.borrow();
-                let text = |field: &str| shown[field].as_str().map(str::to_string);
-                (text("parent"), text("path"))
-            };
-            if let Some(above) = above {
-                browser.show(above, from);
-            }
-        }
-    });
-    add.on_click({
-        let weak = weak.clone();
-        move || {
+        move |at, expanded| {
             if let Some(browser) = weak.upgrade() {
-                browser.name_folder(true);
+                browser.expanded(at, expanded);
             }
         }
     });
-    leave.on_click({
-        let weak = weak.clone();
-        move || {
-            if let Some(browser) = weak.upgrade() {
-                browser.name_folder(false);
-            }
-        }
-    });
-    name.on_change({
-        let create = create.clone();
-        move |name| create.set_enabled(!name.trim().is_empty())
-    });
-    create.on_click({
-        let weak = weak.clone();
-        move || {
-            if let Some(browser) = weak.upgrade() {
-                browser.create_folder();
-            }
-        }
-    });
-    name.on_submit({
-        let weak = weak.clone();
-        move |_| {
-            if let Some(browser) = weak.upgrade() {
-                browser.create_folder();
-            }
-        }
-    });
-    list.on_select(move |_| {
+    tree.on_select(move |at| {
         if let Some(browser) = weak.upgrade() {
-            browser.offer_branches();
+            browser.select(at);
         }
     });
     browser.visit(start.place.clone(), start.folder.clone());
@@ -246,26 +227,11 @@ fn open(app: &Rc<App>, start: &Spot, picked: impl Fn(Spot) + 'static) -> naui::R
     sheet.on_response(move |response| {
         let Some(browser) = held.take() else { return };
         if response == DialogResponse::Primary {
-            if let Some(spot) = browser.chosen() {
-                picked(spot);
-            }
+            picked(browser.chosen());
         }
     });
     sheet.open();
     Ok(())
-}
-
-/// The list is lower while a folder is named on a phone, whose keyboard
-/// leaves little room.
-fn list_sizing(width: f64, naming: bool) -> Sizing {
-    let height = if naming && crate::platform::IOS {
-        132.0
-    } else {
-        264.0
-    };
-    Sizing::new()
-        .width(Length::Fixed(width))
-        .height(Length::Fixed(height))
 }
 
 fn row(app: &App) -> naui::Result<Stack> {
@@ -277,78 +243,161 @@ fn row(app: &App) -> naui::Result<Stack> {
 }
 
 impl Browser {
-    /// Look through the folders of `place`, with `folder` selected.
+    /// Show the folders of `place`, with `folder` selected.
     fn visit(self: &Rc<Self>, place: Place, folder: String) {
         *self.place.borrow_mut() = place.clone();
-        let asked = self.begin();
-        self.branch_row.set_visible(false);
-        self.path.set_text("読み込んでいます…");
-        self.clear();
+        self.visited.set(self.visited.get() + 1);
+        let visited = self.visited.get();
+        self.nodes.borrow_mut().clear();
+        self.selected.borrow_mut().clear();
+        self.draw();
+        self.name_folder(false);
+        self.show_branch(false);
+        self.say("読み込んでいます…", TextColor::Secondary);
         let this = Rc::clone(self);
         self.app.spawn(async move {
             let options = match this.app.known_options(&place) {
                 Some(options) => Ok(options),
                 None => this.app.read_options(&place).await,
             };
-            // The folder may be gone, or no longer one to work in.
-            let listed = match &options {
-                Ok(_) => match api::get(&place.api_about("folders", &folder)).await {
-                    Err(_) if !folder.is_empty() => api::get(&place.api_about("folders", "")).await,
-                    listed => listed,
-                },
+            let read = match &options {
+                Ok(_) => read_down_to(&place, &folder).await,
                 Err(error) => Err(error.clone()),
             };
-            if this.asked.get() != asked {
+            if this.visited.get() != visited {
                 return;
             }
-            let listed = match listed {
-                Ok(listed) => listed,
-                Err(error) => {
-                    this.path.set_text("");
-                    this.say(&error, TextColor::Danger);
-                    return;
-                }
+            let (top, selected) = match read {
+                Ok(read) => read,
+                Err(error) => return this.say(&error, TextColor::Danger),
             };
-            let options = options.unwrap_or_default();
-            *this.root.borrow_mut() = options["workspace_root"].as_str().map(str::to_string);
-            this.branch_row
-                .set_visible(options["can_choose_branches"] == true);
-            // Among those beside it, which are the likely others.
-            let own = listed["path"].as_str().map(str::to_string);
-            match listed["parent"].as_str() {
-                Some(above) => this.show(above.to_string(), own),
-                None => this.fill(listed, None),
-            }
+            let branches = options.is_ok_and(|options| options["can_choose_branches"] == true);
+            this.branches.set(branches);
+            *this.nodes.borrow_mut() = vec![top];
+            *this.selected.borrow_mut() = selected;
+            this.name_folder(false);
+            this.draw();
+            this.show_selected();
+            this.offer_branches();
         });
     }
 
-    /// Show the insides of the folder `path`, with the one at `select` in it
-    /// selected, or itself.
-    fn show(self: &Rc<Self>, path: String, select: Option<String>) {
-        let asked = self.begin();
+    /// Show the folders as they are known now.
+    fn draw(&self) {
+        let items: Vec<_> = self.nodes.borrow().iter().map(Node::item).collect();
+        self.tree.set_items(&items);
+        if let Some(at) = self.selected_at() {
+            self.tree.set_selected(&at);
+        }
+    }
+
+    fn selected_at(&self) -> Option<Vec<usize>> {
+        find(&self.nodes.borrow(), &self.selected.borrow())
+    }
+
+    fn show_selected(&self) {
+        if let Some(at) = self.selected_at() {
+            self.tree.scroll_to_item(&at);
+        }
+    }
+
+    /// Scroll to the folder at `trail` with what is in it, as drawing the tree
+    /// anew leaves the selected one in sight instead.
+    fn show_opened(&self, trail: &[String]) {
+        let Some(at) = find(&self.nodes.borrow(), trail) else {
+            return;
+        };
+        let inside = node_at(&mut self.nodes.borrow_mut(), &at)
+            .filter(|node| node.expanded)
+            .map_or(0, |node| node.item().children.len());
+        if let Some(last) = inside.checked_sub(1) {
+            self.tree.scroll_to_item(&[&at[..], &[last]].concat());
+        }
+        // Rather this, when there is no room for both.
+        self.tree.scroll_to_item(&at);
+    }
+
+    /// The user selected the item `at`.
+    fn select(self: &Rc<Self>, at: &[usize]) {
+        let Some(trail) = trail_to(&self.nodes.borrow(), at) else {
+            // Some folder always is.
+            if let Some(at) = self.selected_at() {
+                self.tree.set_selected(&at);
+            }
+            return;
+        };
+        *self.selected.borrow_mut() = trail;
+        self.moved.set(self.moved.get() + 1);
+        self.say_where();
+        self.offer_branches();
+    }
+
+    /// The user opened or closed the item `at`.
+    fn expanded(self: &Rc<Self>, at: &[usize], expanded: bool) {
+        let unread = {
+            let mut nodes = self.nodes.borrow_mut();
+            let Some(node) = node_at(&mut nodes, at) else {
+                return;
+            };
+            node.expanded = expanded;
+            expanded && node.children.is_none()
+        };
+        let within = |selected: Vec<usize>| selected.len() > at.len() && selected.starts_with(at);
+        if !expanded && self.selected_at().is_some_and(within) {
+            // What is selected is to be seen.
+            self.tree.select(at);
+        }
+        let trail = trail_to(&self.nodes.borrow(), at);
+        if let Some(trail) = trail.filter(|_| unread) {
+            self.read(trail);
+        }
+    }
+
+    /// Read the folders in the one at `trail`, which was opened.
+    fn read(self: &Rc<Self>, trail: Trail) {
+        self.note.set_visible(false);
+        let visited = self.visited.get();
         let place = self.place.borrow().clone();
         let this = Rc::clone(self);
         self.app.spawn(async move {
-            let listed = api::get(&place.api_about("folders", &path)).await;
-            if this.asked.get() != asked {
+            let listed = api::get(&place.api_about("folders", folder_of(&trail))).await;
+            if this.visited.get() != visited {
                 return;
             }
-            match listed {
-                Ok(folder) => this.fill(folder, select.as_deref()),
-                // Still where it was.
-                Err(error) => this.say(&error, TextColor::Danger),
+            this.change(&trail, |node| match &listed {
+                Ok(folder) => node.fill(folder),
+                Err(_) => node.expanded = false,
+            });
+            this.show_opened(&trail);
+            if let Err(error) = &listed {
+                this.say(error, TextColor::Danger);
             }
         });
     }
 
-    /// Ask for the name of a folder to make in the one shown, or no longer.
+    /// Change the folder at `trail`, and show it so.
+    fn change(&self, trail: &[String], change: impl FnOnce(&mut Node)) {
+        {
+            let mut nodes = self.nodes.borrow_mut();
+            let at = find(&nodes, trail);
+            let Some(node) = at.and_then(|at| node_at(&mut nodes, &at)) else {
+                return;
+            };
+            change(node);
+        }
+        self.draw();
+    }
+
+    /// Ask for the name of a folder to make in the one selected, or no longer.
     fn name_folder(&self, naming: bool) {
+        self.moved.set(self.moved.get() + 1);
         // Not before it is known where.
-        let known = !self.shown.borrow().is_null();
+        let known = !self.selected.borrow().is_empty();
         let naming = naming && known;
+        self.add.set_enabled(known);
         self.head.set_visible(!naming);
         self.naming.set_visible(naming);
-        self.list.set_sizing(list_sizing(self.width, naming));
+        self.fit_tree();
         // It would choose another folder than the one being named.
         self.sheet
             .set_button_enabled(DialogResponse::Primary, known && !naming);
@@ -356,107 +405,111 @@ impl Browser {
         self.create.set_enabled(false);
         self.note.set_visible(false);
         if naming {
+            self.say_where();
+            self.show_selected();
             self.name.request_focus();
         }
     }
 
-    /// Make the folder named in the one shown, and select it.
+    /// Give the tree the room there is.
+    fn fit_tree(&self) {
+        let (width, height) = self.size;
+        let height = if self.naming.is_visible() && crate::platform::IOS {
+            // A phone's keyboard leaves little.
+            132.0
+        } else if self.branch_row.is_visible() {
+            // So the folders stay where they are when that comes and goes.
+            height - BRANCH_ROW
+        } else {
+            height
+        };
+        self.tree.set_sizing(
+            Sizing::new()
+                .width(Length::Fixed(width))
+                .height(Length::Fixed(height)),
+        );
+    }
+
+    fn show_branch(&self, shown: bool) {
+        self.branch_row.set_visible(shown);
+        self.fit_tree();
+    }
+
+    /// Say where the folder being named is to be.
+    fn say_where(&self) {
+        let selected = self.selected.borrow();
+        self.name.set_placeholder(&format!(
+            "{} の中に作る名前",
+            folder_name(folder_of(&selected))
+        ));
+    }
+
+    /// Make the folder named in the one selected, and select it.
     fn create_folder(self: &Rc<Self>) {
         let name = self.name.text().trim().to_string();
-        let within = self.shown.borrow()["path"].as_str().map(str::to_string);
-        let Some(within) = within.filter(|_| !name.is_empty() && !self.creating.get()) else {
+        if name.is_empty() || self.creating.replace(true) {
             return;
-        };
-        self.creating.set(true);
+        }
         self.create.set_enabled(false);
-        let asked = self.begin();
+        let within = self.selected.borrow().clone();
+        let visited = self.visited.get();
+        let moved = self.moved.get();
         let place = self.place.borrow().clone();
         let this = Rc::clone(self);
         self.app.spawn(async move {
-            let body = json!({"path": within, "name": name});
+            let body = json!({"path": folder_of(&within), "name": name});
             let made = api::post(&place.api("folders"), &body).await;
             this.creating.set(false);
-            if this.asked.get() != asked {
+            if this.visited.get() != visited {
                 return;
             }
-            match made {
-                Ok(folder) => {
-                    let created = folder["created"].as_str().unwrap_or_default().to_string();
-                    if rows_of(&folder).iter().any(|row| row.path == created) {
-                        this.fill(folder, Some(&created));
-                    } else {
-                        // Among more than are listed.
-                        this.show(created, None);
-                    }
+            let named = !this.name.text().trim().is_empty();
+            this.create.set_enabled(named);
+            let folder = match made {
+                Ok(folder) => folder,
+                Err(error) => return this.say(&error, TextColor::Danger),
+            };
+            // Unless the user has gone on to something else.
+            let stayed = this.moved.get() == moved;
+            let created = folder["created"].as_str().map(str::to_string);
+            if let Some(created) = created.clone().filter(|_| stayed) {
+                this.selected.borrow_mut().push(created);
+            }
+            this.change(&within, |node| {
+                node.fill(&folder);
+                node.expanded = true;
+                let Some(created) = created else { return };
+                // It may be among more than are listed.
+                if !node.children.iter().flatten().any(|it| it.path == created) {
+                    node.hold(Node {
+                        name: folder_name(&created).to_string(),
+                        path: created,
+                        repository: node.repository,
+                        ..Node::default()
+                    });
                 }
-                Err(error) => {
-                    this.create.set_enabled(true);
-                    this.say(&error, TextColor::Danger);
-                }
+            });
+            if stayed {
+                this.name_folder(false);
+                this.show_selected();
+                this.offer_branches();
             }
         });
     }
 
-    fn begin(&self) -> u64 {
-        self.asked.set(self.asked.get() + 1);
-        self.asked.get()
-    }
-
-    /// There is nothing to choose, for now.
-    fn clear(&self) {
-        *self.rows.borrow_mut() = Rc::default();
-        *self.shown.borrow_mut() = Value::Null;
-        self.list.set_rows(&[]);
-        self.up.set_enabled(false);
-        // Nor where to make one.
-        self.name_folder(false);
-    }
-
-    fn fill(self: &Rc<Self>, folder: Value, select: Option<&str>) {
-        let rows = Rc::new(rows_of(&folder));
-        let path = folder["path"].as_str().unwrap_or_default();
-        self.path
-            .set_text(&shown_path(self.root.borrow().as_deref(), path));
-        self.path.set_tooltip(Some(path));
-        self.up.set_enabled(folder["parent"].is_string());
-        let selected = select
-            .and_then(|select| rows.iter().position(|row| row.path == select))
-            .unwrap_or(0);
-        self.list.set_row_builder(rows.len(), {
-            let (app, rows, weak) = (Rc::clone(&self.app), Rc::clone(&rows), Rc::downgrade(self));
-            move |index| build_row(&app, &rows[index], &weak)
-        });
-        self.list.set_selected(selected);
-        self.list.scroll_to_row(selected);
-        let truncated = folder["truncated"] == true;
-        *self.shown.borrow_mut() = folder;
-        self.name_folder(false);
-        if truncated {
-            self.say(
-                "フォルダが多いため、一部だけを表示しています。",
-                TextColor::Secondary,
-            );
-        }
-        *self.rows.borrow_mut() = rows;
-        self.offer_branches();
-    }
-
-    /// The row selected; the shown folder itself when the user took the
-    /// selection away.
-    fn selected(&self) -> Option<Row> {
-        let index = self.list.selected().unwrap_or(0);
-        self.rows.borrow().get(index).cloned()
-    }
-
-    /// Offer the branches of the selected folder, once they are read.
+    /// Offer the branches of the selected folder, if it is in a repository.
     fn offer_branches(self: &Rc<Self>) {
         self.looked.set(self.looked.get() + 1);
         self.branch.clear();
         self.branch.set_items::<&str>(&[]);
         self.branch.set_enabled(false);
-        self.branch.set_placeholder(NO_BRANCHES);
-        let Some(row) = self.selected() else { return };
-        if !row.repository || !self.branch_row.is_visible() {
+        let folder = folder_of(&self.selected.borrow()).to_string();
+        let repository = self.selected_at().is_some_and(|at| {
+            node_at(&mut self.nodes.borrow_mut(), &at).is_some_and(|node| node.repository)
+        });
+        let offered = repository && self.branches.get();
+        self.show_branch(offered);
+        if !offered {
             return;
         }
         self.branch.set_placeholder("読み込んでいます…");
@@ -464,14 +517,13 @@ impl Browser {
         let place = self.place.borrow().clone();
         let this = Rc::clone(self);
         self.app.spawn(async move {
-            let branches = api::get(&place.api_about("branches", &row.path)).await;
+            let branches = api::get(&place.api_about("branches", &folder)).await;
             if this.looked.get() != looked {
                 return;
             }
             let names = branches.as_ref().ok().and_then(branch_names);
             let (Ok(branches), Some(names)) = (&branches, names) else {
-                this.branch.set_placeholder(NO_BRANCHES);
-                return;
+                return this.show_branch(false);
             };
             this.branch.set_items(&names);
             this.branch
@@ -479,19 +531,19 @@ impl Browser {
                     Some(current) => format!("今のブランチ（{current}）"),
                     None => "今のコミット".to_string(),
                 });
-            if place == this.start.place && row.path == this.start.folder {
+            if place == this.start.place && folder == this.start.folder {
                 this.branch.set_text(&this.start.branch);
             }
             this.branch.set_enabled(true);
         });
     }
 
-    fn chosen(&self) -> Option<Spot> {
-        Some(Spot {
+    fn chosen(&self) -> Spot {
+        Spot {
             place: self.place.borrow().clone(),
-            folder: self.selected()?.path,
+            folder: folder_of(&self.selected.borrow()).to_string(),
             branch: self.branch.text().trim().to_string(),
-        })
+        }
     }
 
     fn say(&self, text: &str, color: TextColor) {
@@ -501,79 +553,134 @@ impl Browser {
     }
 }
 
-/// The folder the server describes, and then those in it.
-fn rows_of(folder: &Value) -> Vec<Row> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    // Those inside a repository are in it too.
-    let inside = folder["repository"] == true;
-    let itself = Row {
-        name: String::new(),
-        path: text(&folder["path"]),
-        repository: inside,
+/// The topmost folder of `place`, opened down to `folder`, and where that
+/// is; or the folder the ano there started in when it is gone.
+async fn read_down_to(place: &Place, folder: &str) -> Result<(Node, Trail), String> {
+    let read = |folder: String| async move { api::get(&place.api_about("folders", &folder)).await };
+    // It may also be no longer one to work in.
+    let mut listed = match read(folder.to_string()).await {
+        Err(_) if !folder.is_empty() => read(String::new()).await?,
+        listed => listed?,
     };
-    let folders = folder["folders"].as_array().into_iter().flatten();
-    std::iter::once(itself)
-        .chain(folders.map(|folder| Row {
-            name: text(&folder["name"]),
-            path: text(&folder["path"]),
-            repository: inside || folder["repository"] == true,
-        }))
-        .collect()
+    let mut top = Node::of(&listed);
+    let mut trail = vec![top.path.clone()];
+    while let Some(parent) = listed["parent"].as_str() {
+        // What is above may not be readable.
+        let Ok(above) = read(parent.to_string()).await else {
+            break;
+        };
+        let below = std::mem::replace(&mut top, Node::of(&above));
+        top.hold(below);
+        top.expanded = true;
+        trail.insert(0, top.path.clone());
+        listed = above;
+    }
+    top.expanded = true;
+    Ok((top, trail))
 }
 
-/// Choosing the row chooses its folder; the button at its end goes into it.
-fn build_row(app: &Rc<App>, row: &Row, browser: &Weak<Browser>) -> naui::Result<ListRow> {
-    let ui = &app.ui;
-    let content = ui.stack(Orientation::Horizontal)?;
-    content.set_spacing(8.0);
-    content.set_align(Align::Center);
-    content.set_padding(Padding::symmetric(2.0, 8.0));
-    content.set_sizing(Sizing::fill_width());
-    if row.name.is_empty() {
-        let label = ui.label("このフォルダ")?;
-        label.set_sizing(Sizing::fill_width());
-        content.append(&label);
-        return Ok(ListRow::new(&content));
+impl Node {
+    /// The folder the server describes, with those in it.
+    fn of(folder: &Value) -> Self {
+        let path = folder["path"].as_str().unwrap_or_default();
+        let mut node = Self {
+            name: folder_name(path).to_string(),
+            path: path.to_string(),
+            ..Self::default()
+        };
+        node.fill(folder);
+        node
     }
-    let label = ui.label(&row.name)?;
-    label.set_sizing(Sizing::fill_width());
-    content.append(&label);
-    let into = ui.button("")?;
-    into.set_icon(Some(ToolbarIcon::Forward));
-    into.set_accessible_label(Some(&format!("{} の中を見る", row.name)));
-    into.set_tooltip(Some("このフォルダの中を見ます"));
-    into.on_click({
-        let (browser, path) = (browser.clone(), row.path.clone());
-        move || {
-            if let Some(browser) = browser.upgrade() {
-                browser.show(path.clone(), None);
-            }
+
+    /// Take the folders in it from the server's description, and keep what is
+    /// known of them, and those known that are not listed.
+    fn fill(&mut self, folder: &Value) {
+        let mut known = self.children.take().unwrap_or_default();
+        self.repository = folder["repository"] == true;
+        self.truncated = folder["truncated"] == true;
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        let folders = folder["folders"].as_array().into_iter().flatten();
+        let children = folders.map(|folder| {
+            let path = text(&folder["path"]);
+            let mut node = match known.iter().position(|node| node.path == path) {
+                Some(at) => known.remove(at),
+                None => Self::default(),
+            };
+            node.name = text(&folder["name"]);
+            node.path = path;
+            // Those inside a repository are in it too.
+            node.repository = self.repository || folder["repository"] == true;
+            node
+        });
+        let mut children: Vec<_> = children.collect();
+        children.append(&mut known);
+        self.children = Some(children);
+    }
+
+    /// Have `child` in it, which may not have been listed.
+    fn hold(&mut self, child: Node) {
+        let children = self.children.get_or_insert_default();
+        match children.iter_mut().find(|node| node.path == child.path) {
+            Some(node) => *node = child,
+            None => children.push(child),
         }
-    });
-    content.append(&into);
-    Ok(ListRow::new(&content))
+    }
+
+    fn item(&self) -> TreeItem {
+        let remark = |text: &str| TreeItem::new(text).enabled(false);
+        let children = self.children.as_deref();
+        let mut items: Vec<_> = children
+            .unwrap_or_default()
+            .iter()
+            .map(Self::item)
+            .collect();
+        // After the folders, whose places in the tree are theirs here.
+        match children {
+            None => items.push(remark("読み込んでいます…")),
+            Some([]) => items.push(remark("フォルダはありません")),
+            Some(_) if self.truncated => items.push(remark("ほかは多いため省略しています")),
+            Some(_) => {}
+        }
+        TreeItem::new(&self.name)
+            .expanded(self.expanded)
+            .children(items)
+    }
 }
 
-/// `path` as seen from the folder the user is limited to, or its end when
-/// that is long.
-fn shown_path(root: Option<&str>, path: &str) -> String {
-    let above = root.map_or("", |root| {
-        let root = root.trim_end_matches(['/', '\\']);
-        &root[..root.len() - folder_name(root).len()]
-    });
-    let path = path.strip_prefix(above).unwrap_or(path);
-    if path.chars().count() <= PATH_SHOWN {
-        return path.to_string();
+/// The path of the folder at `trail`.
+fn folder_of(trail: &[String]) -> &str {
+    trail.last().map_or("", String::as_str)
+}
+
+/// Where in the tree the folder at `trail` is.
+fn find(mut nodes: &[Node], trail: &[String]) -> Option<Vec<usize>> {
+    let mut at = Vec::new();
+    for path in trail {
+        let index = nodes.iter().position(|node| node.path == *path)?;
+        nodes = nodes[index].children.as_deref().unwrap_or_default();
+        at.push(index);
     }
-    let separators = path.char_indices().filter(|(_, c)| matches!(c, '/' | '\\'));
-    let tail = separators
-        .map(|(at, _)| &path[at..])
-        .find(|tail| tail.chars().count() < PATH_SHOWN);
-    match tail {
-        Some(tail) => format!("…{tail}"),
-        // One long name, which the label cuts off.
-        None => folder_name(path).to_string(),
+    (!at.is_empty()).then_some(at)
+}
+
+/// The other way around.
+fn trail_to(mut nodes: &[Node], at: &[usize]) -> Option<Trail> {
+    let mut trail = Trail::new();
+    for &index in at {
+        let node = nodes.get(index)?;
+        nodes = node.children.as_deref().unwrap_or_default();
+        trail.push(node.path.clone());
     }
+    (!trail.is_empty()).then_some(trail)
+}
+
+fn node_at<'a>(nodes: &'a mut [Node], at: &[usize]) -> Option<&'a mut Node> {
+    let (&first, rest) = at.split_first()?;
+    let node = nodes.get_mut(first)?;
+    if rest.is_empty() {
+        return Some(node);
+    }
+    node_at(node.children.as_deref_mut()?, rest)
 }
 
 /// The names in the server's answer about a folder's branches; `None` where
@@ -587,43 +694,95 @@ fn branch_names(branches: &Value) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
-    #[test]
-    fn a_path_shows_from_the_folder_sessions_are_limited_to() {
-        assert_eq!(shown_path(Some("/Users/me/src"), "/Users/me/src"), "src");
-        assert_eq!(
-            shown_path(Some("/Users/me/src"), "/Users/me/src/team/app"),
-            "src/team/app"
-        );
-        assert_eq!(shown_path(Some("/"), "/usr"), "/usr");
-        assert_eq!(shown_path(Some(r"C:\src"), r"C:\src\app"), r"src\app");
-        assert_eq!(shown_path(None, "/usr/local"), "/usr/local");
-    }
-
-    #[test]
-    fn a_long_path_shows_its_end() {
-        assert_eq!(
-            shown_path(None, "/Users/somebody/projects/company/app"),
-            "…/projects/company/app"
-        );
-        let name = "a".repeat(40);
-        assert_eq!(shown_path(None, &format!("/{name}")), name);
+    fn src(repository: bool) -> Value {
+        json!({"path": "/src", "repository": repository, "folders": [
+            {"name": "app", "path": "/src/app", "repository": true},
+            {"name": "notes", "path": "/src/notes", "repository": false},
+        ]})
     }
 
     #[test]
     fn folders_in_a_repository_have_its_branches() {
-        let folder = |inside: bool| {
-            json!({"path": "/src", "repository": inside, "folders": [
-                {"name": "app", "path": "/src/app", "repository": true},
-                {"name": "notes", "path": "/src/notes", "repository": false},
-            ]})
-        };
         let repository = |inside| {
-            let rows = rows_of(&folder(inside));
-            rows.iter().map(|row| row.repository).collect::<Vec<_>>()
+            let node = Node::of(&src(inside));
+            let children = node.children.unwrap();
+            (
+                node.repository,
+                children[0].repository,
+                children[1].repository,
+            )
         };
-        assert_eq!(repository(false), [false, true, false]);
-        assert_eq!(repository(true), [true, true, true]);
+        assert_eq!(repository(false), (false, true, false));
+        assert_eq!(repository(true), (true, true, true));
+    }
+
+    #[test]
+    fn what_is_known_of_folders_stays_when_they_are_read_again() {
+        let mut top = Node::of(&src(false));
+        let inner =
+            json!({"path": "/src/notes", "folders": [{"name": "a", "path": "/src/notes/a"}]});
+        let mut notes = Node::of(&inner);
+        notes.expanded = true;
+        top.hold(notes.clone());
+        assert_eq!(top.children.as_ref().unwrap().len(), 2);
+        // One that is not listed, such as a hidden one.
+        top.hold(Node::of(&json!({"path": "/src/.old"})));
+
+        top.fill(&src(false));
+        let mut nodes = [top];
+        let trail = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect::<Trail>();
+        let old = trail(&["/src", "/src/.old"]);
+        assert_eq!(find(&nodes, &old), Some(vec![0, 2]));
+        let a = trail(&["/src", "/src/notes", "/src/notes/a"]);
+        assert_eq!(find(&nodes, &a), Some(vec![0, 1, 0]));
+        assert_eq!(trail_to(&nodes, &[0, 1, 0]), Some(a));
+        assert_eq!(trail_to(&nodes, &[0, 1, 1]), None);
+        assert_eq!(trail_to(&nodes, &[]), None);
+        assert_eq!(find(&nodes, &[]), None);
+        assert_eq!(node_at(&mut nodes, &[0, 1]), Some(&mut notes));
+        assert_eq!(node_at(&mut nodes, &[]), None);
+        assert_eq!(node_at(&mut nodes, &[0, 1, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_folder_linked_to_is_told_from_the_link() {
+        // The server says where a link leads, not its own path.
+        let real = json!({"path": "/a/real", "folders": [{"name": "x", "path": "/a/real/x"}]});
+        let mut top = Node::of(&json!({"path": "/a", "folders": [
+            {"name": "link", "path": "/a/link"},
+            {"name": "real", "path": "/a/real"},
+        ]}));
+        for node in top.children.iter_mut().flatten() {
+            node.fill(&real);
+        }
+        let nodes = [top];
+        for at in [[0, 0, 0], [0, 1, 0]] {
+            let trail = trail_to(&nodes, &at).unwrap();
+            assert_eq!(folder_of(&trail), "/a/real/x");
+            assert_eq!(find(&nodes, &trail), Some(at.to_vec()));
+        }
+    }
+
+    #[test]
+    fn a_folder_can_be_opened_until_it_is_known_to_be_empty() {
+        let labels = |node: &Node| {
+            let item = node.item();
+            let children = item.children.into_iter();
+            children
+                .map(|item| (item.label, item.enabled))
+                .collect::<Vec<_>>()
+        };
+        let mut top = Node::of(&src(false));
+        assert_eq!(labels(&top)[1], ("notes".to_string(), true));
+        let app = &top.children.as_ref().unwrap()[0];
+        assert_eq!(labels(app), [("読み込んでいます…".to_string(), false)]);
+        top.truncated = true;
+        assert_eq!(labels(&top).len(), 3);
+        let empty = Node::of(&json!({"path": "/src", "folders": []}));
+        assert_eq!(
+            labels(&empty),
+            [("フォルダはありません".to_string(), false)]
+        );
     }
 }
