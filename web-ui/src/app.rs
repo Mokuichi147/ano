@@ -5,7 +5,7 @@
 use crate::{
     api,
     chat::{self, Chat},
-    devices::{session_path, Place, Remote, Spot},
+    devices::{self, session_path, Place, Remote, Sharing, Spot},
     home, settings, setup,
 };
 use naui::{
@@ -36,6 +36,16 @@ pub struct App {
     sessions: RefCell<Vec<Value>>,
     /// The user's other devices, with their sessions.
     remotes: RefCell<Vec<Remote>>,
+    /// Shows how it stands with the shared settings, while the settings
+    /// page is there.
+    on_sharing: RefCell<Option<Box<dyn Fn()>>>,
+    /// Has the settings page, while it is there, show what another device
+    /// changed; whether it holds changes of the user that are not saved.
+    on_settings: RefCell<Option<Box<dyn Fn() -> bool>>>,
+    /// The devices whose settings the user was asked about.
+    asked_which: RefCell<Vec<Place>>,
+    /// The dialog that offers a restart is open.
+    offering_restart: Cell<bool>,
     /// The sessions are to be listed again soon; see `watch_sessions`.
     watching: Cell<bool>,
     /// What `/api/home` returned last.
@@ -308,6 +318,10 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         entries: RefCell::new(Vec::new()),
         sessions: RefCell::new(Vec::new()),
         remotes: RefCell::new(Vec::new()),
+        on_sharing: RefCell::new(None),
+        on_settings: RefCell::new(None),
+        asked_which: RefCell::new(Vec::new()),
+        offering_restart: Cell::new(false),
         watching: Cell::new(false),
         home: RefCell::new(Value::Null),
         speaking_as: RefCell::new(String::new()),
@@ -628,6 +642,11 @@ impl App {
                     remote.sessions = sessions.into_iter().map(|s| place.mark(s)).collect();
                     remote.problem = known.problem.take();
                     remote.lost_running = known.lost_running;
+                    if remote.share == known.share {
+                        remote.sharing = known.sharing.clone();
+                        remote.share_again = known.share_again;
+                        remote.same_characters = known.same_characters;
+                    }
                 }
                 remote
             })
@@ -702,6 +721,194 @@ impl App {
             }
         });
         self.watch_running();
+        // In reach again, or for the first time.
+        let unknown = self.remotes.borrow().iter().any(|remote| {
+            remote.place == *place && remote.problem.is_none() && remote.sharing == Sharing::Unknown
+        });
+        if unknown {
+            let (app, place) = (Rc::clone(self), place.clone());
+            self.spawn(async move { devices::share(&app, &place, None).await });
+        }
+    }
+
+    /// Whether there is a device whose settings are those of this one.
+    pub fn shares_settings(&self) -> bool {
+        self.remotes.borrow().iter().any(|remote| remote.share)
+    }
+
+    /// Have every device in reach agree with this one on the settings.
+    pub fn share_settings(self: &Rc<Self>) {
+        let places: Vec<Place> = {
+            let remotes = self.remotes.borrow();
+            let reached = remotes.iter().filter(|remote| remote.problem.is_none());
+            reached.map(|remote| remote.place.clone()).collect()
+        };
+        for place in places {
+            let app = Rc::clone(self);
+            self.spawn(async move { devices::share(&app, &place, None).await });
+        }
+    }
+
+    /// Whether to ask the device `place` for its settings now: not while it
+    /// is asked, which it then is once more, nor when they are kept apart.
+    pub fn begin_sharing(&self, place: &Place, prefer: devices::Prefer) -> bool {
+        let mut remotes = self.remotes.borrow_mut();
+        let Some(remote) = remotes.iter_mut().find(|remote| remote.place == *place) else {
+            return false;
+        };
+        if !remote.share {
+            return false;
+        }
+        if remote.sharing == Sharing::Asking {
+            remote.share_again = Some(prefer.or(remote.share_again.flatten()));
+            return false;
+        }
+        remote.sharing = Sharing::Asking;
+        true
+    }
+
+    /// With what `place` is to be asked again, if it is.
+    pub fn end_sharing(&self, place: &Place, sharing: Sharing) -> Option<devices::Prefer> {
+        let again = {
+            let mut remotes = self.remotes.borrow_mut();
+            let remote = remotes.iter_mut().find(|remote| remote.place == *place);
+            remote.and_then(|remote| {
+                match &sharing {
+                    Sharing::Done { .. } => remote.same_characters = true,
+                    Sharing::Differ(_) | Sharing::Off => remote.same_characters = false,
+                    // As they were.
+                    _ => {}
+                }
+                remote.sharing = sharing;
+                remote.share_again.take()
+            })
+        };
+        if let Some(show) = &*self.on_sharing.borrow() {
+            show();
+        }
+        self.show_characters();
+        again
+    }
+
+    /// Call `show` when it stands otherwise with the shared settings.
+    pub fn follow_sharing(&self, show: impl Fn() + 'static) {
+        *self.on_sharing.borrow_mut() = Some(Box::new(show));
+    }
+
+    /// Call `read` when the settings changed under the settings page: see
+    /// `on_settings`.
+    pub fn follow_settings(&self, read: impl Fn() -> bool + 'static) {
+        *self.on_settings.borrow_mut() = Some(Box::new(read));
+    }
+
+    /// Whether the user is asked about the settings of `place` for the first
+    /// time since the app opened.
+    pub fn asks_first_time(&self, place: &Place) -> bool {
+        let mut asked = self.asked_which.borrow_mut();
+        let first = !asked.contains(place);
+        if first {
+            asked.push(place.clone());
+        }
+        first
+    }
+
+    /// Whether the characters of `place` are those of this device.
+    pub fn shares_characters(&self, place: &Place) -> bool {
+        let remotes = self.remotes.borrow();
+        place.is_here()
+            || remotes
+                .iter()
+                .any(|remote| remote.place == *place && remote.same_characters)
+    }
+
+    /// The settings came from another device; ano reads them as it starts.
+    pub fn offer_restart(self: &Rc<Self>) {
+        let unsaved = self
+            .on_settings
+            .borrow()
+            .as_ref()
+            .is_some_and(|read| read());
+        if self.offering_restart.replace(true) {
+            return;
+        }
+        let Ok(dialog) = self.ui.dialog("ほかのデバイスの設定を取り込みました")
+        else {
+            return self.offering_restart.set(false);
+        };
+        dialog.set_message(if unsaved {
+            "再起動すると反映します。保存していない変更は捨てられ、実行中のターンは止まります。"
+        } else {
+            "再起動すると反映します。実行中のターンは止まります。"
+        });
+        dialog.set_buttons(
+            naui::DialogButtons::new()
+                .primary("再起動")
+                .cancel("あとで"),
+        );
+        let app = Rc::clone(self);
+        dialog.on_response(move |response| {
+            app.offering_restart.set(false);
+            if response != naui::DialogResponse::Primary {
+                return;
+            }
+            let app = Rc::clone(&app);
+            app.clone().spawn(async move {
+                if let Err(error) = settings::restart(&app).await {
+                    app.tell("再起動できませんでした", &error);
+                }
+            });
+        });
+        dialog.open();
+    }
+
+    /// Read the characters and the rest of the sidebar's top again.
+    pub async fn refresh_home(&self) {
+        let Ok(home) = api::get("/api/home").await else {
+            return;
+        };
+        let other = home["characters"] != self.home.borrow()["characters"];
+        self.set_home(home);
+        self.fill_sidebar();
+        self.show_characters();
+        if other {
+            if let Some(read) = &*self.on_settings.borrow() {
+                read();
+            }
+        }
+    }
+
+    /// Offer the characters there are now in the form of a new session.
+    fn show_characters(&self) {
+        let form = self.form.borrow().upgrade();
+        if let Some(form) = form {
+            form.show_character(self);
+        }
+    }
+
+    /// The ano on `place` starts again with other settings: find it once it
+    /// answers, or show that it does not.
+    pub async fn await_restart(self: &Rc<Self>, place: &Place) {
+        for seconds in [3, 5, 10] {
+            self.tasks
+                .sleep(std::time::Duration::from_secs(seconds))
+                .await;
+            self.options
+                .borrow_mut()
+                .retain(|(known, _)| known != place);
+            self.list_remote(place).await;
+            let lost = {
+                let remotes = self.remotes.borrow();
+                let remote = remotes.iter().find(|remote| remote.place == *place);
+                remote.is_some_and(|remote| remote.problem.is_some())
+            };
+            if !lost {
+                let form = self.form.borrow().upgrade();
+                if let Some(form) = form {
+                    form.offers_changed(self, place);
+                }
+                return;
+            }
+        }
     }
 
     /// The device `place` cannot be reached, as `problem` says, or with
@@ -988,6 +1195,7 @@ impl App {
         if let Err(error) = built {
             crate::platform::log_error(&error.to_string());
         }
+        self.share_settings();
     }
 
     /// Take the settings page off, showing what is under it.
