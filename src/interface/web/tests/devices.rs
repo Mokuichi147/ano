@@ -7,13 +7,13 @@ fn on(id: &str, path: &str) -> String {
     format!("/api/devices/{id}/api/{path}")
 }
 
-async fn read(response: reqwest::Response) -> (StatusCode, Value) {
+pub(super) async fn read(response: reqwest::Response) -> (StatusCode, Value) {
     let status = response.status();
     let text = response.text().await.unwrap();
     (status, serde_json::from_str(&text).unwrap_or(Value::Null))
 }
 
-async fn get(server: &Server, path: &str) -> (StatusCode, Value) {
+pub(super) async fn get(server: &Server, path: &str) -> (StatusCode, Value) {
     read(
         server
             .request(reqwest::Method::GET, path)
@@ -24,12 +24,12 @@ async fn get(server: &Server, path: &str) -> (StatusCode, Value) {
     .await
 }
 
-async fn register(server: &Server, url: &str) -> (StatusCode, Value) {
+pub(super) async fn register(server: &Server, url: &str) -> (StatusCode, Value) {
     read(server.post("/api/devices", json!({ "url": url })).await).await
 }
 
 /// A server that answers as a new enough ano does, to those with `token`.
-async fn stub(token: &'static str) -> String {
+pub(super) async fn stub(token: &'static str) -> String {
     let app = Router::new().route(
         "/api/options",
         axum::routing::get(move |headers: axum::http::HeaderMap| async move {
@@ -91,7 +91,7 @@ async fn a_device_is_registered_with_its_token_and_changed() {
     assert_eq!(status, StatusCode::CREATED);
     let id = added["id"].as_str().unwrap().to_string();
     // Without the token, which the page need not know.
-    let shown = json!({"id": id, "name": "Stub", "url": stub});
+    let shown = json!({"id": id, "name": "Stub", "url": stub, "share": true});
     assert_eq!(added, shown);
     assert_eq!(get(&server, "/api/devices").await.1, json!([shown]));
     let (status, options) = get(&server, &on(&id, "options")).await;

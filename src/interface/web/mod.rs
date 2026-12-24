@@ -23,6 +23,7 @@ mod saved;
 mod session;
 mod session_tools;
 mod settings;
+mod shared;
 #[cfg(test)]
 mod tests;
 
@@ -173,6 +174,13 @@ struct WebState {
     tool_store: McpToolStore,
     /// The user's other devices, where sessions can work too.
     devices: Devices,
+    /// Held while the settings are brought to agree with another device's,
+    /// which must not take it: it may be doing the same with this one.
+    sharing: tokio::sync::Mutex<()>,
+    /// Held while shared settings are compared and written.
+    writing_shared: Mutex<()>,
+    /// The server starts again once nothing runs.
+    restart_waits: std::sync::atomic::AtomicBool,
     /// The server stops. That ends the event streams, which it would
     /// otherwise wait for; the pages follow again once it is back.
     closing: tokio::sync::watch::Sender<bool>,
@@ -275,6 +283,21 @@ impl WebState {
         Box::pin(async move {
             closing.wait_for(|closing| *closing).await.ok();
         })
+    }
+
+    /// Whether a restart would cut something off.
+    async fn is_busy(&self) -> bool {
+        let running = |session: &Arc<WebSession>| {
+            let status = session.status();
+            status.progress.running || status.waiting_approval
+        };
+        self.sessions().iter().any(running)
+            || self
+                .mcp_login
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|login| login.goes_on())
     }
 
     fn sessions(&self) -> Vec<Arc<WebSession>> {
@@ -451,6 +474,9 @@ fn web_state(
         oauth: OAuthStore::default_location(),
         tool_store: McpToolStore::default_location(),
         devices: Devices::new(DeviceStore::default_location())?,
+        sharing: tokio::sync::Mutex::new(()),
+        writing_shared: Mutex::new(()),
+        restart_waits: std::sync::atomic::AtomicBool::new(false),
         closing: tokio::sync::watch::Sender::new(false),
     });
     if state.config.sessions.enabled {
@@ -611,6 +637,7 @@ fn router(state: Arc<WebState>) -> Router {
             "/devices/{id}",
             axum::routing::put(devices::change_device).delete(devices::remove_device),
         )
+        .route("/devices/{id}/share", post(shared::share))
         .route(
             "/devices/{id}/api/{*path}",
             axum::routing::any(devices::forward),
@@ -627,6 +654,10 @@ fn router(state: Arc<WebState>) -> Router {
         .route(
             "/settings",
             get(settings::read_settings).put(settings::save_settings),
+        )
+        .route(
+            "/shared-settings",
+            get(shared::read_shared).put(shared::change_shared),
         )
         .route("/restart", post(settings::restart))
         .route_layer(middleware::from_fn_with_state(

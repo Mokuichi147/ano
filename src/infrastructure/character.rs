@@ -14,7 +14,7 @@ use crate::{
     },
     infrastructure::{
         frontmatter::split_frontmatter,
-        fs::{atomic_write, lock_in, user_directory},
+        fs::{atomic_write, backup_path, lock_in, user_directory},
     },
 };
 use anyhow::{bail, Context, Result};
@@ -186,6 +186,19 @@ impl CharacterStore {
     pub fn save(&self, user: &str, character: &Character) -> Result<SavedCharacter> {
         let _lock = self.lock(user)?;
         self.save_locked(user, "", character)
+    }
+
+    /// Save `character` as `user`'s character `id`, whether or not there is
+    /// one. With `backup`, the file of the one there was is kept beside it.
+    pub fn put(&self, user: &str, id: &str, character: &Character, backup: bool) -> Result<()> {
+        let _lock = self.lock(user)?;
+        let path = self.path_of(user, id)?;
+        if backup && path.exists() {
+            let kept = backup_path(&path)?;
+            std::fs::copy(&path, &kept)
+                .with_context(|| format!("failed to write {}", kept.display()))?;
+        }
+        self.save_locked(user, id, character).map(|_| ())
     }
 
     /// Apply `update` to `user`'s first character and save the result.

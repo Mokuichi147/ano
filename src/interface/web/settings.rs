@@ -97,25 +97,21 @@ pub(super) async fn save_settings(
 
 /// Stop the sessions and start the server again with the saved settings.
 pub(super) async fn restart(State(state): State<Arc<WebState>>) -> Response {
-    // Checked first, so a restart never leaves the server unable to start.
+    match check_and_restart(&state).await {
+        Ok(()) => StatusCode::ACCEPTED.into_response(),
+        Err(error) => error_response(StatusCode::BAD_REQUEST, &format!("{error:#}")),
+    }
+}
+
+/// Start the server again, unless the file would leave it unable to start.
+pub(super) async fn check_and_restart(state: &WebState) -> anyhow::Result<()> {
     let path = state.config_path.clone();
-    let checked =
-        tokio::task::spawn_blocking(move || config::AppConfig::load_or_default(&path)).await;
-    match checked {
-        // The new server is started for the same user, which must still be there.
-        Ok(Ok(config)) if !config.has_user(&state.user) => {
-            return error_response(
-                StatusCode::BAD_REQUEST,
-                &format!("[users] に {} がありません", state.user),
-            );
-        }
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => {
-            return error_response(StatusCode::BAD_REQUEST, &format!("{error:#}"));
-        }
-        Err(_) => return error_response(StatusCode::INTERNAL_SERVER_ERROR, "restart failed"),
+    let config = tokio::task::spawn_blocking(move || AppConfig::load_or_default(&path)).await??;
+    // The new server is started for the same user, which must still be there.
+    if !config.has_user(&state.user) {
+        anyhow::bail!("[users] に {} がありません", state.user);
     }
     state.restarting.store(true, Ordering::SeqCst);
     state.restart.notify_one();
-    StatusCode::ACCEPTED.into_response()
+    Ok(())
 }
