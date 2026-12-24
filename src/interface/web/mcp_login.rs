@@ -33,6 +33,13 @@ pub(super) struct McpLogin {
     done: Option<JoinHandle<Result<Result<usize, String>>>>,
 }
 
+impl McpLogin {
+    /// Whether the user has not finished it.
+    pub(super) fn goes_on(&self) -> bool {
+        !self.abort.is_finished()
+    }
+}
+
 #[cfg(test)]
 impl McpLogin {
     /// Whether a request waits for it.

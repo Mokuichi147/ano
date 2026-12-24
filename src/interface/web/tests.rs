@@ -30,6 +30,7 @@ use tokio::{sync::Notify, task::JoinSet};
 
 mod devices;
 mod folders;
+mod shared;
 
 const TOKEN: &str = "secret-token";
 /// The cookie that holds the token on the test server.
@@ -165,6 +166,9 @@ impl Server {
             tool_store: McpToolStore::new(workspace.path().join("mcp-tools")),
             closing: tokio::sync::watch::Sender::new(false),
             devices: Devices::new(DeviceStore::new(workspace.path().join("devices"))).unwrap(),
+            sharing: tokio::sync::Mutex::new(()),
+            writing_shared: Mutex::new(()),
+            restart_waits: std::sync::atomic::AtomicBool::new(false),
         });
         restore_sessions(&state).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

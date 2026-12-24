@@ -7,7 +7,7 @@
 
 use crate::infrastructure::fs::{atomic_write, lock_in, private, user_directory};
 use anyhow::{bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{io::ErrorKind, path::PathBuf};
 
 const FILE: &str = "devices.json";
@@ -21,6 +21,13 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub address: Address,
+    /// The settings of both are kept the same.
+    #[serde(default = "yes")]
+    pub share: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// Where the device's `ano web` is reached.
@@ -51,6 +58,7 @@ impl std::fmt::Debug for Device {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("address", &self.address)
+            .field("share", &self.share)
             .finish()
     }
 }
@@ -203,19 +211,22 @@ impl DeviceStore {
                 id: uuid::Uuid::new_v4().simple().to_string(),
                 name,
                 address,
+                share: true,
             };
             devices.push(device.clone());
             Ok(device)
         })
     }
 
-    /// Give the device `id` another name or address; `None` without it.
+    /// Give the device `id` another name or address, or have it share the
+    /// settings or not; `None` without it.
     pub fn change(
         &self,
         user: &str,
         id: &str,
         name: Option<String>,
         address: Option<Address>,
+        share: Option<bool>,
     ) -> Result<Option<Device>> {
         self.update(user, |devices| {
             if let Some(address) = &address {
@@ -235,6 +246,9 @@ impl DeviceStore {
             if let Some(address) = address {
                 device.address = address;
             }
+            if let Some(share) = share {
+                device.share = share;
+            }
             Ok(Some(device.clone()))
         })
     }
@@ -244,8 +258,41 @@ impl DeviceStore {
         self.update(user, |devices| {
             let before = devices.len();
             devices.retain(|device| device.id != id);
-            Ok(devices.len() != before)
+            let removed = devices.len() != before;
+            if removed {
+                std::fs::remove_file(self.agreed_path(user, id)?).ok();
+            }
+            Ok(removed)
         })
+    }
+
+    /// `id` is one of a registered device, so a plain name.
+    fn agreed_path(&self, user: &str, id: &str) -> Result<PathBuf> {
+        Ok(self.folder(user)?.join(format!("shared-{id}.json")))
+    }
+
+    /// What the settings were when this device last agreed on them with the
+    /// device `id` at `url`; `None` when it never did.
+    pub fn agreed<T: DeserializeOwned>(
+        &self,
+        user: &str,
+        id: &str,
+        url: &str,
+    ) -> Result<Option<T>> {
+        let bytes = match std::fs::read(self.agreed_path(user, id)?) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("failed to read the shared settings"),
+        };
+        // One that cannot be read is as if there were none: then the two are
+        // compared anew.
+        let kept: Option<(String, T)> = serde_json::from_slice(&bytes).ok();
+        Ok(kept.filter(|(at, _)| at == url).map(|(_, agreed)| agreed))
+    }
+
+    pub fn agree<T: Serialize>(&self, user: &str, id: &str, url: &str, agreed: &T) -> Result<()> {
+        let bytes = serde_json::to_vec(&(url, agreed))?;
+        atomic_write(&self.agreed_path(user, id)?, &bytes, private())
     }
 }
 
@@ -305,14 +352,17 @@ mod tests {
         assert!(store.list("b").unwrap().is_empty());
 
         let renamed = store
-            .change("a", &mac.id, Some("Studio".into()), None)
+            .change("a", &mac.id, Some("Studio".into()), None, None)
             .unwrap()
             .unwrap();
         assert_eq!(renamed.address, again.address);
         assert!(store
-            .change("a", &mac.id, None, Some(address("pc:1")))
+            .change("a", &mac.id, None, Some(address("pc:1")), None)
             .is_err());
-        assert!(store.change("a", "missing", None, None).unwrap().is_none());
+        assert!(store
+            .change("a", "missing", None, None, None)
+            .unwrap()
+            .is_none());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

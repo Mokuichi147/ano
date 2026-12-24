@@ -549,6 +549,47 @@ pub fn save_settings(path: &Path, revision_read: &str, values: &serde_json::Valu
     })
 }
 
+/// The file `text` with what the user's devices share as in `values`.
+fn shared_text(text: &str, values: &serde_json::Value) -> Result<String> {
+    let presets = std::slice::from_ref(&super::schema::PRESETS);
+    let updated = with_tables(text, values, &[super::schema::SCHEMA, presets])?;
+    AppConfig::parse(&updated)?;
+    Ok(updated)
+}
+
+/// Whether [`save_shared`] would take `values`.
+pub(super) fn check_shared(path: &Path, values: &serde_json::Value) -> Result<()> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error).context("failed to read the config file"),
+    };
+    shared_text(&text, values).map(drop)
+}
+
+/// [`save_settings`] for what the user's devices share, `[presets]` included.
+/// With `backup`, the file as it was is kept beside it.
+pub(super) fn save_shared(
+    path: &Path,
+    revision_read: &str,
+    values: &serde_json::Value,
+    backup: bool,
+) -> Result<()> {
+    edit_config_text(path, true, |text| {
+        let current = std::fs::metadata(path).is_ok().then_some(text);
+        if revision(current) != revision_read {
+            return Err(SettingsConflict.into());
+        }
+        let updated = shared_text(text, values)?;
+        if backup && current.is_some() && updated != text {
+            let kept = crate::infrastructure::fs::backup_path(path)?;
+            std::fs::copy(path, &kept)
+                .with_context(|| format!("failed to write {}", kept.display()))?;
+        }
+        Ok(updated)
+    })
+}
+
 /// Enable and disable tools of the MCP server at `index` in `values` (in the
 /// shape [`read_settings`] returns), as `ano mcp edit` does in the file.
 pub fn choose_mcp_tools(
@@ -609,22 +650,32 @@ enum Segment {
 type Change = (Vec<Segment>, Option<serde_json::Value>);
 
 pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<String> {
-    use super::schema::SCHEMA;
+    with_tables(text, values, &[super::schema::SCHEMA])
+}
+
+/// [`with_settings`] for the keys of all of `schemas`.
+fn with_tables(
+    text: &str,
+    values: &serde_json::Value,
+    schemas: &[&[super::schema::Field]],
+) -> Result<String> {
     // Saving writes the file as it is spelled now.
     let text = &super::migrate::settle_text(text)?;
     let old = settings_values(text)?;
-    let mut changes = Vec::new();
-    diff_table(
-        old.as_object(),
-        values.as_object(),
-        SCHEMA,
-        &mut Vec::new(),
-        &mut changes,
-    );
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-    for (path, value) in &changes {
-        apply_in_table(document.as_table_mut(), SCHEMA, path, value.as_ref())
-            .with_context(|| format!("cannot change {}", describe(path)))?;
+    for fields in schemas {
+        let mut changes = Vec::new();
+        diff_table(
+            old.as_object(),
+            values.as_object(),
+            fields,
+            &mut Vec::new(),
+            &mut changes,
+        );
+        for (path, value) in &changes {
+            apply_in_table(document.as_table_mut(), fields, path, value.as_ref())
+                .with_context(|| format!("cannot change {}", describe(path)))?;
+        }
     }
     if document
         .get("providers")

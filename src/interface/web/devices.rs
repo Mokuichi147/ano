@@ -86,6 +86,35 @@ impl Devices {
     }
 }
 
+impl Devices {
+    /// What `device` answers to a request about `path` of its API.
+    // The error is the response itself, made once per request.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn ask(
+        &self,
+        device: &Device,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<(StatusCode, Value), Response> {
+        let url = format!("{}/api/{path}", device.address.url);
+        let request = self.http.request(method, url).timeout(READ_TIMEOUT);
+        let mut request = authorized(request, &device.address);
+        if let Some(body) = &body {
+            request = request.json(body);
+        }
+        let unreachable =
+            |error: reqwest::Error| unreachable_response(&unreachable_text(&device.name, &error));
+        let answer = request.send().await.map_err(unreachable)?;
+        if answer.status() == StatusCode::UNAUTHORIZED {
+            return Err(unreachable_response(&refused_text(&device.name)));
+        }
+        let status = answer.status();
+        let bytes = answer.bytes().await.map_err(unreachable)?;
+        Ok((status, serde_json::from_slice(&bytes).unwrap_or_default()))
+    }
+}
+
 fn authorized(request: reqwest::RequestBuilder, address: &Address) -> reqwest::RequestBuilder {
     match &address.token {
         Some(token) => request.bearer_auth(token),
@@ -117,11 +146,14 @@ fn shown(device: &Device) -> Value {
         "id": device.id,
         "name": device.name,
         "url": device.address.url,
+        "share": device.share,
     })
 }
 
 /// Do `work` on the store, which reads and writes files.
-async fn stored<T: Send + 'static>(
+// The error is the response itself, made once per request.
+#[allow(clippy::result_large_err)]
+pub(super) async fn stored<T: Send + 'static>(
     state: &Arc<WebState>,
     work: impl FnOnce(&DeviceStore, &str) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, Response> {
@@ -133,7 +165,7 @@ async fn stored<T: Send + 'static>(
         .map_err(|error| error_response(StatusCode::INTERNAL_SERVER_ERROR, &format!("{error:#}")))
 }
 
-fn no_device() -> Response {
+pub(super) fn no_device() -> Response {
     error_response(StatusCode::NOT_FOUND, "このデバイスは登録されていません")
 }
 
@@ -208,6 +240,8 @@ async fn checked(
 pub(super) struct DeviceChange {
     name: Option<String>,
     url: Option<String>,
+    /// Whether to share the settings with it.
+    share: Option<bool>,
 }
 
 /// Rename a device, or give it another address, once that answered.
@@ -238,7 +272,7 @@ pub(super) async fn change_device(
         None => None,
     };
     match stored(&state, move |store, user| {
-        store.change(user, &id, name, address)
+        store.change(user, &id, name, address, change.share)
     })
     .await
     {

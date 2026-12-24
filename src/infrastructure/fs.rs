@@ -77,6 +77,17 @@ pub(crate) fn atomic_write(
     Ok(())
 }
 
+/// Where to keep `path` as it is now, before it is changed for another
+/// device: beside it, with the time in its name.
+pub(crate) fn backup_path(path: &Path) -> Result<PathBuf> {
+    let name = path.file_name().context("not a file")?.to_string_lossy();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    Ok(path.with_file_name(format!("{name}.before-sharing-{now}")))
+}
+
 /// The permissions of a file that holds a secret: only the user may read it.
 /// `None` where permissions work otherwise and the folder decides.
 pub(crate) fn private() -> Option<Permissions> {

@@ -10,6 +10,7 @@ mod edit;
 mod migrate;
 pub mod schema;
 mod selection;
+pub mod shared;
 #[cfg(test)]
 mod tests;
 pub mod tools;

@@ -22,6 +22,11 @@ pub struct Field {
     /// asked for every setting, or while the file sets it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub advanced: bool,
+    /// Each device has its own: a path, what runs there, or what it may do
+    /// without asking. The rest is the same on the user's devices
+    /// ([`super::shared`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
     /// What the page calls each of the options of a choice; empty, by their
     /// own names.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -34,6 +39,12 @@ impl Field {
     /// A choice whose options the page shows as `labels`, in their order.
     const fn labeled(mut self, labels: &'static [&'static str]) -> Self {
         self.option_labels = labels;
+        self
+    }
+
+    /// One that each device has its own of.
+    const fn local(mut self) -> Self {
+        self.local = true;
         self
     }
 }
@@ -88,6 +99,7 @@ const fn field(key: &'static str, label: &'static str, help: &'static str, kind:
         label,
         help,
         advanced: false,
+        local: false,
         option_labels: &[],
         kind,
     }
@@ -100,6 +112,7 @@ const fn detail(key: &'static str, label: &'static str, help: &'static str, kind
         label,
         help,
         advanced: true,
+        local: false,
         option_labels: &[],
         kind,
     }
@@ -170,7 +183,7 @@ const AGENT: &[Field] = &[
         Kind::Choice {
             options: APPROVAL_MODES,
         },
-    ),
+    ).local(),
     detail(
         "project_instructions",
         "プロジェクトの指示ファイル",
@@ -265,7 +278,7 @@ const PROVIDER: &[Field] = &[
     field("base_url", "URL", "Responses API（または Chat Completions・Anthropic Messages）のエンドポイント。LM Studio なら http://127.0.0.1:1234/v1。省略すると OpenAI（環境変数 OPENAI_BASE_URL があればその URL）、API の種類が anthropic なら https://api.anthropic.com/v1", Kind::Text),
     field("api_key_env", "API キーの環境変数", "API キーを入れた環境変数の名前（キーそのものは書きません）", Kind::Text),
     detail("auth", "認証", "chatgpt は ChatGPT のサブスクリプション（先に ano auth login）", Kind::Choice { options: &["api_key", "chatgpt"] }),
-    detail("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text),
+    detail("chatgpt_auth_file", "ChatGPT の認証情報の保存先", "", Kind::Text).local(),
     field("wire_api", "API の種類", "Responses API の無いサーバーには chat_completions、Claude には anthropic", Kind::Choice { options: &["responses", "chat_completions", "anthropic"] }),
     detail("stream", "ストリーミング", "生成中の回答を表示します", Kind::Bool),
     detail("timeout_secs", "タイムアウト（秒）", "", Kind::Integer),
@@ -332,21 +345,21 @@ const MCP_SERVER: &[Field] = &[
     field("label", "名前", "", Kind::Text),
     // The page asks for these two in one field, and tells them apart.
     field("url", "URL", "${VAR} で環境変数を埋め込めます", Kind::Text),
-    field("command", "コマンド", "", Kind::Text),
+    field("command", "コマンド", "", Kind::Text).local(),
     detail(
         "tunnel_id",
         "トンネル ID",
         "Secure MCP Tunnel を使うとき（url の代わり）",
         Kind::Text,
     ),
-    field("args", "引数", "", Kind::Strings),
-    detail("cwd", "作業フォルダ", "", Kind::Text),
+    field("args", "引数", "", Kind::Strings).local(),
+    detail("cwd", "作業フォルダ", "", Kind::Text).local(),
     detail(
         "env_vars",
         "環境変数",
         "子プロセスの変数名=ano 側の環境変数の名前",
         Kind::Pairs,
-    ),
+    ).local(),
     detail("description", "説明", "", Kind::Text),
     // Told from the URL or the command, so the page offers only the
     // exception, `responses`, as a switch.
@@ -383,7 +396,8 @@ const MCP_SERVER: &[Field] = &[
         Kind::Choice {
             options: &["always", "never"],
         },
-    ),
+    )
+    .local(),
     detail(
         "allowed_tools",
         "使ってよい tool",
@@ -624,7 +638,8 @@ macro_rules! feature {
                 "保存先",
                 "空欄は OS 標準のデータディレクトリ",
                 Kind::Text,
-            ),
+            )
+            .local(),
         ]
     };
 }
@@ -637,7 +652,7 @@ pub const SCHEMA: &[Field] = &[
     field("mcp_servers", "MCP サーバー", "", Kind::List { fields: MCP_SERVER, title: "label" }),
     field("tools", "内蔵のツール", "", Kind::Table { fields: &[field("disabled", "使わないツール", "", Kind::Strings)] }),
     detail("users", "ユーザー", "ユーザーごとに使える tool", Kind::Named { fields: USER }),
-    field("history", "会話の履歴", "会話の原文を保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }),
+    field("history", "会話の履歴", "会話の原文を保存し、過去の会話を調べられるようにします", Kind::Table { fields: HISTORY }).local(),
     field("skills", "スキル", "", Kind::Table { fields: feature!("上手くいった手順をスキルとして保存し、以後の実行で参照します") }),
     field("character", "キャラクター", "", Kind::Table { fields: feature!("エージェントが名乗る名前・性格と口調を指示に加えます") }),
     field("memory", "記憶", "", Kind::Table { fields: feature!("会話で話した自分についての事実を記憶し、以後の実行に載せます（保存は承認が必要）") }),
@@ -646,12 +661,35 @@ pub const SCHEMA: &[Field] = &[
     field("feed", "フィード", "", Kind::Table { fields: feature!("エージェントが残す提案・記事・報告の置き場です") }),
     field("spaces", "スペース", "", Kind::Table { fields: feature!("頼まれてエージェントが作る小さなページです") }),
     field("sessions", "セッションの管理", "", Kind::Table { fields: &[field("enabled", "使う", "会話で頼むと、別のタスクを新しいセッションで始めたり、ほかのセッションの様子を見て返信したりします（始める・返信する・止めるは承認が必要）。ano web とアプリで使えます", Kind::Bool)] }),
-    field("events", "記事の出来事", "", Kind::Table { fields: feature!("記事が告げる日付の決まった出来事を保存します。会話の履歴が無効の間は動きません") }),
+    field("events", "記事の出来事", "", Kind::Table { fields: feature!("記事が告げる日付の決まった出来事を保存します。会話の履歴が無効の間は動きません") }).local(),
     field("agenda", "予定の候補", "", Kind::Table { fields: &[field("enabled", "使う", "会話で話した予定をリマインダーの候補としてフィードに残します。フィードかルーティンが無効の間は動きません", Kind::Bool)] }),
-    detail("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }),
-    detail("webhook", "Webhook（ano serve）", "", Kind::Table { fields: WEBHOOK }),
-    detail("automation", "自動化（ano serve）", "イベントを受けて無視・通知・作業のどれにするかを決めます", Kind::Table { fields: AUTOMATION }),
+    detail("checks", "確認コマンド", "ano run と ano chat で workspace_check から実行できるコマンド。OS の権限でプロジェクトのコードを動かすので、信頼できる作業フォルダでだけ使ってください", Kind::Named { fields: CHECK }).local(),
+    detail("webhook", "Webhook（ano serve）", "", Kind::Table { fields: WEBHOOK }).local(),
+    detail("automation", "自動化（ano serve）", "イベントを受けて無視・通知・作業のどれにするかを決めます", Kind::Table { fields: AUTOMATION }).local(),
 ];
+
+/// `[presets]`, which earlier files register models in. The page does not edit
+/// them, but they are shared as the models are.
+pub(super) const PRESETS: Field = field(
+    "presets",
+    "モデル",
+    "",
+    Kind::Named {
+        fields: &[
+            field("provider", "接続先", "", Kind::Provider),
+            field("model", "モデル", "", Kind::Text),
+            field("description", "説明", "", Kind::Text),
+            field(
+                "reasoning_effort",
+                "推論の強さ",
+                "",
+                Kind::Choice {
+                    options: REASONING_EFFORTS,
+                },
+            ),
+        ],
+    },
+);
 
 /// The value each key takes when the file leaves it out, in the shape of the
 /// file. Entries of named tables and arrays of tables are under `*`.
