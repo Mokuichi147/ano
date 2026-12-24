@@ -5,6 +5,7 @@
 use crate::{
     api,
     chat::{self, Chat},
+    devices::{session_path, Place, Remote, Spot},
     home, settings, setup,
 };
 use naui::{
@@ -13,10 +14,10 @@ use naui::{
 };
 use serde_json::Value;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, Ref, RefCell},
     collections::HashMap,
     future::Future,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 pub struct App {
@@ -31,8 +32,10 @@ pub struct App {
     settings: RefCell<Option<Stack>>,
     /// What the sidebar's items do, in their order.
     entries: RefCell<Vec<Entry>>,
-    /// The sessions, most recently used first.
+    /// The sessions on this device, most recently used first.
     sessions: RefCell<Vec<Value>>,
+    /// The user's other devices, with their sessions.
+    remotes: RefCell<Vec<Remote>>,
     /// The sessions are to be listed again soon; see `watch_sessions`.
     watching: Cell<bool>,
     /// What `/api/home` returned last.
@@ -56,13 +59,15 @@ pub struct App {
     /// Shows on the toolbar whether replies are read aloud.
     #[cfg(target_os = "ios")]
     _reading: crate::host::Subscription,
-    /// What the server offers for new sessions, once read.
-    options: RefCell<Option<Rc<Value>>>,
-    /// The working folder and preset chosen last, for the next session.
+    /// What this device and the others offer for new sessions, once read.
+    options: RefCell<Vec<(Place, Rc<Value>)>>,
+    /// Where the last session was started and how, for the next one.
     last: RefCell<Option<Choice>>,
     chat: RefCell<Option<Rc<Chat>>>,
+    /// The form that starts a session, while it is there.
+    form: RefCell<Weak<setup::Draft>>,
     /// What came back from conversations not shown then, for their composers
-    /// when they are, by session.
+    /// when they are, by the session's path.
     drafts: RefCell<HashMap<String, String>>,
     /// Whether the session shown runs a turn, to list the sessions again
     /// when it ends.
@@ -72,9 +77,13 @@ pub struct App {
     view: Cell<u64>,
 }
 
-/// The working folder (as the field takes it) and preset of a session.
+/// How many folders are offered as those worked in lately.
+const RECENT_SPOTS: usize = 6;
+
+/// The device, working folder, and preset of a session.
 #[derive(Debug, Clone)]
 pub struct Choice {
+    pub place: Place,
     pub workspace: String,
     pub preset: String,
     /// The character's id; `main` for the first.
@@ -136,8 +145,8 @@ impl Entry {
 /// The key of starting a session.
 const NEW_SESSION: &str = "new";
 
-fn session_key(id: &str) -> String {
-    format!("session:{id}")
+fn session_key(path: &str) -> String {
+    format!("session:{path}")
 }
 
 /// What the toolbar's items do, in their order: settings at the end.
@@ -198,6 +207,11 @@ pub const PAGE_WIDTH: f64 = 760.0;
 
 /// Between two looks at the sessions while one runs out of sight.
 const SESSIONS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the first view waits for the sessions of the other devices, one
+/// of which may be the last used. A device that is off takes longer to be
+/// given up on.
+const REMOTES_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Put `child` in the vertical `parent` as wide as it, up to `max_width`.
 ///
@@ -293,6 +307,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         sidebar: sidebar.clone(),
         entries: RefCell::new(Vec::new()),
         sessions: RefCell::new(Vec::new()),
+        remotes: RefCell::new(Vec::new()),
         watching: Cell::new(false),
         home: RefCell::new(Value::Null),
         speaking_as: RefCell::new(String::new()),
@@ -309,9 +324,10 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
             let toolbar = toolbar.clone();
             move |speaker| toolbar.set_items(&toolbar_items(speaker))
         }),
-        options: RefCell::new(None),
+        options: RefCell::new(Vec::new()),
         last: RefCell::new(None),
         chat: RefCell::new(None),
+        form: RefCell::new(Weak::new()),
         drafts: RefCell::new(HashMap::new()),
         running: Cell::new(false),
         view: Cell::new(0),
@@ -370,7 +386,7 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
                 #[cfg(target_arch = "wasm32")]
                 Some(ToolbarAction::Delete) => {
                     if let Some(chat) = app.chat() {
-                        app.confirm_delete(chat.id(), app.running.get());
+                        app.confirm_delete(chat.path(), app.running.get());
                     }
                 }
                 Some(ToolbarAction::Settings) => {
@@ -394,7 +410,8 @@ impl App {
         self.chat.borrow().clone()
     }
 
-    /// Keep `text` for the composer of `session` when it is shown again.
+    /// Keep `text` for the composer of the session at the path `session` when
+    /// it is shown again.
     pub fn keep_draft(&self, session: &str, text: &str) {
         self.drafts
             .borrow_mut()
@@ -441,8 +458,8 @@ impl App {
         Ok(scroll)
     }
 
-    /// Start: in the iOS app, with the connection when there is no config
-    /// file yet; in an app whose ano could not start, with why; otherwise
+    /// Start: in the iOS app, with the connection when there is neither a
+    /// config file nor another device yet; in an app whose ano could not start, with why; otherwise
     /// with the session used last.
     async fn start(self: Rc<Self>) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -451,11 +468,16 @@ impl App {
             match settings {
                 #[cfg(target_os = "ios")]
                 Ok(settings) if settings["exists"] == false => {
-                    // The sidebar is the same as later, though nothing in
-                    // it is open.
-                    Rc::clone(&self).refresh_sidebar().await;
-                    crate::device::show_first_run(&self).await;
-                    return;
+                    self.read_devices().await;
+                    // With another device to work on, it goes without a
+                    // connection of its own.
+                    if self.remotes.borrow().is_empty() {
+                        // The sidebar is the same as later, though nothing
+                        // in it is open.
+                        Rc::clone(&self).refresh_sidebar().await;
+                        crate::device::show_first_run(&self).await;
+                        return;
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -493,33 +515,45 @@ impl App {
     /// Open the session used last (the one this page had open, when it is
     /// still there), or the form when there is none.
     pub async fn resume(self: Rc<Self>) {
-        let current = self.chat().map(|chat| chat.id().to_string());
+        let current = self.chat().map(|chat| chat.path().to_string());
+        let view = self.view.get();
         let (sessions, home) = (api::get("/api/sessions").await, api::get("/api/home").await);
         if let Ok(home) = home {
             self.set_home(home);
         }
         match sessions {
-            Ok(Value::Array(sessions)) if !sessions.is_empty() => {
-                let open = current
-                    .and_then(|id| sessions.iter().find(|session| session["id"] == id.as_str()))
-                    .unwrap_or(&sessions[0])
-                    .clone();
-                *self.sessions.borrow_mut() = sessions;
-                self.fill_sidebar();
+            Ok(Value::Array(sessions)) => *self.sessions.borrow_mut() = sessions,
+            Ok(_) => self.sessions.borrow_mut().clear(),
+            Err(error) => {
+                self.show_setup(Some(Message::error(error)));
+                return;
+            }
+        }
+        self.fill_sidebar();
+        self.read_devices().await;
+        self.list_remotes(Some(REMOTES_WAIT)).await;
+        // Something was chosen in the sidebar meanwhile.
+        if self.view.get() != view {
+            return;
+        }
+        let open = {
+            let sessions = self.all_sessions();
+            let open = sessions
+                .iter()
+                .find(|session| Some(session_path(session)) == current);
+            open.or_else(|| last_used(&sessions)).cloned()
+        };
+        match open {
+            Some(open) => {
                 self.open_session(&open);
                 self.watch_running();
             }
-            Ok(_) => {
-                self.sessions.borrow_mut().clear();
-                self.fill_sidebar();
-                self.show_setup(None);
-            }
-            Err(error) => self.show_setup(Some(Message::error(error))),
+            None => self.show_setup(None),
         }
     }
 
     /// Fill the sidebar again, as the server has the sessions and the rest
-    /// now.
+    /// now. What the other devices have follows once they answer.
     pub async fn refresh_sidebar(self: Rc<Self>) {
         let (sessions, home) = (api::get("/api/sessions").await, api::get("/api/home").await);
         if let Ok(Value::Array(sessions)) = sessions {
@@ -530,6 +564,197 @@ impl App {
         }
         self.fill_sidebar();
         self.watch_running();
+        let app = Rc::clone(&self);
+        self.spawn(async move { app.list_remotes(None).await });
+    }
+
+    /// The session at `path` is gone. What was heard from its device may be
+    /// older, and must not have it opened again.
+    pub fn forget_session(&self, path: &str) {
+        let stays = |session: &Value| session_path(session) != path;
+        self.sessions.borrow_mut().retain(stays);
+        for remote in self.remotes.borrow_mut().iter_mut() {
+            remote.sessions.retain(stays);
+        }
+    }
+
+    /// The sessions on this device and the others.
+    fn all_sessions(&self) -> Vec<Value> {
+        let remotes = self.remotes.borrow();
+        let others = remotes.iter().flat_map(|remote| &remote.sessions);
+        self.sessions
+            .borrow()
+            .iter()
+            .chain(others)
+            .cloned()
+            .collect()
+    }
+
+    /// The user's other devices.
+    pub fn remotes(&self) -> Ref<'_, Vec<Remote>> {
+        self.remotes.borrow()
+    }
+
+    /// Where a session can be started: this device first.
+    pub fn places(&self) -> Vec<Place> {
+        std::iter::once(Place::here())
+            .chain(
+                self.remotes
+                    .borrow()
+                    .iter()
+                    .map(|remote| remote.place.clone()),
+            )
+            .collect()
+    }
+
+    /// Read which devices are registered, keeping what is known of them.
+    async fn read_devices(&self) {
+        let Ok(Value::Array(devices)) = api::get("/api/devices").await else {
+            return;
+        };
+        let mut remotes = self.remotes.borrow_mut();
+        let mut before = std::mem::take(&mut *remotes);
+        *remotes = devices
+            .iter()
+            .map(|device| {
+                let mut remote = Remote::new(device);
+                let known = before
+                    .iter_mut()
+                    .find(|known| known.place == remote.place && known.url == remote.url);
+                if let Some(known) = known {
+                    let sessions = std::mem::take(&mut known.sessions);
+                    // It may be called something else now.
+                    let place = &remote.place;
+                    remote.sessions = sessions.into_iter().map(|s| place.mark(s)).collect();
+                    remote.problem = known.problem.take();
+                    remote.lost_running = known.lost_running;
+                }
+                remote
+            })
+            .collect();
+    }
+
+    /// The devices were changed: read them, and their sessions, again.
+    pub async fn refresh_devices(self: Rc<Self>) {
+        self.read_devices().await;
+        // Another ano may answer there now.
+        self.options
+            .borrow_mut()
+            .retain(|(place, _)| place.is_here());
+        self.fill_sidebar();
+        let form = self.form.borrow().upgrade();
+        if let Some(form) = form {
+            form.devices_changed(&self);
+        }
+        self.list_remotes(Some(REMOTES_WAIT)).await;
+    }
+
+    /// Tell `form` when the devices change.
+    pub fn follow_devices(&self, form: &Rc<setup::Draft>) {
+        *self.form.borrow_mut() = Rc::downgrade(form);
+    }
+
+    /// List the sessions of the other devices again, all at once, filling the
+    /// sidebar as each answers. Returns when all have, or with `limit` when
+    /// that has passed; the rest still follow.
+    async fn list_remotes(self: &Rc<Self>, limit: Option<std::time::Duration>) {
+        let places: Vec<Place> = self.places().into_iter().skip(1).collect();
+        if places.is_empty() {
+            return;
+        }
+        let (done, all_done) = futures_channel::oneshot::channel::<()>();
+        let done = Rc::new(RefCell::new(Some(done)));
+        let left = Rc::new(Cell::new(places.len()));
+        for place in places {
+            let (app, done, left) = (Rc::clone(self), Rc::clone(&done), Rc::clone(&left));
+            self.spawn(async move {
+                app.list_remote(&place).await;
+                left.set(left.get() - 1);
+                if left.get() == 0 {
+                    done.borrow_mut().take();
+                }
+            });
+        }
+        if let Some(limit) = limit {
+            self.tasks.after(limit, move || {
+                done.borrow_mut().take();
+            });
+        }
+        // Dropping the sender is what ends the wait.
+        all_done.await.ok();
+    }
+
+    /// List the sessions of the device `place` again.
+    pub async fn list_remote(self: &Rc<Self>, place: &Place) {
+        self.with_remote(place, |remote| remote.listing = true);
+        let listed = api::get(&place.api("sessions")).await;
+        self.with_remote(place, |remote| {
+            remote.listing = false;
+            match listed {
+                Ok(sessions) => {
+                    let sessions = sessions.as_array().cloned().unwrap_or_default();
+                    let place = &remote.place;
+                    remote.sessions = sessions.into_iter().map(|s| place.mark(s)).collect();
+                    remote.problem = None;
+                    remote.lost_running = false;
+                }
+                Err(error) => remote.lose(error),
+            }
+        });
+        self.watch_running();
+    }
+
+    /// The device `place` cannot be reached, as `problem` says, or with
+    /// `None` can be again.
+    pub fn note_reach(self: &Rc<Self>, place: &Place, problem: Option<&str>) {
+        let was_lost = self
+            .remotes
+            .borrow()
+            .iter()
+            .any(|remote| remote.place == *place && remote.problem.is_some());
+        match problem {
+            Some(problem) => self.with_remote(place, |remote| remote.lose(problem.to_string())),
+            None if was_lost => {
+                let (app, place) = (Rc::clone(self), place.clone());
+                self.spawn(async move { app.list_remote(&place).await });
+            }
+            None => {}
+        }
+    }
+
+    /// Change what is known of the device `place`, and the sidebar when it
+    /// shows that.
+    fn with_remote(&self, place: &Place, change: impl FnOnce(&mut Remote)) {
+        let changed = {
+            let mut remotes = self.remotes.borrow_mut();
+            // Removed meanwhile.
+            let Some(remote) = remotes.iter_mut().find(|remote| remote.place == *place) else {
+                return;
+            };
+            let shown = |remote: &Remote| {
+                let sessions: Vec<_> = remote.sessions.iter().map(shown_of).collect();
+                (sessions, remote.problem.is_some())
+            };
+            let before = shown(remote);
+            change(remote);
+            before != shown(remote)
+        };
+        if changed {
+            self.fill_sidebar();
+        }
+    }
+
+    /// Say what went wrong, or what is to be known, in a dialog.
+    pub fn tell(&self, title: &str, text: &str) {
+        if let Ok(dialog) = self.ui.dialog(title) {
+            dialog.set_message(text);
+            dialog.open();
+        }
+    }
+
+    /// Whether the window is as narrow as a phone's.
+    pub fn is_narrow(&self) -> bool {
+        self.window.size().0 < 700.0
     }
 
     /// List the sessions again now and then while one that is not shown runs,
@@ -542,6 +767,11 @@ impl App {
         let app = Rc::clone(self);
         self.tasks.after(SESSIONS_INTERVAL, move || {
             app.clone().spawn(async move {
+                for place in app.running_remotes() {
+                    let app = Rc::clone(&app);
+                    app.clone()
+                        .spawn(async move { app.list_remote(&place).await });
+                }
                 let listed = api::get("/api/sessions").await;
                 app.watching.set(false);
                 let Ok(Value::Array(sessions)) = listed else {
@@ -569,13 +799,30 @@ impl App {
 
     /// `watch_sessions` while a session that is not shown runs.
     fn watch_running(self: &Rc<Self>) {
-        let shown = self.chat().map(|chat| chat.id().to_string());
-        let running = self.sessions.borrow().iter().any(|session| {
-            session["running"] == true && session["id"].as_str() != shown.as_deref()
-        });
-        if running {
+        let here = self.runs_out_of_sight(&self.sessions.borrow());
+        if here || !self.running_remotes().is_empty() {
             self.watch_sessions();
         }
+    }
+
+    /// Whether one of `sessions` runs and is not shown.
+    fn runs_out_of_sight(&self, sessions: &[Value]) -> bool {
+        let shown = self.chat().map(|chat| chat.path().to_string());
+        sessions
+            .iter()
+            .any(|session| session["running"] == true && Some(session_path(session)) != shown)
+    }
+
+    /// The other devices with a session that runs out of sight, or that ran
+    /// when the device was lost, but for those being asked already.
+    fn running_remotes(&self) -> Vec<Place> {
+        self.remotes
+            .borrow()
+            .iter()
+            .filter(|remote| !remote.listing)
+            .filter(|remote| remote.lost_running || self.runs_out_of_sight(&remote.sessions))
+            .map(|remote| remote.place.clone())
+            .collect()
     }
 
     /// Put what ano keeps, the characters, and starting a session above
@@ -617,6 +864,16 @@ impl App {
             (Some("キャラクター"), characters),
             (Some("セッション"), sessions),
         ];
+        let remotes = self.remotes.borrow();
+        for remote in remotes.iter() {
+            let lost = remote.problem.is_some().then(|| lost_entry(&remote.place));
+            let sessions = remote
+                .sessions
+                .iter()
+                .map(|session| session_entry(session, None));
+            let entries = lost.into_iter().chain(sessions).collect();
+            groups.push((Some(remote.place.name()), entries));
+        }
         // No heading over nothing.
         groups.retain(|(_, entries)| !entries.is_empty());
         let sections = groups
@@ -635,6 +892,12 @@ impl App {
             .collect();
         self.sidebar.set_sections(&sections);
         self.mark_sidebar();
+        drop(remotes);
+        // It offers the folders of the sessions.
+        let form = self.form.borrow().upgrade();
+        if let Some(form) = form {
+            form.sessions_changed(self);
+        }
     }
 
     /// The key of the sidebar's item the content shows.
@@ -775,8 +1038,13 @@ impl App {
             }
             // The default model, which is the character's own when it has
             // one.
-            let last = app.last_choice(&options);
-            app.remember_choice(&last.workspace, crate::chat::DEFAULT_PRESET, &id);
+            // The characters are this device's.
+            let last = app.last_choice(&Place::here(), &options);
+            app.remember_choice(Choice {
+                preset: crate::chat::DEFAULT_PRESET.to_string(),
+                character: id.clone(),
+                ..last
+            });
             app.show_setup_marking(crate::character::key(&id), None);
         });
     }
@@ -823,8 +1091,15 @@ impl App {
         self.content.clear();
         let view = self.next_view();
         let app = Rc::clone(self);
+        let place = self.last_place();
         self.spawn(async move {
-            let options = app.options().await;
+            // The form asks another device itself, once shown: that may take
+            // long when it is off.
+            let options = if place.is_here() {
+                app.options().await.map(Some)
+            } else {
+                Ok(None)
+            };
             if app.view.get() != view {
                 return;
             }
@@ -839,7 +1114,7 @@ impl App {
                     return;
                 }
             };
-            match setup::build(&app, &options, message) {
+            match setup::build(&app, &place, options, message) {
                 Ok((view, prompt)) => {
                     app.content.append(&view);
                     // A phone's keyboard would cover the choices under it.
@@ -857,58 +1132,128 @@ impl App {
         self.view.get()
     }
 
-    /// What a new session starts with: what was chosen last, else the
-    /// folder and preset of the session used last, else the defaults.
-    pub fn last_choice(&self, options: &Value) -> Choice {
+    /// Where a new session starts: on the device chosen last, else on that of
+    /// the session used last, else on this one.
+    fn last_place(&self) -> Place {
+        let last = self.last.borrow().as_ref().map(|last| last.place.clone());
+        let last = last.or_else(|| last_used(&self.all_sessions()).map(Place::of));
+        // Unless the device was removed since. As it is called now.
+        self.places()
+            .into_iter()
+            .find(|place| Some(place) == last.as_ref())
+            .unwrap_or_default()
+    }
+
+    /// What a new session on the device `place` starts with: what was chosen
+    /// last, else the folder and preset of the session used last there, else
+    /// the defaults.
+    pub fn last_choice(&self, place: &Place, options: &Value) -> Choice {
         if let Some(choice) = self.last.borrow().clone() {
-            return choice;
+            if choice.place == *place {
+                return choice;
+            }
         }
-        match self.sessions.borrow().first() {
+        let session = self
+            .all_sessions()
+            .into_iter()
+            .find(|session| Place::of(session) == *place);
+        match session {
             Some(session) => Choice {
-                workspace: session["workspace"]
-                    .as_str()
-                    .map(|path| setup::workspace_field(options, path))
-                    .unwrap_or_default(),
+                place: place.clone(),
+                workspace: chosen_folder(&session)
+                    .filter(|path| may_work_in(options, path))
+                    .map_or_else(|| default_folder(options), str::to_string),
                 // A model the session got from its character is that
                 // character's default, not a choice to carry over.
                 preset: session["preset"]
                     .as_str()
                     .filter(|preset| {
-                        crate::character::characters(&self.home.borrow())
-                            .iter()
-                            .find(|character| character["id"] == session["character"])
-                            .is_none_or(|character| character["model"] != *preset)
+                        !place.is_here()
+                            || crate::character::characters(&self.home.borrow())
+                                .iter()
+                                .find(|character| character["id"] == session["character"])
+                                .is_none_or(|character| character["model"] != *preset)
                     })
                     .unwrap_or(crate::chat::DEFAULT_PRESET)
                     .to_string(),
                 character: session["character"]
                     .as_str()
+                    .filter(|_| place.is_here())
                     .unwrap_or(crate::character::FIRST)
                     .to_string(),
             },
             None => Choice {
-                workspace: setup::default_workspace(options),
+                place: place.clone(),
+                workspace: default_folder(options),
                 preset: crate::chat::DEFAULT_PRESET.to_string(),
                 character: crate::character::FIRST.to_string(),
             },
         }
     }
 
-    /// Start the next session in `workspace` with `preset`, as `character`.
-    pub fn remember_choice(&self, workspace: &str, preset: &str, character: &str) {
-        *self.last.borrow_mut() = Some(Choice {
-            workspace: workspace.to_string(),
-            preset: preset.to_string(),
-            character: character.to_string(),
-        });
+    /// The folder a new session on the device `place` starts with.
+    pub fn last_folder(&self, place: &Place) -> String {
+        let options = self.known_options(place).unwrap_or_default();
+        self.last_choice(place, &options).workspace
     }
 
-    /// Start the next session with `preset`, in the folder and as the
-    /// character chosen last.
-    pub fn remember_preset(&self, preset: &str) {
-        let options = self.options.borrow().clone().unwrap_or_default();
-        let last = self.last_choice(&options);
-        self.remember_choice(&last.workspace, preset, &last.character);
+    /// Where the user worked lately, the last first, with at least one folder
+    /// of every device.
+    pub fn recent_spots(&self) -> Vec<Spot> {
+        let mut sessions = self.all_sessions();
+        sessions.sort_by_key(|session| std::cmp::Reverse(session["updated_at_unix"].as_u64()));
+        let places = self.places();
+        let mut spots: Vec<Spot> = Vec::new();
+        for session in &sessions {
+            let of = Place::of(session);
+            // As it is called now, and unless it was removed.
+            let Some(place) = places.iter().find(|place| **place == of) else {
+                continue;
+            };
+            let options = self.known_options(place).unwrap_or_default();
+            let Some(folder) = chosen_folder(session).filter(|path| may_work_in(&options, path))
+            else {
+                continue;
+            };
+            if spots.len() >= RECENT_SPOTS && spots.iter().any(|spot| spot.place == *place) {
+                continue;
+            }
+            let spot = Spot {
+                place: place.clone(),
+                folder: folder.to_string(),
+                branch: String::new(),
+            };
+            if !spots.contains(&spot) {
+                spots.push(spot);
+            }
+        }
+        for place in places {
+            if !spots.iter().any(|spot| spot.place == place) {
+                let options = self.known_options(&place).unwrap_or_default();
+                spots.push(Spot {
+                    folder: default_folder(&options),
+                    place,
+                    branch: String::new(),
+                });
+            }
+        }
+        spots
+    }
+
+    /// Start the next session as `choice` says.
+    pub fn remember_choice(&self, choice: Choice) {
+        *self.last.borrow_mut() = Some(choice);
+    }
+
+    /// Start the next session on the device `place` with `preset`, in the
+    /// folder and as the character chosen last there.
+    pub fn remember_preset(&self, place: &Place, preset: &str) {
+        let options = self.known_options(place).unwrap_or_default();
+        let last = self.last_choice(place, &options);
+        self.remember_choice(Choice {
+            preset: preset.to_string(),
+            ..last
+        });
     }
 
     /// Read replies aloud in the voice of `character` (an id), or of the
@@ -923,13 +1268,33 @@ impl App {
         ));
     }
 
+    /// What this device offers for new sessions.
     pub async fn options(&self) -> Result<Rc<Value>, String> {
-        if let Some(options) = self.options.borrow().clone() {
-            return Ok(options);
+        self.options_of(&Place::here()).await
+    }
+
+    /// What the device `place` offers for new sessions, as last read.
+    pub async fn options_of(&self, place: &Place) -> Result<Rc<Value>, String> {
+        match self.known_options(place) {
+            Some(options) => Ok(options),
+            None => self.read_options(place).await,
         }
-        let options = Rc::new(api::get("/api/options").await?);
-        *self.options.borrow_mut() = Some(Rc::clone(&options));
-        Ok(options)
+    }
+
+    pub fn known_options(&self, place: &Place) -> Option<Rc<Value>> {
+        let options = self.options.borrow();
+        let known = options.iter().find(|(known, _)| known == place);
+        known.map(|(_, options)| Rc::clone(options))
+    }
+
+    /// Ask the device `place` what it offers for new sessions. Another ano
+    /// may have been restarted with other settings since the last time.
+    pub async fn read_options(&self, place: &Place) -> Result<Rc<Value>, String> {
+        let read = Rc::new(api::get(&place.api("options")).await?);
+        let mut options = self.options.borrow_mut();
+        options.retain(|(known, _)| known != place);
+        options.push((place.clone(), Rc::clone(&read)));
+        Ok(read)
     }
 
     /// Show session `status`, just started, and send `text` in it.
@@ -957,7 +1322,10 @@ impl App {
         if carried.is_none() {
             self.content.clear();
         }
-        self.speak_as(status["character"].as_str().unwrap_or_default());
+        // The characters of another device are not known here.
+        let character = status["character"].as_str();
+        let character = character.filter(|_| Place::of(status).is_here());
+        self.speak_as(character.unwrap_or_default());
         match Chat::open(self, status, carried) {
             Ok(chat) => {
                 self.content.append(chat.view());
@@ -970,19 +1338,18 @@ impl App {
                 if !crate::platform::IOS {
                     chat.focus();
                 }
-                let id = chat.id().to_string();
-                if let Some(draft) = self.drafts.borrow_mut().remove(&id) {
+                let path = chat.path().to_string();
+                if let Some(draft) = self.drafts.borrow_mut().remove(&path) {
                     chat.put_before(&draft);
                 }
                 *self.chat.borrow_mut() = Some(chat);
                 self.offer_delete();
-                self.show(Some(session_key(&id)));
+                self.show(Some(session_key(&path)));
                 // A session just started is not in the sidebar yet.
                 if !self
-                    .sessions
-                    .borrow()
+                    .all_sessions()
                     .iter()
-                    .any(|session| session["id"] == id.as_str())
+                    .any(|session| session_path(session) == path)
                 {
                     let app = Rc::clone(self);
                     self.spawn(async move { app.refresh_sidebar().await });
@@ -1013,9 +1380,9 @@ impl App {
         }
     }
 
-    /// Ask before deleting session `id`, then list the sessions again, and
+    /// Ask before deleting the session at `path`, then list the sessions again, and
     /// show another when it was the one shown.
-    fn confirm_delete(self: &Rc<Self>, id: &str, running: bool) {
+    fn confirm_delete(self: &Rc<Self>, path: &str, running: bool) {
         let Ok(dialog) = self.ui.dialog("このセッションを削除しますか？") else {
             return;
         };
@@ -1026,27 +1393,37 @@ impl App {
         });
         dialog.set_buttons(DialogButtons::new().primary("削除").cancel("キャンセル"));
         let app = Rc::clone(self);
-        let path = format!("/api/sessions/{id}");
+        let path = path.to_string();
         dialog.on_response(move |response| {
             if response != DialogResponse::Primary {
                 return;
             }
             let (app, path) = (Rc::clone(&app), path.clone());
             app.clone().spawn(async move {
-                let problem = match api::delete(&path).await {
-                    Ok(reply) => reply["warning"]
-                        .as_str()
-                        .map(|warning| ("会話の履歴を消せていません", warning.to_string())),
-                    Err(error) => Some(("削除できませんでした", error)),
-                };
-                if let Some((title, text)) = problem {
-                    if let Ok(dialog) = app.ui.dialog(title) {
-                        dialog.set_message(&text);
-                        dialog.open();
+                match api::delete(&path).await {
+                    Ok(reply) => {
+                        app.forget_session(&path);
+                        let left = left_behind(&reply);
+                        match left.as_slice() {
+                            [] => {}
+                            [(title, text)] => app.tell(title, text),
+                            // One dialog, as only one can show.
+                            several => {
+                                let text: Vec<_> = several
+                                    .iter()
+                                    .map(|(title, text)| format!("{title}\n{text}"))
+                                    .collect();
+                                app.tell(
+                                    "削除しましたが、残ったものがあります",
+                                    &text.join("\n\n"),
+                                );
+                            }
+                        }
                     }
+                    Err(error) => app.tell("削除できませんでした", &error),
                 }
                 // The session shown is gone: show the next one, or the form.
-                let shown = app.chat().is_some_and(|chat| path.ends_with(chat.id()));
+                let shown = app.chat().is_some_and(|chat| chat.path() == path);
                 if shown {
                     app.resume().await;
                 } else {
@@ -1056,6 +1433,22 @@ impl App {
         });
         dialog.open();
     }
+}
+
+/// What deleting a session left, as the server's `reply` says: what it is,
+/// and more about it.
+fn left_behind(reply: &Value) -> Vec<(&'static str, String)> {
+    let history = reply["warning"]
+        .as_str()
+        .map(|warning| ("会話の履歴を消せていません", warning.to_string()));
+    let worktree = reply["kept_worktree"].is_object().then(|| {
+        let text = |field: &str| reply["kept_worktree"][field].as_str().unwrap_or_default();
+        (
+            "ブランチの作業フォルダを残しました",
+            format!("{}\n{}", text("reason"), text("path")),
+        )
+    });
+    history.into_iter().chain(worktree).collect()
 }
 
 /// A line above the form's button.
@@ -1089,9 +1482,9 @@ fn session_entry(session: &Value, character: Option<String>) -> Entry {
         (_, true) => Some("実行中"),
         _ => None,
     };
-    let id = session["id"].as_str().unwrap_or_default().to_string();
+    let path = session_path(session);
     let opened = session.clone();
-    let entry = Entry::new(session_key(&id), title, move |app| {
+    let entry = Entry::new(session_key(&path), title, move |app| {
         app.open_session(&opened)
     });
     let entry = match (doing, character) {
@@ -1100,12 +1493,73 @@ fn session_entry(session: &Value, character: Option<String>) -> Entry {
         (None, Some(name)) => entry.detail(name),
         (None, None) => entry,
     };
-    entry.action("削除", move |app| app.confirm_delete(&id, running))
+    entry.action("削除", move |app| app.confirm_delete(&path, running))
+}
+
+/// Stands over the sessions of the device `place` while it cannot be reached:
+/// choosing it tries again.
+fn lost_entry(place: &Place) -> Entry {
+    let key = format!("lost:{}", place.api(""));
+    let place = place.clone();
+    Entry::new(key, "接続できません", move |app| {
+        let (app, place) = (Rc::clone(app), place.clone());
+        app.clone().spawn(async move {
+            app.list_remote(&place).await;
+            // What is shown stays, and so does the mark on it.
+            app.mark_sidebar();
+            let problem = app
+                .remotes()
+                .iter()
+                .find(|remote| remote.place == place)
+                .and_then(|remote| remote.problem.clone());
+            if let Some(problem) = problem {
+                app.tell("接続できません", &problem);
+            }
+        });
+    })
+    .detail("選ぶと、接続し直します")
+    .icon(naui::ToolbarIcon::Warning)
+}
+
+/// The folder the user chose for `session`, not where another branch of it is
+/// checked out.
+fn chosen_folder(session: &Value) -> Option<&str> {
+    session["worktree"]["folder"]
+        .as_str()
+        .or(session["workspace"].as_str())
+}
+
+/// The folder the ano that offers `options` started in; empty when it has not
+/// said.
+pub fn default_folder(options: &Value) -> String {
+    options["default_workspace"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether the ano that offers `options` lets sessions work in `path`, as far
+/// as is known: it may be limited to a folder and those in it.
+pub fn may_work_in(options: &Value, path: &str) -> bool {
+    let Some(root) = options["workspace_root"].as_str() else {
+        return true;
+    };
+    // A whole drive ends in the separator itself.
+    path.strip_prefix(root.trim_end_matches(['/', '\\']))
+        // The device may be one with Windows.
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+}
+
+/// The one of `sessions` used last.
+fn last_used(sessions: &[Value]) -> Option<&Value> {
+    sessions
+        .iter()
+        .max_by_key(|session| session["updated_at_unix"].as_u64())
 }
 
 /// What the sidebar shows of `session`.
-fn shown_of(session: &Value) -> [&Value; 5] {
-    ["id", "title", "running", "waiting_approval", "character"].map(|key| &session[key])
+fn shown_of(session: &Value) -> [Value; 5] {
+    ["id", "title", "running", "waiting_approval", "character"].map(|key| session[key].clone())
 }
 
 /// The last part of `path`, the folder's own name.

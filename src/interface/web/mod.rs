@@ -359,7 +359,7 @@ pub async fn serve(
     restore_sessions(&state).await;
     println!(
         "{}\nCtrl+C stops the server.",
-        startup_message(local, state.access.token())
+        startup_message(local, own_address(local), state.access.token())
     );
     if !local.ip().is_loopback() {
         match state.access.token() {
@@ -516,8 +516,9 @@ async fn restore_sessions(state: &WebState) {
 
 /// Where to open the UI. A browser on this machine needs no token; other
 /// machines get the token's URL. An unspecified address (`0.0.0.0`, `::`)
-/// is shown as this machine's loopback, which it also listens on.
-fn startup_message(local: SocketAddr, token: Option<&str>) -> String {
+/// is shown as this machine's loopback, which it also listens on, and to
+/// other machines as `own`, when it is known.
+fn startup_message(local: SocketAddr, own: Option<IpAddr>, token: Option<&str>) -> String {
     let port = local.port();
     let this_machine = match local.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
@@ -527,12 +528,35 @@ fn startup_message(local: SocketAddr, token: Option<&str>) -> String {
     };
     match (this_machine, token) {
         (Some(ip), Some(token)) if local.ip().is_unspecified() => format!(
-            "ano web UI: http://{}/\nFrom other machines: http://<this machine's address>:{port}/?token={token}",
-            SocketAddr::new(ip, port)
+            "ano web UI: http://{}/\nFrom other machines: http://{}/?token={token}",
+            SocketAddr::new(ip, port),
+            own.map_or_else(
+                || format!("<this machine's address>:{port}"),
+                |own| SocketAddr::new(own, port).to_string()
+            )
         ),
         (Some(ip), _) => format!("ano web UI: http://{}/", SocketAddr::new(ip, port)),
         (None, Some(token)) => format!("ano web UI: http://{local}/?token={token}"),
         (None, None) => format!("ano web UI: http://{local}/"),
+    }
+}
+
+/// The address other machines reach this one at: the one the system sends
+/// from by default. Connecting a UDP socket only looks the route up, and
+/// sends nothing; the address asked about is one kept for documents.
+fn own_address(local: SocketAddr) -> Option<IpAddr> {
+    let v4 = || route((Ipv4Addr::UNSPECIFIED, 0).into(), "192.0.2.1:9");
+    let v6 = || route((Ipv6Addr::UNSPECIFIED, 0).into(), "[2001:db8::1]:9");
+    fn route(from: SocketAddr, to: &str) -> Option<IpAddr> {
+        let socket = std::net::UdpSocket::bind(from).ok()?;
+        socket.connect(to).ok()?;
+        let ip = socket.local_addr().ok()?.ip();
+        (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+    }
+    if local.is_ipv6() {
+        v6()
+    } else {
+        v4()
     }
 }
 

@@ -320,6 +320,7 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     } else {
         None
     };
+    page.append(&crate::devices::settings(app)?);
     page.append(&body);
 
     // The bar stays in view above the page, which scrolls.

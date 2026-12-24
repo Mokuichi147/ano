@@ -7,6 +7,7 @@
 use crate::{
     api,
     app::{App, Entry, Message},
+    devices::Place,
 };
 use naui::{Align, ButtonRole, Label, Orientation, Padding, Stack, TextColor, TextStyle};
 use serde_json::{json, Value};
@@ -286,10 +287,11 @@ fn update(app: &Rc<App>, id: &str, change: Value) {
 fn carry_out(app: &Rc<App>, id: &str, action: &str) {
     let (app, id, action) = (Rc::clone(app), id.to_string(), action.to_string());
     app.clone().spawn(async move {
-        // In the folder and with the preset chosen last.
+        // In the folder and with the preset chosen last, on this device,
+        // whose feed it is.
         let body = match app.options().await {
             Ok(options) => {
-                let choice = app.last_choice(&options);
+                let choice = app.last_choice(&Place::here(), &options);
                 crate::setup::new_session(
                     &options,
                     &choice.workspace,

@@ -20,9 +20,11 @@ mod character;
 mod chat;
 #[cfg(target_os = "ios")]
 mod device;
+mod devices;
 mod events;
 #[cfg(not(target_arch = "wasm32"))]
 mod failure;
+mod folders;
 mod home;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;

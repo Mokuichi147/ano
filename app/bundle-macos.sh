@@ -72,7 +72,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key>
   <true/>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>同じネットワークの AI サーバー（LM Studio など）に接続します。</string>
+  <string>同じネットワークの AI サーバー（LM Studio など）や、ほかのデバイスの ano に接続します。</string>
 </dict>
 </plist>
 PLIST
