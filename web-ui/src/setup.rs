@@ -45,9 +45,10 @@ pub struct Draft {
     /// Counts the folders whose branch was asked for.
     looked: Cell<u64>,
     preset: ComboBox,
-    /// The character to talk as and the id of each item, when there are
-    /// several.
-    character: Option<(ComboBox, Vec<String>)>,
+    /// The character to talk as, shown when there are several.
+    character: ComboBox,
+    /// The id and the name of each of its items.
+    characters: RefCell<Vec<(String, String)>>,
     /// Names the character, over the title.
     partner: Label,
     note: Label,
@@ -102,11 +103,9 @@ pub fn build(
     whereabouts.set_tooltip(Some(
         "作業する場所（最初のメッセージを送ると変えられません）",
     ));
-    let character = crate::character::character_box(app, &last.character)?;
+    let character = crate::character::character_box(app)?;
     let choices = chat::choice_row(app)?;
-    if let Some((combo, _)) = &character {
-        choices.append(combo);
-    }
+    choices.append(&character);
     choices.append(&preset);
     choices.append(&whereabouts);
     if app.is_narrow() {
@@ -145,6 +144,7 @@ pub fn build(
         looked: Cell::new(0),
         preset,
         character,
+        characters: RefCell::new(Vec::new()),
         partner,
         note,
         starting: Cell::new(false),
@@ -156,6 +156,7 @@ pub fn build(
         #[cfg(target_os = "ios")]
         dictated: RefCell::new(None),
     });
+    draft.fill_characters(app, &last.character);
     if draft.options.borrow().is_some() {
         draft.show_device(app, &last);
     } else {
@@ -326,16 +327,16 @@ impl Draft {
                 }
             }
         });
-        if let Some((combo, ids)) = &self.character {
-            let (weak, app, ids) = (weak.clone(), Rc::clone(app), ids.clone());
-            combo.on_select(move |index| {
-                if let (Some(draft), Some(id)) = (weak.upgrade(), ids.get(index)) {
-                    draft.show_partner(&app, id);
+        self.character.on_select({
+            let (weak, app) = (weak.clone(), Rc::clone(app));
+            move |_| {
+                if let Some(draft) = weak.upgrade() {
+                    draft.show_partner(&app, &draft.character());
                     // The default, which is the character's own model.
                     draft.preset.set_selected(0);
                 }
-            });
-        }
+            }
+        });
     }
 
     /// Let the user choose any device, folder, and branch.
@@ -476,19 +477,15 @@ impl Draft {
         self.look_up_branch(app);
     }
 
-    /// The characters are this device's: on another, the ano there talks as
-    /// its own.
-    fn show_character(&self, app: &App) {
-        let here = self.spot.borrow().place.is_here();
-        if let Some((combo, _)) = &self.character {
-            combo.set_visible(here);
-        }
+    /// The characters are this device's: on another that does not share
+    /// them, the ano there talks as its own.
+    pub fn show_character(&self, app: &App) {
+        self.fill_characters(app, &self.character());
+        let here = app.shares_characters(&self.spot.borrow().place);
+        let several = self.characters.borrow().len() > 1;
+        self.character.set_visible(here && several);
         if here {
-            let character = match &self.character {
-                Some(_) => self.character(),
-                None => crate::character::FIRST.to_string(),
-            };
-            self.show_partner(app, &character);
+            self.show_partner(app, &self.character());
         } else {
             self.partner.set_visible(false);
             app.speak_as("");
@@ -508,10 +505,36 @@ impl Draft {
 
     /// The id of the character chosen.
     fn character(&self) -> String {
-        self.character
-            .as_ref()
-            .and_then(|(combo, ids)| combo.selected().and_then(|index| ids.get(index).cloned()))
+        let chosen = self.character.selected();
+        chosen
+            .and_then(|index| {
+                let characters = self.characters.borrow();
+                characters.get(index).map(|(id, _)| id.clone())
+            })
             .unwrap_or_else(|| crate::character::FIRST.to_string())
+    }
+
+    /// Offer the characters there are, with `chosen` selected.
+    fn fill_characters(&self, app: &App, chosen: &str) {
+        let characters = crate::character::choices(app);
+        if characters == *self.characters.borrow() {
+            return;
+        }
+        let names: Vec<&str> = characters.iter().map(|(_, name)| name.as_str()).collect();
+        self.character.set_items(&names);
+        let selected = characters.iter().position(|(id, _)| id == chosen);
+        if !characters.is_empty() {
+            self.character.set_selected(selected.unwrap_or(0));
+        }
+        *self.characters.borrow_mut() = characters;
+    }
+
+    /// The device `place` offers something else now, as when its settings
+    /// changed.
+    pub fn offers_changed(self: &Rc<Self>, app: &Rc<App>, place: &Place) {
+        if self.spot.borrow().place == *place && !self.starting.get() {
+            self.ask(app);
+        }
     }
 
     /// Say which branch is checked out in the folder, once it is read.
@@ -584,7 +607,7 @@ impl Draft {
             preset: chat::preset_name(&options, self.preset.selected()),
             character: self.character(),
         };
-        let character = if choice.place.is_here() {
+        let character = if app.shares_characters(&choice.place) {
             choice.character.as_str()
         } else {
             crate::character::FIRST
@@ -656,9 +679,7 @@ impl Draft {
         self.whereabouts.set_enabled(!starting);
         let known = self.options.borrow().is_some();
         self.preset.set_enabled(known && !starting);
-        if let Some((combo, _)) = &self.character {
-            combo.set_enabled(!starting);
-        }
+        self.character.set_enabled(!starting);
     }
 
     fn show_error(&self, text: &str) {

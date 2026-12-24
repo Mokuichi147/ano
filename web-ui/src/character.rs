@@ -88,27 +88,20 @@ pub fn voice_of(home: &Value, id: &str) -> String {
         .to_string()
 }
 
-/// A choice of the character of a new session, selecting `current`; none
-/// when there are fewer than two to choose from. Returns the choice and the
-/// id of each of its items.
-pub fn character_box(app: &App, current: &str) -> naui::Result<Option<(ComboBox, Vec<String>)>> {
-    let characters = characters(&app.home_value());
-    if characters.len() < 2 {
-        return Ok(None);
-    }
-    let ids: Vec<String> = characters
+/// The id and the name of each character of this device.
+pub fn choices(app: &App) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    characters(&app.home_value())
         .iter()
-        .map(|character| character["id"].as_str().unwrap_or_default().to_string())
-        .collect();
-    let names: Vec<&str> = characters
-        .iter()
-        .map(|character| character["name"].as_str().unwrap_or_default())
-        .collect();
+        .map(|character| (text(&character["id"]), text(&character["name"])))
+        .collect()
+}
+
+/// A box to choose one of [`choices`] in.
+pub fn character_box(app: &App) -> naui::Result<ComboBox> {
     let combo = app.ui.combo_box()?;
-    combo.set_items(&names);
-    combo.set_selected(ids.iter().position(|id| id == current).unwrap_or(0));
     combo.set_tooltip(Some("話すキャラクター（記憶はキャラクターごとです）"));
-    Ok(Some((combo, ids)))
+    Ok(combo)
 }
 
 /// The settings page's part for the characters, laid out as the file's
@@ -189,8 +182,10 @@ impl Editor {
                     .map(|_| Value::Null),
                 (None, true) => continue,
                 (Some(id), false) => {
-                    let change = form.change();
-                    if change == form.read {
+                    // Only what changed: the rest may have come from another
+                    // device since.
+                    let change = form.changed();
+                    if change == json!({}) {
                         continue;
                     }
                     api::put_detailed(&format!("/api/characters/{id}"), &change)
@@ -214,6 +209,19 @@ impl Editor {
             self.show(None);
         }
         Ok(saved)
+    }
+
+    /// Show the characters as they are now, unless something is not saved;
+    /// whether it is so.
+    pub fn read_again(self: &Rc<Self>) -> bool {
+        let unsaved = self.forms.borrow().iter().any(|form| {
+            // One to make, or one to remove.
+            form.id.is_none() || form.removed.get() || form.changed() != json!({})
+        });
+        if !unsaved {
+            self.show(None);
+        }
+        unsaved
     }
 
     /// Say that there is something to save.
@@ -503,6 +511,15 @@ fn note(app: &App, text: &str, color: TextColor) -> naui::Result<Label> {
 }
 
 impl Form {
+    /// What of [`Form::change`] is not as it was read.
+    fn changed(&self) -> Value {
+        let mut change = self.change();
+        if let Some(fields) = change.as_object_mut() {
+            fields.retain(|field, value| self.read[field.as_str()] != *value);
+        }
+        change
+    }
+
     /// What the fields hold, as `PUT /api/characters/{id}` takes it.
     fn change(&self) -> Value {
         let mut change = Map::new();

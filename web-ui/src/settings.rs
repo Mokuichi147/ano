@@ -255,6 +255,37 @@ impl ServerTools {
     }
 }
 
+/// Ask the server to restart, wait for the new one, and load the page from
+/// it.
+// ano reads the API keys of the keychain only as it starts.
+#[cfg(target_os = "ios")]
+pub async fn restart(app: &App) -> Result<(), String> {
+    crate::device::restart().await?;
+    app.reload();
+    Ok(())
+}
+
+/// Ask the server to restart, wait for the new one, and load the page from
+/// it.
+#[cfg(not(target_os = "ios"))]
+pub async fn restart(app: &App) -> Result<(), String> {
+    let instance = |options: Value| options["instance"].as_str().map(str::to_string);
+    let before = api::get("/api/options").await.ok().and_then(instance);
+    api::post("/api/restart", &json!({})).await?;
+    for _ in 0..60 {
+        let second = std::time::Duration::from_secs(1);
+        app.ui.tasks().sleep(second).await;
+        if let Ok(options) = api::get("/api/options").await {
+            let now = instance(options);
+            if now.is_some() && now != before {
+                app.reload();
+                return Ok(());
+            }
+        }
+    }
+    Err("ano web を起動したターミナルを確認してください".into())
+}
+
 /// Build the page from `settings`, as `/api/settings` returns it.
 pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
     let ui = &app.ui;
@@ -364,6 +395,10 @@ pub fn build(app: &Rc<App>, settings: &Value) -> naui::Result<Stack> {
         logging_in: RefCell::new(None),
     });
     this.load(settings);
+    app.follow_settings({
+        let this = Rc::downgrade(&this);
+        move || this.upgrade().is_some_and(|this| this.read_again())
+    });
     if let Some(holder) = characters {
         let shown = Rc::downgrade(&this);
         let editor = crate::character::Editor::new(app, &holder, move |text, color| {
@@ -429,6 +464,27 @@ impl Settings {
         self.tools.borrow_mut().clear();
         self.take_tools(settings);
         self.render();
+    }
+
+    /// Show the file as another device's settings left it. What the user
+    /// changed and did not save stays: saving it says that the file is
+    /// another. Whether there is such a change.
+    fn read_again(self: &Rc<Self>) -> bool {
+        let editor = self.characters.borrow().clone();
+        let character = editor.is_some_and(|editor| editor.read_again());
+        if self.dirty.get() || self.busy.get() {
+            return self.dirty.get() || character;
+        }
+        let this = Rc::clone(self);
+        self.app.spawn(async move {
+            let settings = api::get("/api/settings").await;
+            if let Ok(settings) = settings {
+                if !this.dirty.get() && !this.busy.get() {
+                    this.load(&settings);
+                }
+            }
+        });
+        character
     }
 
     /// Take the tools the MCP servers offered last from `settings`, keeping
@@ -866,7 +922,7 @@ impl Settings {
         wrapper.set_align(Align::Fill);
         let expander = ui.expander(field["label"].as_str().unwrap_or_default())?;
         expander.set_sizing(Sizing::fill_width());
-        expander.set_tooltip(field["help"].as_str());
+        expander.set_tooltip(self.help(field).as_deref());
         let inner = ui.stack(Orientation::Vertical)?;
         inner.set_spacing(6.0);
         inner.set_padding(Padding::all(8.0));
@@ -938,12 +994,26 @@ impl Settings {
         Ok(())
     }
 
+    /// What `field` means, and that it is not shared with the other devices
+    /// where there are some.
+    fn help(&self, field: &Value) -> Option<String> {
+        let help = field["help"].as_str().unwrap_or_default();
+        let own = field["local"] == true && self.app.shares_settings();
+        let own = own.then_some("このデバイスだけの設定です。");
+        let said: Vec<&str> = [Some(help).filter(|help| !help.is_empty()), own]
+            .into_iter()
+            .flatten()
+            .collect();
+        (!said.is_empty()).then(|| said.join("\n"))
+    }
+
     /// One key: its name on the left and its input on the right; what it
     /// means is in the tooltip.
     fn field(self: &Rc<Self>, field: &Value, path: &Path, defaults: &Path) -> naui::Result<Stack> {
         let ui = &self.app.ui;
         let label = field["label"].as_str().unwrap_or_default();
-        let help = field["help"].as_str();
+        let help = self.help(field);
+        let help = help.as_deref();
         let value = self.value(path);
         let default = self.default(defaults);
         match field["kind"].as_str().unwrap_or_default() {
@@ -1664,8 +1734,12 @@ impl Settings {
                     "保存しました。「再起動して反映」で使い始めます",
                     TextColor::Success,
                 );
+            } else {
+                this.set_busy(false);
+                return;
             }
             this.set_busy(false);
+            this.app.share_settings();
         });
     }
 
@@ -1759,59 +1833,19 @@ impl Settings {
         dialog.open();
     }
 
-    /// Ask the server to restart, wait for the new one, and load the page
-    /// from it.
+    /// Restart ano with the saved file.
     fn restart(self: &Rc<Self>) {
         self.set_busy(true);
         self.set_status("再起動しています…", TextColor::Secondary);
         let this = Rc::clone(self);
-        // ano reads the API keys of the keychain only as it starts.
-        #[cfg(target_os = "ios")]
         self.app.spawn(async move {
-            match crate::device::restart().await {
-                Ok(()) => this.app.reload(),
-                Err(error) => {
-                    this.set_status(
-                        &format!("再起動できませんでした: {error}"),
-                        TextColor::Danger,
-                    );
-                    this.set_busy(false);
-                }
-            }
-        });
-        #[cfg(not(target_os = "ios"))]
-        self.app.spawn(async move {
-            let before = api::get("/api/options")
-                .await
-                .ok()
-                .and_then(|options| options["instance"].as_str().map(str::to_string));
-            if let Err(error) = api::post("/api/restart", &json!({})).await {
+            if let Err(error) = restart(&this.app).await {
                 this.set_status(
                     &format!("再起動できませんでした: {error}"),
                     TextColor::Danger,
                 );
                 this.set_busy(false);
-                return;
             }
-            for _ in 0..60 {
-                this.app
-                    .ui
-                    .tasks()
-                    .sleep(std::time::Duration::from_secs(1))
-                    .await;
-                if let Ok(options) = api::get("/api/options").await {
-                    let now = options["instance"].as_str().map(str::to_string);
-                    if now.is_some() && now != before {
-                        this.app.reload();
-                        return;
-                    }
-                }
-            }
-            this.set_status(
-                "再起動を確認できませんでした。ano web を起動したターミナルを確認してください",
-                TextColor::Danger,
-            );
-            this.set_busy(false);
         });
     }
 
