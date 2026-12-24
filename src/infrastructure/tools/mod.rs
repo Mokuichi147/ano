@@ -14,6 +14,7 @@ mod process;
 mod walk;
 mod web;
 mod workspace;
+pub mod worktree;
 
 use crate::{application::registry::ToolRegistry, domain::tool::ToolDefinition};
 use anyhow::{Context, Result};

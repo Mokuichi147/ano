@@ -25,6 +25,8 @@ use std::{
 };
 use tokio::{sync::Notify, task::JoinSet};
 
+mod folders;
+
 const TOKEN: &str = "secret-token";
 /// The cookie that holds the token on the test server.
 const COOKIE: &str = "ano_web_1";
@@ -805,7 +807,7 @@ async fn the_server_needs_a_token_fit_for_urls_and_cookies() {
                 workspace: std::env::temp_dir(),
                 any_workspace: false,
                 user: "default".into(),
-                token: Some(token.into()),
+                token: super::WebToken::Given(token.into()),
                 authenticate: true,
                 sessions_dir: None,
                 config_path: std::env::temp_dir().join("ano-missing-config.toml"),

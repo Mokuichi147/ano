@@ -268,9 +268,16 @@ async fn start(
             );
         }
     }
+    // In the same worktree, which then stays while either session does.
+    let worktree = info.worktree.filter(|worktree| {
+        workspace
+            .as_ref()
+            .is_some_and(|workspace| Path::new(workspace).starts_with(&worktree.path))
+    });
     let session = state
         .create_session(NewSession {
             workspace,
+            worktree,
             preset: Some(given(arguments.model).unwrap_or(info.preset)),
             character: Some(info.character),
             allow_writes: info.allow_writes && !arguments.read_only,

@@ -77,6 +77,18 @@ pub(crate) fn atomic_write(
     Ok(())
 }
 
+/// The permissions of a file that holds a secret: only the user may read it.
+/// `None` where permissions work otherwise and the folder decides.
+pub(crate) fn private() -> Option<Permissions> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 /// Take an exclusive lock on `lock`, retrying briefly. A child process being
 /// spawned by this process can hold a copy of a just-released lock descriptor
 /// until it execs (on macOS even through posix_spawn); a short retry avoids

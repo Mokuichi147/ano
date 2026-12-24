@@ -309,7 +309,7 @@ struct Change {
 }
 
 /// A git working tree.
-struct Git {
+pub(super) struct Git {
     dir: std::path::PathBuf,
     /// An empty directory used as `core.hooksPath`, so no hook runs.
     no_hooks: tempfile::TempDir,
@@ -318,7 +318,7 @@ struct Git {
 impl Git {
     /// The working tree containing `dir`; git commands run in `dir`, so
     /// paths are relative to it.
-    async fn open(dir: &Path) -> Result<Self> {
+    pub(super) async fn open(dir: &Path) -> Result<Self> {
         let git = Self {
             dir: dir.to_path_buf(),
             no_hooks: tempfile::tempdir().context("failed to create a temporary directory")?,
@@ -386,7 +386,7 @@ impl Git {
     }
 
     /// The checked-out branch, or `None` on a detached HEAD.
-    async fn current_branch(&self) -> Result<Option<String>> {
+    pub(super) async fn current_branch(&self) -> Result<Option<String>> {
         let output = self
             .output(&["symbolic-ref", "--quiet", "--short", "HEAD"])
             .await?;
@@ -394,7 +394,7 @@ impl Git {
         Ok((!branch.is_empty()).then_some(branch))
     }
 
-    async fn ref_exists(&self, reference: &str) -> Result<bool> {
+    pub(super) async fn ref_exists(&self, reference: &str) -> Result<bool> {
         Ok(self
             .output(&["rev-parse", "--verify", "--quiet", reference])
             .await?
@@ -402,7 +402,7 @@ impl Git {
             .success())
     }
 
-    async fn branch_exists(&self, branch: &str) -> Result<bool> {
+    pub(super) async fn branch_exists(&self, branch: &str) -> Result<bool> {
         self.ref_exists(&format!("refs/heads/{branch}")).await
     }
 
@@ -604,7 +604,7 @@ impl Git {
             .map(drop)
     }
 
-    async fn run(&self, args: &[&str]) -> Result<String> {
+    pub(super) async fn run(&self, args: &[&str]) -> Result<String> {
         let output = self.output(args).await?;
         if !output.status.success() {
             bail!(
@@ -637,6 +637,8 @@ impl Git {
             .env("GIT_LITERAL_PATHSPECS", "1")
             // Fail instead of waiting for a password nobody is asked for.
             .env("GIT_TERMINAL_PROMPT", "0")
+            // What it says is also read here, so not in the user's language.
+            .env("LANGUAGE", "en")
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true);
         command
