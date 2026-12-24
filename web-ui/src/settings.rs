@@ -2773,9 +2773,10 @@ const MCP_USE: &[&str] = &[
     "disabled_tools",
 ];
 
-/// Take the provider `name` out of `values`, with its models, the choices of
-/// those models in `[agent]`, and its place among the fallbacks of others. A
-/// preset or a run that names it stays, and saving says so.
+/// Take the provider `name` out of `values`, with its models (those that
+/// earlier files register in `[presets]` as well, which the page does not
+/// show), the choices of those models in `[agent]`, and its place among the
+/// fallbacks of others. A run that names it stays, and saving says so.
 fn without_provider(values: &mut Value, name: &str) -> Removed {
     let mut removed = Removed::default();
     let mut left = 0;
@@ -2798,6 +2799,15 @@ fn without_provider(values: &mut Value, name: &str) -> Removed {
                 || model.rsplit_once('@').is_some_and(|(_, own)| own == name);
             if own {
                 models.push(model.clone());
+            }
+            !own
+        });
+    }
+    if let Some(Value::Object(presets)) = values.get_mut("presets") {
+        presets.retain(|preset, entry| {
+            let own = entry["provider"] == name;
+            if own {
+                models.push(preset.clone());
             }
             !own
         });
@@ -3284,6 +3294,23 @@ mod tests {
                 })
             );
         }
+        // Those that earlier files register as presets are its models too.
+        let mut values = json!({
+            "providers": {"api": {}, "lan": {}},
+            "presets": {"p": {"provider": "lan", "model": "m"}, "q": {"provider": "api"}},
+            "agent": {"model": "q", "roles": {"approval": "p"}},
+        });
+        let removed = without_provider(&mut values, "lan");
+        assert_eq!((removed.models, removed.agent), (1, false));
+        assert_eq!(removed.roles, ["approval"]);
+        assert_eq!(
+            values,
+            json!({
+                "providers": {"api": {}},
+                "presets": {"q": {"provider": "api"}},
+                "agent": {"model": "q", "roles": {}},
+            })
+        );
         // What runs elsewhere stays, until there is no provider left.
         let mut values = json!({"providers": {"api": {}, "lan": {}}, "models": {"c": {"provider": "lan"}}, "agent": {"model": "c"}});
         assert_eq!(without_provider(&mut values, "api"), Removed::default());
