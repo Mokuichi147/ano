@@ -365,12 +365,19 @@ async fn share_with(
         })
         .await?;
     }
+    let keys_in_urls = on_files(state, |files| {
+        shared::with_key_in_url(&files.state.config_path)
+    })
+    .await
+    .map_err(failed(StatusCode::INTERNAL_SERVER_ERROR))?;
     Ok(Some(json!({
         "status": "shared",
         // This device's file changed, which takes a restart.
         "changed_here": changed,
         "restarts_there": *restarts,
         "unset_there": there.unset,
+        "keys_in_urls": keys_in_urls,
+        "own_there": shared::own_there(&now.shared, &there.shared),
     })))
 }
 

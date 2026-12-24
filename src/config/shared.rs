@@ -5,7 +5,8 @@
 //! others. What they share is taken from it as [`Shared`]: one item for each
 //! key, but for those that [`schema`](super::schema) marks as the device's
 //! own, and for what only works on that device ([`Shared::held`]): a provider
-//! on `localhost`, an MCP server it starts, and what refers to them.
+//! on `localhost`, an MCP server it starts, and what refers to them. The same
+//! goes for one with a key written in its URL, as keys are not sent.
 //!
 //! [`merge`] compares both devices with what each had when they last agreed,
 //! so a change on either reaches the other, and so does something taken away.
@@ -217,6 +218,128 @@ fn is_here(url: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
 }
 
+/// Whether a key is written in `url` itself: a login, a parameter called like
+/// one, or what looks like one. A URL wrongly taken for one stays on its
+/// device, which the page says.
+fn has_key(url: &str) -> bool {
+    let url = url.trim();
+    if url.is_empty() {
+        return false;
+    }
+    // A variable may be the start of the URL.
+    let parsed = if url.contains("://") {
+        reqwest::Url::parse(url)
+    } else {
+        reqwest::Url::parse(&format!("http://host/{}", url.trim_start_matches('/')))
+    };
+    // Better kept than sent when there is no telling.
+    let Ok(url) = parsed else {
+        return true;
+    };
+    // The password is what is secret, but a token may be the user's name.
+    written(url.password().unwrap_or(url.username()))
+        || url.query_pairs().any(|(name, value)| {
+            let is_key = names_key(&name) && !matches!(&*value, "true" | "false");
+            written(&value) && (is_key || looks_like_key(&value))
+        })
+        || url
+            .path_segments()
+            .into_iter()
+            .flatten()
+            .any(looks_like_key)
+}
+
+/// [`has_key`] for the URL of an MCP server, which may have variables for
+/// keys. (That of a provider is used as it is.)
+fn has_key_unnamed(url: &str) -> bool {
+    has_key(&expand_environment_variables(url, |_| Some(NAMED.into())).unwrap_or_default())
+}
+
+/// What stands for the value of a variable: also a port, and no key.
+const NAMED: &str = "00000";
+
+/// Whether `text` is more than the values of variables.
+fn written(text: &str) -> bool {
+    text.replace(NAMED, "").contains(char::is_alphanumeric)
+}
+
+/// Whether the parameter `name` is for a key: `apiKey` and `access_token`,
+/// but not `max_tokens` or `author`.
+fn names_key(name: &str) -> bool {
+    let mut words = String::new();
+    let mut lower = false;
+    for c in name.chars() {
+        if c.is_uppercase() && lower {
+            words.push(' ');
+        }
+        lower = c.is_lowercase();
+        words.extend(c.to_lowercase());
+    }
+    words.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        [
+            "key",
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "pass",
+            "pwd",
+            "auth",
+            "authorization",
+            "sig",
+            "signature",
+            "credential",
+            "credentials",
+        ]
+        .iter()
+        .any(|end| word.ends_with(end))
+    })
+}
+
+/// Whether `text` is as only a generated key is: too long and mixed for a
+/// word or a date. An ID may be too.
+fn looks_like_key(text: &str) -> bool {
+    let count = |part: &str, of: fn(&char) -> bool| part.chars().filter(of).count();
+    let digits = |part: &str| count(part, char::is_ascii_digit);
+    let lower = |part: &str| count(part, char::is_ascii_lowercase);
+    let upper = |part: &str| count(part, char::is_ascii_uppercase);
+    let mixed = |part: &str| {
+        let len = part.len();
+        (len >= 16 && digits(part) > 0 && digits(part) < len)
+            // `getUserInformation` has fewer capitals.
+            || (len >= 20 && lower(part) > 0 && upper(part) * 4 >= len)
+    };
+    let hex = text.replace('-', "");
+    text.split(|c: char| !c.is_ascii_alphanumeric()).any(mixed)
+        || (text.len() >= 20 && digits(text) > 0 && lower(text) > 0 && upper(text) > 0)
+        || (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// The providers and MCP servers of the config at `path` that stay on this
+/// device for the key in their URL, as the page calls them.
+pub fn with_key_in_url(path: &Path) -> Result<Vec<String>> {
+    let values = read_settings(path)?.values;
+    let providers = table(&values, "providers")
+        .filter(|(_, provider)| provider["base_url"].as_str().is_some_and(has_key))
+        .map(|(name, _)| key(&["providers", name]));
+    let servers = servers(&values)
+        .filter(|(_, server)| server["url"].as_str().is_some_and(has_key_unnamed))
+        .map(|(label, _)| key(&["mcp_servers", label]));
+    Ok(providers.chain(servers).map(|key| describe(&key)).collect())
+}
+
+/// The providers and MCP servers that `here` would share and `there` keeps
+/// one of its own by the name of, as the page calls them.
+pub fn own_there(here: &Shared, there: &Shared) -> Vec<String> {
+    let entries = there.held.iter().filter(|held| {
+        matches!(split(held).as_slice(), [table, _] if table == "providers" || table == "mcp_servers")
+    });
+    entries
+        .filter(|held| here.items.contains_key(*held))
+        .map(|held| describe(held))
+        .collect()
+}
+
 /// The provider that `entry` of `[models]` or `[presets]` named `name` is on.
 fn provider_of<'a>(values: &Value, name: &'a str, entry: &'a Value) -> Option<&'a str> {
     model_key(name)
@@ -225,14 +348,14 @@ fn provider_of<'a>(values: &Value, name: &'a str, entry: &'a Value) -> Option<&'
         .or_else(|| entry["provider"].as_str())
 }
 
-/// What only works on the device of `values`.
+/// What only works on the device of `values`, or has a key in its URL.
 fn held_in(values: &Value) -> BTreeSet<String> {
     let mut held = BTreeSet::new();
     // Where one without a URL is.
     let usual = std::env::var("OPENAI_BASE_URL").ok();
     for (name, provider) in table(values, "providers") {
-        let url = provider["base_url"].as_str().or(usual.as_deref());
-        if url.is_some_and(is_here) {
+        let own = provider["base_url"].as_str();
+        if own.or(usual.as_deref()).is_some_and(is_here) || own.is_some_and(has_key) {
             held.insert(key(&["providers", name]));
         }
     }
@@ -270,7 +393,9 @@ fn held_in(values: &Value) -> BTreeSet<String> {
     }
     held.extend(more);
     for (label, server) in servers(values) {
-        if server["command"].is_string() || server["url"].as_str().is_some_and(is_here) {
+        let url = server["url"].as_str();
+        let only_here = |url| is_here(url) || has_key_unnamed(url);
+        if server["command"].is_string() || url.is_some_and(only_here) {
             held.insert(key(&["mcp_servers", label]));
         }
     }
@@ -850,6 +975,75 @@ enabled = true
         for own in ["/agent/approval_mode", "/history/enabled"] {
             assert!(!mac.items.contains_key(own), "{own}");
         }
+    }
+
+    #[test]
+    fn a_key_written_in_a_url_is_told() {
+        for url in [
+            "https://mcp.example.com/mcp/?exampleApiKey=abc",
+            "https://mcp.example.com/mcp?access_token=x1",
+            "https://user:word@example.com/v1",
+            "https://ghp1234@example.com/v1",
+            "https://example.com/s/0a1b2c3d4e5f60718293/mcp",
+            "https://example.com/s/123e4567-e89b-12d3-a456-426614174000/mcp",
+            "https://example.com/mcp?id=0a1b2c3d4e5f60718293",
+            "https://example.com/s/aB3dE-fG7hI_jK9lM-nO2pQ/mcp",
+            "https://example.com/s/QwErTyUiOpAsDfGhJkLzXcVb/mcp",
+            "https://user:word@example.com:${PORT}/mcp",
+            "https://user:word@example.com:port/mcp",
+            "${BASE}/mcp?key=abc",
+        ] {
+            assert!(has_key_unnamed(url), "{url}");
+        }
+        // Only the URL of an MCP server has variables.
+        assert!(has_key("https://example.com/v1?key=$ecret"));
+        for url in [
+            "https://mcp.example.com/mcp",
+            "https://mcp.example.com/mcp/?exampleApiKey=${EXAMPLE_API_KEY}",
+            "https://${USER_NAME}:${PASSWORD}@example.com/v1",
+            "https://alice:${PASSWORD}@example.com:${PORT}/mcp",
+            "https://example.com/mcp?author=me&design=a&max_tokens=100&keyword=b",
+            "https://example.com/getUserInformationFromServer/mcp",
+            "https://example.com/${SECRET}/mcp",
+            "https://example.com/mcp?read_only=true&auth=false&version=2025-06-18",
+            "https://my-long-resource-name.example.com/openai/deployments/gpt-6-astra/v1",
+            "http://192.168.1.10:1234/v1",
+            "${URL}",
+            "",
+        ] {
+            assert!(!has_key_unnamed(url), "{url}");
+        }
+    }
+
+    /// Also where both devices had the URL already.
+    #[test]
+    fn a_url_with_a_key_stays_on_its_device() {
+        let here = "[[mcp_servers]]\nlabel = 'web'\nurl = 'https://example.com/mcp?apiKey=abc'\n[providers.far]\nbase_url = 'https://example.com/v1?token=abc'\n[models.m]\nprovider = 'far'\n";
+        let mut pair = Pair::new(here, "[agent]\nmax_tool_rounds = 9\n");
+        assert_eq!(pair.sync(None).unwrap(), (true, false));
+        let there = std::fs::read_to_string(pair.path("there")).unwrap();
+        assert!(!there.contains("abc") && !there.contains("web"), "{there}");
+        assert_eq!(
+            with_key_in_url(&pair.path("here")).unwrap(),
+            ["接続先「far」", "MCP サーバー「web」"]
+        );
+
+        let named =
+            "[[mcp_servers]]\nlabel = 'web'\nurl = 'https://example.com/mcp?apiKey=${KEY}'\n";
+        let mut pair = Pair::new(named, named);
+        assert_eq!(pair.sync(None).unwrap(), (false, false));
+        pair.change("here", "${KEY}", "abc");
+        assert_eq!(pair.sync(None).unwrap(), (false, false));
+        assert_eq!(std::fs::read_to_string(pair.path("there")).unwrap(), named);
+        // Named on one again, the other still has its own.
+        pair.change("there", "${KEY}", "abc");
+        pair.change("here", "abc", "${KEY}");
+        assert_eq!(pair.sync(None).unwrap(), (false, false));
+        let read = |side| read_shared(&pair.path(side)).unwrap();
+        assert_eq!(
+            own_there(&read("here"), &read("there")),
+            ["MCP サーバー「web」"]
+        );
     }
 
     #[test]

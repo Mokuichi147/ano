@@ -138,9 +138,13 @@ pub enum Sharing {
     Unknown,
     /// Being brought to agree.
     Asking,
-    /// The same, but for the variables with keys and tokens not set there.
+    /// The same, but for the variables with keys and tokens not set there,
+    /// for what is not sent there for the key in its URL, and for what that
+    /// device has its own of.
     Done {
         unset: Vec<String>,
+        keys_in_urls: Vec<String>,
+        own_there: Vec<String>,
     },
     /// Different in these, and the user has yet to say which count.
     Differ(Vec<String>),
@@ -166,6 +170,8 @@ impl Sharing {
         match answer["status"].as_str() {
             Some("shared") => Self::Done {
                 unset: names("unset_there"),
+                keys_in_urls: names("keys_in_urls"),
+                own_there: names("own_there"),
             },
             Some("differ") => Self::Differ(names("differ")),
             Some("off") => Self::Off,
@@ -379,9 +385,27 @@ impl Panel {
             Sharing::Failed(error) => {
                 shown.append(&note(&self.app, error, TextColor::Danger)?);
             }
-            Sharing::Done { unset } if !unset.is_empty() => {
-                let text = format!("{} に無いキー: {}", place.name(), some_of(unset));
-                shown.append(&note(&self.app, &text, TextColor::Warning)?);
+            Sharing::Done {
+                unset,
+                keys_in_urls,
+                own_there,
+            } => {
+                if !unset.is_empty() {
+                    let text = format!("{} に無いキー: {}", place.name(), some_of(unset));
+                    shown.append(&note(&self.app, &text, TextColor::Warning)?);
+                }
+                if !keys_in_urls.is_empty() {
+                    let text = format!("URL にキーがあるので送りません: {}", some_of(keys_in_urls));
+                    shown.append(&note(&self.app, &text, TextColor::Secondary)?);
+                }
+                if !own_there.is_empty() {
+                    let text = format!(
+                        "{} だけの設定なので変えません: {}",
+                        place.name(),
+                        some_of(own_there)
+                    );
+                    shown.append(&note(&self.app, &text, TextColor::Secondary)?);
+                }
             }
             Sharing::Differ(names) => {
                 let text = format!("設定が違います: {}", some_of(names));
@@ -691,9 +715,13 @@ mod tests {
     fn what_a_device_answers_about_its_settings_is_told() {
         let of = |answer: Value| Sharing::of(&Ok(answer), "Mac");
         assert_eq!(
-            of(json!({"status": "shared", "unset_there": ["KEY"]})),
+            of(
+                json!({"status": "shared", "unset_there": ["KEY"], "keys_in_urls": ["MCP サーバー「web」"]})
+            ),
             Sharing::Done {
-                unset: vec!["KEY".into()]
+                unset: vec!["KEY".into()],
+                keys_in_urls: vec!["MCP サーバー「web」".into()],
+                own_there: vec![],
             }
         );
         assert_eq!(

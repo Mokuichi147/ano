@@ -57,6 +57,24 @@ async fn restarted(server: &Server) {
 }
 
 #[tokio::test]
+async fn a_key_in_a_url_is_not_sent_and_the_page_is_told() {
+    let mac = start(LAN, "Mira").await;
+    let phone = start(
+        "[[mcp_servers]]\nlabel = 'web'\nurl = 'https://example.com/mcp?apiKey=abc'\n",
+        "Mira",
+    )
+    .await;
+    let (_, device) = register(&phone, &mac.url).await;
+    let id = device["id"].as_str().unwrap();
+    let (_, done) = share(&phone, id, json!({})).await;
+    assert_eq!(done["status"], "shared", "{done}");
+    assert_eq!(done["keys_in_urls"], json!(["MCP サーバー「web」"]));
+    assert!(!file(&mac).contains("mcp_servers"), "{}", file(&mac));
+    let (_, read) = get(&phone, "/api/shared-settings").await;
+    assert!(!read.to_string().contains("apiKey"), "{read}");
+}
+
+#[tokio::test]
 async fn both_devices_get_what_either_has() {
     let mac = start(LAN, "Mira").await;
     let phone = start("[agent]\nmax_tool_rounds = 9\n", "Mira").await;
