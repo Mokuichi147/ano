@@ -536,9 +536,10 @@ pub fn read_settings(path: &Path) -> Result<SettingsFile> {
 /// Make the config file at `path` set what `values` sets (in the shape
 /// [`read_settings`] returns) among the keys of [`super::schema::SCHEMA`].
 /// Only the keys that differ are written, so the rest of the file, its
-/// comments included, stays as it is. Refused with [`SettingsConflict`] when
-/// the file is no longer the one of `revision`, and like the other edits,
-/// when the result would not be a valid config.
+/// comments included, stays as it is, but for the `[presets]` that `values`
+/// takes away together with their provider. Refused with [`SettingsConflict`]
+/// when the file is no longer the one of `revision`, and like the other
+/// edits, when the result would not be a valid config.
 pub fn save_settings(path: &Path, revision_read: &str, values: &serde_json::Value) -> Result<()> {
     edit_config_text(path, true, |text| {
         let current = std::fs::metadata(path).is_ok().then_some(text);
@@ -549,10 +550,22 @@ pub fn save_settings(path: &Path, revision_read: &str, values: &serde_json::Valu
     })
 }
 
+/// The presets of the file's `old` settings without those that `values`
+/// leaves out along with their provider.
+fn left_presets(old: &serde_json::Value, values: &serde_json::Value) -> serde_json::Value {
+    let mut presets = old["presets"].as_object().cloned().unwrap_or_default();
+    presets.retain(|name, preset| {
+        let gone = preset["provider"].as_str().is_some_and(|provider| {
+            old["providers"].get(provider).is_some() && values["providers"].get(provider).is_none()
+        });
+        !gone || values["presets"].get(name).is_some()
+    });
+    presets.into()
+}
+
 /// The file `text` with what the user's devices share as in `values`.
 fn shared_text(text: &str, values: &serde_json::Value) -> Result<String> {
-    let presets = std::slice::from_ref(&super::schema::PRESETS);
-    let updated = with_tables(text, values, &[super::schema::SCHEMA, presets])?;
+    let updated = with_tables(text, values)?;
     AppConfig::parse(&updated)?;
     Ok(updated)
 }
@@ -650,20 +663,21 @@ enum Segment {
 type Change = (Vec<Segment>, Option<serde_json::Value>);
 
 pub(super) fn with_settings(text: &str, values: &serde_json::Value) -> Result<String> {
-    with_tables(text, values, &[super::schema::SCHEMA])
+    let mut values = values.clone();
+    if values.is_object() {
+        values["presets"] = left_presets(&settings_values(text)?, &values);
+    }
+    with_tables(text, &values)
 }
 
-/// [`with_settings`] for the keys of all of `schemas`.
-fn with_tables(
-    text: &str,
-    values: &serde_json::Value,
-    schemas: &[&[super::schema::Field]],
-) -> Result<String> {
+/// [`with_settings`], with `[presets]` set to what `values` has as well.
+fn with_tables(text: &str, values: &serde_json::Value) -> Result<String> {
     // Saving writes the file as it is spelled now.
     let text = &super::migrate::settle_text(text)?;
     let old = settings_values(text)?;
     let mut document: DocumentMut = text.parse().context("failed to parse TOML")?;
-    for fields in schemas {
+    let presets = std::slice::from_ref(&super::schema::PRESETS);
+    for fields in [super::schema::SCHEMA, presets] {
         let mut changes = Vec::new();
         diff_table(
             old.as_object(),

@@ -2020,6 +2020,26 @@ fn a_provider_in_use_is_not_taken_away() {
     with_settings(text, &serde_json::json!({})).unwrap();
 }
 
+/// The page takes the presets of a provider away with it, and leaves the
+/// others as they are written.
+#[test]
+fn a_provider_goes_with_its_presets() {
+    let rest = "[providers.far]\nbase_url = 'http://y/v1'\n# kept\n[presets.other]\nprovider = 'far'\nmodel = 'n'\n";
+    let text = format!(
+        "[providers.lan]\nbase_url = 'http://x/v1'\n[presets.p]\nprovider = 'lan'\nmodel = 'm'\n{rest}"
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, &text).unwrap();
+    let read = super::read_settings(&path).unwrap();
+    let mut values = read.values.clone();
+    values["providers"].as_object_mut().unwrap().remove("lan");
+    values["presets"].as_object_mut().unwrap().remove("p");
+    super::save_settings(&path, &read.revision, &values).unwrap();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved.trim(), rest.trim());
+}
+
 #[test]
 fn the_page_adds_turns_off_and_removes_the_api_provider() {
     use super::edit::with_settings;
