@@ -458,8 +458,8 @@ impl App {
         Ok(scroll)
     }
 
-    /// Start: in the iOS app, with the connection when there is no config
-    /// file yet; in an app whose ano could not start, with why; otherwise
+    /// Start: in the iOS app, with the connection when there is neither a
+    /// config file nor another device yet; in an app whose ano could not start, with why; otherwise
     /// with the session used last.
     async fn start(self: Rc<Self>) {
         #[cfg(not(target_arch = "wasm32"))]
@@ -468,11 +468,16 @@ impl App {
             match settings {
                 #[cfg(target_os = "ios")]
                 Ok(settings) if settings["exists"] == false => {
-                    // The sidebar is the same as later, though nothing in
-                    // it is open.
-                    Rc::clone(&self).refresh_sidebar().await;
-                    crate::device::show_first_run(&self).await;
-                    return;
+                    self.read_devices().await;
+                    // With another device to work on, it goes without a
+                    // connection of its own.
+                    if self.remotes.borrow().is_empty() {
+                        // The sidebar is the same as later, though nothing
+                        // in it is open.
+                        Rc::clone(&self).refresh_sidebar().await;
+                        crate::device::show_first_run(&self).await;
+                        return;
+                    }
                 }
                 Ok(_) => {}
                 Err(error) => {
