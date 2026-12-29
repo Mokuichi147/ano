@@ -13,11 +13,9 @@ crate-type = ["cdylib", "rlib"]
 
 # The UI talks to the server with the browser's fetch and EventSource, or in
 # the apps with the ano that runs inside them, through `Host`.
-# naui's iOS backend, and the speaker icons of the toolbar, are not on
-# crates.io yet: naui comes from its repository at a fixed commit.
 [dependencies]
-naui = { git = "https://github.com/Mokuichi147/naui", rev = "aa6a258eab88120d8f0bced20247011525543700" }
-naui-markdown = { git = "https://github.com/Mokuichi147/naui", rev = "aa6a258eab88120d8f0bced20247011525543700" }
+naui = "0.22.0"
+naui-markdown = "0.22.0"
 # The same parser naui-markdown uses, to find the images in an answer.
 pulldown-cmark = { version = "0.13", default-features = false }
 futures-channel = "0.3"
