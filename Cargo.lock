@@ -2425,8 +2425,9 @@ dependencies = [
 
 [[package]]
 name = "naui"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0340190f3af71614b7d6e29f30d4ac79ed5da5098c87ce7203f56c47612f4e6"
 dependencies = [
  "naui-core",
  "naui-gtk",
@@ -2438,13 +2439,15 @@ dependencies = [
 
 [[package]]
 name = "naui-core"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00fd8c6db7e1018848b589f25d04c5a14391aa67a8aadd39c2c2788d1a456f9a"
 
 [[package]]
 name = "naui-gtk"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8e8a1b067d2580ae1e2d56d4f1a312666a2e73a00b0d7727dc63af2c7d3ea99"
 dependencies = [
  "gtk4",
  "libadwaita",
@@ -2454,8 +2457,9 @@ dependencies = [
 
 [[package]]
 name = "naui-ios"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f631bcfd96d3cfce4f87abee31e3ea6834087031c47484661f2be896afdd4284"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2474,8 +2478,9 @@ dependencies = [
 
 [[package]]
 name = "naui-macos"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4082a7d7223bf1d54e9dfbb552f9d10bd1ea60896ee13bc320813a1d084b5535"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2492,8 +2497,9 @@ dependencies = [
 
 [[package]]
 name = "naui-markdown"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b46585904a22d593ef910b936ec3f11f4fa254d2cb8f3cc401b36313e548a0c"
 dependencies = [
  "naui",
  "pulldown-cmark",
@@ -2502,8 +2508,9 @@ dependencies = [
 
 [[package]]
 name = "naui-web"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3b9ef7b8d694b7ebdc1aa8f826decd5471e24bfee947ab14b76023a743af7fe"
 dependencies = [
  "js-sys",
  "naui-core",
@@ -2513,8 +2520,9 @@ dependencies = [
 
 [[package]]
 name = "naui-windows"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f328a09b1ef31025330fd432254c9d287140842a27884c5a25ba572634abcd2"
 dependencies = [
  "flate2",
  "naui-core",
@@ -2522,13 +2530,15 @@ dependencies = [
  "windows",
  "windows-collections",
  "windows-core",
+ "windows-future",
  "windows-numerics",
 ]
 
 [[package]]
 name = "naui-winui3"
-version = "0.21.0"
-source = "git+https://github.com/Mokuichi147/naui?rev=aa6a258eab88120d8f0bced20247011525543700#aa6a258eab88120d8f0bced20247011525543700"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a957c63721c7d7195697b2562b6deb7d1194f3d347840a6de17354cb3a87e01"
 dependencies = [
  "windows",
  "windows-collections",
