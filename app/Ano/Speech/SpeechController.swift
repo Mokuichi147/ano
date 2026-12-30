@@ -64,6 +64,13 @@ final class SpeechController {
         }
     }
     var speed: Double { didSet { UserDefaults.standard.set(speed, forKey: "speech.speed") } }
+    /// 元の音に対する大きさ（1 でそのまま、最大 3）。読み上げの途中でもすぐに変わる。
+    var volume: Double {
+        didSet {
+            UserDefaults.standard.set(volume, forKey: "speech.volume")
+            player.volume = volume
+        }
+    }
     /// キャラクターの声。空なら設定の `voice` を使う。設定の値は書き換えず、保存もしない
     /// （起動のたびに画面がキャラクターから渡し直す）。
     var characterVoice = "" {
@@ -107,11 +114,13 @@ final class SpeechController {
         voice = defaults.string(forKey: "speech.voice") ?? VoiceStore.defaultVoiceName
         instructions = defaults.string(forKey: "speech.instructions") ?? ""
         speed = defaults.object(forKey: "speech.speed") as? Double ?? 1
+        volume = defaults.object(forKey: "speech.volume") as? Double ?? 1
         phase = Self.isInstalled ? .idle : .notInstalled
         voicesDirectory = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Voices")
         try? FileManager.default.createDirectory(at: voicesDirectory, withIntermediateDirectories: true)
         refreshVoices()
+        player.volume = volume
         player.finished = { [weak self] in self?.settle() }
         player.failed = { [weak self] in self?.stop() }
         NotificationCenter.default.addObserver(

@@ -4,8 +4,12 @@ import IrodoriServerCore
 /// 合成した音声を、届いた順に続けて鳴らす。
 @MainActor
 final class SpeechPlayer {
-    private let engine = AVAudioEngine()
+    let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
+    /// 元の音より大きくする。大きくしすぎた所は抑えて、音割れを防ぐ。
+    private let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+        componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
+        componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
     private let format = AVAudioFormat(standardFormatWithSampleRate: Double(SpeechFormat.sampleRate), channels: 1)!
     private var queued = 0
     /// 止めるたびに変わる。止める前の再生の終わりを数えないために使う。
@@ -17,10 +21,23 @@ final class SpeechPlayer {
 
     var isPlaying: Bool { queued > 0 }
     var isOpen: Bool { engine.isRunning }
+    /// 元の音に対する大きさ（1 でそのまま、最大 3）。鳴らしている途中でも変わる。
+    var volume = 1.0 {
+        didSet {
+            // ミキサーは 1 より大きくできないので、その分はリミッターの手前で上げる。
+            engine.mainMixerNode.outputVolume = Float(min(volume, 1))
+            AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_PreGain, kAudioUnitScope_Global, 0,
+                                  Float(20 * log10(max(volume, 1))), 0)
+        }
+    }
 
     init() {
         engine.attach(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.attach(limiter)
+        engine.connect(node, to: limiter, format: format)
+        engine.connect(limiter, to: engine.mainMixerNode, format: format)
+        // 既定の 12 ミリ秒では必要以上に下げて、音量を上げると声がかえって小さくなることがある。
+        AudioUnitSetParameter(limiter.audioUnit, kLimiterParam_AttackTime, kAudioUnitScope_Global, 0, 0.001, 0)
         NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in

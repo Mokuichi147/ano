@@ -40,6 +40,7 @@ final class NativeBridge {
             if let voice = call["voice"] as? String { speech.voice = voice }
             if let instructions = call["instructions"] as? String { speech.instructions = instructions }
             if let speed = call["speed"] as? Double { speech.speed = speed }
+            if let volume = call["volume"] as? Double { speech.volume = volume }
         case "speech.character":
             speech.characterVoice = call["voice"] as? String ?? ""
         case "speech.prepare":
@@ -136,6 +137,7 @@ final class NativeBridge {
             "character_voice": speech.characterVoice,
             "instructions": speech.instructions,
             "speed": speech.speed,
+            "volume": speech.volume,
             "voices": speech.voices.map { ["name": $0.name, "description": $0.description] },
         ]
         switch speech.phase {
