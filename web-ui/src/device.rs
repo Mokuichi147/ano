@@ -593,6 +593,8 @@ struct Speech {
     instructions: TextInput,
     speed: Slider,
     speed_label: Label,
+    volume: Slider,
+    volume_label: Label,
     try_out: Button,
     speaking: Cell<bool>,
     /// The state as last shown, so a change made here is not sent back.
@@ -653,6 +655,14 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
     speed.set_sizing(Sizing::fill_width());
     section.append(&speed_label);
     section.append(&speed);
+    let volume_label = ui.label("")?;
+    let volume = ui.slider(0.0, 3.0)?;
+    volume.set_sizing(Sizing::fill_width());
+    volume.set_tooltip(Some(
+        "100% が元の大きさです。読み上げの途中でも変えられます",
+    ));
+    section.append(&volume_label);
+    section.append(&volume);
     let try_out = ui.button("試しに読み上げる")?;
     section.append(&try_out);
 
@@ -668,6 +678,8 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
         instructions: instructions.clone(),
         speed: speed.clone(),
         speed_label,
+        volume: volume.clone(),
+        volume_label,
         try_out: try_out.clone(),
         speaking: Cell::new(false),
         updating: Cell::new(false),
@@ -721,6 +733,15 @@ pub fn speech(app: &Rc<App>) -> naui::Result<Stack> {
             let value = (value * 10.0).round() / 10.0;
             this.speed_label.set_text(&format!("速さ {value:.1}"));
             this.set(json!({"speed": value}));
+        }
+    });
+    volume.on_change({
+        let this = Rc::clone(&this);
+        move |value| {
+            // In steps of 10%, as the Swift side keeps it.
+            let value = (value * 10.0).round() / 10.0;
+            this.volume_label.set_text(&volume_text(value));
+            this.set(json!({"volume": value}));
         }
     });
     try_out.on_click({
@@ -807,6 +828,9 @@ impl Speech {
         let speed = state["speed"].as_f64().unwrap_or(1.0);
         self.speed.set_value(speed);
         self.speed_label.set_text(&format!("速さ {speed:.1}"));
+        let volume = state["volume"].as_f64().unwrap_or(1.0);
+        self.volume.set_value(volume);
+        self.volume_label.set_text(&volume_text(volume));
         let speaking = state["speaking"] == true;
         self.speaking.set(speaking);
         self.try_out.set_text(if speaking {
@@ -818,6 +842,10 @@ impl Speech {
             .set_enabled(speaking || phase != "notInstalled");
         self.updating.set(false);
     }
+}
+
+fn volume_text(volume: f64) -> String {
+    format!("音量 {:.0}%", volume * 100.0)
 }
 
 /// The voices of `state` (from `speech.state`) as names and labels for a
