@@ -52,6 +52,11 @@ impl McpToolStore {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn nowhere() -> Self {
+        Self { directory: None }
+    }
+
     /// The name tells the server by what decides which one is reached and as
     /// whom, so that a label pointed at another server, or a server given
     /// another token, never offers the previous one's tools. Only a digest
@@ -94,12 +99,14 @@ impl McpToolStore {
         Some(saved.tools)
     }
 
-    pub fn save(&self, server: &McpServerConfig, tools: &[McpTool]) -> Result<()> {
+    /// Save the `tools` that `server` offers. Returns whether they are kept:
+    /// not so without a place to keep them.
+    pub fn save(&self, server: &McpServerConfig, tools: &[McpTool]) -> Result<bool> {
         let Some(path) = self.path(server) else {
-            return Ok(());
+            return Ok(false);
         };
         if self.load(server).as_deref() == Some(tools) {
-            return Ok(());
+            return Ok(true);
         }
         let directory = path.parent().context("file has no parent directory")?;
         std::fs::create_dir_all(directory)
@@ -109,7 +116,7 @@ impl McpToolStore {
         };
         atomic_write(&path, &serde_json::to_vec_pretty(&saved)?, None)?;
         remove_old(directory);
-        Ok(())
+        Ok(true)
     }
 
     /// Forget the tools of `server`, so that it is asked again.
