@@ -41,8 +41,8 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     process::Stdio,
-    sync::Arc,
-    time::Duration,
+    sync::{Arc, Mutex as StdMutex, MutexGuard},
+    time::{Duration, Instant},
 };
 use tokio::{
     process::Command,
@@ -106,11 +106,15 @@ fn client_config() -> ClientConfig {
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a server that could not tell its tools is left alone.
+const ASK_AGAIN_AFTER: Duration = Duration::from_secs(60);
 
 /// Shared connections to the directly connected MCP servers in a config.
 ///
 /// A server is connected when one of its tools is first called, or at the
-/// start of a run when its tools are not known yet. A connection whose
+/// start of a run when its tools are not known yet. When that fails, the runs
+/// that follow do not wait for the server again: it is asked once in a while
+/// beside them, until it tells its tools. A connection whose
 /// transport has closed (for example, a crashed stdio process) is replaced
 /// at the next call. Servers with `reuse_connection = false` get a
 /// connection of its own for every run that calls them instead.
@@ -118,12 +122,35 @@ pub struct McpPool {
     configs: Vec<McpServerConfig>,
     /// One slot per entry in `configs`.
     slots: Vec<Arc<Mutex<Slot>>>,
+    /// One per entry in `configs`, also for servers whose connections are
+    /// not shared.
+    offers: Vec<Arc<StdMutex<Offer>>>,
     oauth: OAuthStore,
     tool_store: McpToolStore,
     shutdown_signal: watch::Sender<bool>,
 }
 
-/// What is held of one server between calls.
+/// What is known of the tools of one server, beside what is saved.
+#[derive(Default)]
+struct Offer {
+    /// Whether the server told its tools since ano started.
+    asked: bool,
+    /// The tools it offers, when they could not be saved.
+    unsaved: Option<Vec<McpTool>>,
+    /// The question under way. Runs that start together wait for the same
+    /// one, and it goes on when they are stopped.
+    asking: Option<Attempt>,
+    /// Why the last question failed.
+    failure: Option<Failure>,
+}
+
+#[derive(Clone)]
+struct Failure {
+    error: String,
+    ask_again_at: Instant,
+}
+
+/// The connection to one server.
 #[derive(Default)]
 struct Slot {
     client: Option<Arc<McpClient>>,
@@ -133,13 +160,20 @@ struct Slot {
     attempt: Option<Attempt>,
     /// Whether the tools were asked for over `client`.
     listing: Listing,
-    /// Whether they were asked for since ano started.
-    asked: bool,
-    /// The tools the server offers, when they could not be saved.
-    unsaved: Option<Vec<McpTool>>,
 }
 
 type Attempt = Shared<BoxFuture<'static, std::result::Result<(), String>>>;
+
+/// Do `work` in a task of its own, for everyone who waits for the result.
+fn attempt(work: impl Future<Output = Result<()>> + Send + 'static) -> Attempt {
+    tokio::spawn(work)
+        .map(|done| match done {
+            Ok(result) => result.map_err(|error| format!("{error:#}")),
+            Err(error) => Err(error.to_string()),
+        })
+        .boxed()
+        .shared()
+}
 
 #[derive(Default, PartialEq)]
 enum Listing {
@@ -155,10 +189,12 @@ impl McpPool {
     pub fn new(mut configs: Vec<McpServerConfig>) -> Self {
         configs.retain(|config| config.enabled);
         let slots = configs.iter().map(|_| Default::default()).collect();
+        let offers = configs.iter().map(|_| Default::default()).collect();
         let (shutdown_signal, _) = watch::channel(false);
         Self {
             configs,
             slots,
+            offers,
             oauth: OAuthStore::default_location(),
             tool_store: McpToolStore::default_location(),
             shutdown_signal,
@@ -293,6 +329,7 @@ impl McpPool {
             oauth: self.oauth.clone(),
             tool_store: self.tool_store.clone(),
             shutdown: self.shutdown_signal.subscribe(),
+            offer: Arc::clone(&self.offers[index]),
             slot: if config.reuse_connection {
                 Arc::clone(&self.slots[index])
             } else {
@@ -324,6 +361,8 @@ struct Connector {
     oauth: OAuthStore,
     tool_store: McpToolStore,
     shutdown: watch::Receiver<bool>,
+    /// The pool's.
+    offer: Arc<StdMutex<Offer>>,
     /// The pool's, or the run's own with `reuse_connection = false`.
     slot: Arc<Mutex<Slot>>,
 }
@@ -345,44 +384,112 @@ impl Connector {
         }
     }
 
+    fn offer(&self) -> MutexGuard<'_, Offer> {
+        self.offer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The tools the server told last, and whether it told them since ano
+    /// started.
+    fn known_tools(&self) -> (Option<Vec<McpTool>>, bool) {
+        let (unsaved, asked) = {
+            let offer = self.offer();
+            (offer.unsaved.clone(), offer.asked)
+        };
+        (
+            unsaved.or_else(|| self.tool_store.load(&self.config)),
+            asked,
+        )
+    }
+
     /// Every tool the server offers: as it said last, or asked now when that
     /// is not known.
     async fn offered_tools(&self) -> Result<Vec<McpTool>> {
         check_ready(&self.config, &self.oauth)?;
-        let (known, asked) = {
-            let slot = self.slot.lock().await;
-            let known = slot.unsaved.clone();
-            (
-                known.or_else(|| self.tool_store.load(&self.config)),
-                slot.asked,
-            )
-        };
-        if let Some(tools) = known {
-            // Without a tool to call the server would never be asked again,
-            // and one the config names may have been added since.
-            let named = self.config.allowed_tools.iter().flatten();
-            let complete = !tools.is_empty()
-                && named
-                    .into_iter()
-                    .all(|name| tools.iter().any(|tool| tool.name == *name));
-            if complete || asked {
-                return Ok(tools);
-            }
+        let (known, asked) = self.known_tools();
+        // Without a tool to call the server would never be asked again, and
+        // one the config names may have been added since.
+        let complete = known.as_ref().is_some_and(|tools| {
+            let mut named = self.config.allowed_tools.iter().flatten();
+            !tools.is_empty() && named.all(|name| tools.iter().any(|tool| tool.name == *name))
+        });
+        if let Some(tools) = known.filter(|_| complete || asked) {
+            return Ok(tools);
         }
+        let error = match self.ask() {
+            Ok(asking) => asking.await.err(),
+            Err(error) => Some(error),
+        };
+        match (self.known_tools().0, error) {
+            (Some(tools), None) => Ok(tools),
+            // Calling one of them tells why, if the server is still away.
+            (Some(tools), Some(_))
+                if tools
+                    .iter()
+                    .any(|tool| self.config.is_tool_enabled(&tool.name)) =>
+            {
+                Ok(tools)
+            }
+            (_, Some(error)) => Err(anyhow::anyhow!(error)),
+            (None, None) => anyhow::bail!("the saved tools of the server were lost"),
+        }
+    }
+
+    /// Ask the server for its tools: the question to wait for, or why the
+    /// last one failed. The server is then asked again without anyone
+    /// waiting, unless that was only just.
+    fn ask(&self) -> std::result::Result<Attempt, String> {
+        let mut offer = self.offer();
+        let failure = offer.failure.clone();
+        let asking = match (offer.asking.clone(), &failure) {
+            (Some(asking), _) => asking,
+            (None, Some(failure)) if Instant::now() < failure.ask_again_at => {
+                return Err(failure.error.clone());
+            }
+            (None, _) => {
+                let connector = self.clone();
+                let asking = attempt(async move {
+                    let asked = connector.until_shutdown(connector.fetch()).await;
+                    let mut offer = connector.offer();
+                    offer.asking = None;
+                    if let Err(error) = &asked {
+                        offer.failure = Some(Failure {
+                            error: format!("{error:#}"),
+                            ask_again_at: Instant::now() + ASK_AGAIN_AFTER,
+                        });
+                    }
+                    asked
+                });
+                offer.asking.insert(asking).clone()
+            }
+        };
+        match failure {
+            Some(failure) => Err(failure.error),
+            None => Ok(asking),
+        }
+    }
+
+    /// Connect to the server for its tools, and keep them.
+    async fn fetch(&self) -> Result<()> {
         let client = self.client().await?;
         let fetching = fetch_tools(client.peer(), &self.config);
         let tools = within(CONNECTION_TIMEOUT, &self.config, fetching).await?;
-        self.keep_tools(&client, tools.clone()).await;
-        Ok(tools)
+        self.keep_tools(&client, tools).await;
+        Ok(())
     }
 
     /// Keep `tools`, which the server offers over `client`, for the runs
     /// that follow.
     async fn keep_tools(&self, client: &Arc<McpClient>, tools: Vec<McpTool>) {
         let saved = save_tools(&self.tool_store, &self.config, &tools);
+        {
+            let mut offer = self.offer();
+            offer.asked = true;
+            offer.unsaved = (!saved).then_some(tools);
+            offer.failure = None;
+        }
         let mut slot = self.slot.lock().await;
-        slot.asked = true;
-        slot.unsaved = (!saved).then_some(tools);
         if slot
             .client
             .as_ref()
@@ -408,7 +515,12 @@ impl Connector {
             }
             match &slot.attempt {
                 Some(attempt) if attempt.peek().is_none() => attempt.clone(),
-                _ => slot.attempt.insert(self.attempt()).clone(),
+                _ => {
+                    let connector = self.clone();
+                    let connecting =
+                        attempt(async move { connector.until_shutdown(connector.connect()).await });
+                    slot.attempt.insert(connecting).clone()
+                }
             }
         };
         attempt.await.map_err(|error| anyhow::anyhow!(error))?;
@@ -416,19 +528,6 @@ impl Connector {
         slot.client
             .clone()
             .context("the connection was closed as it was made")
-    }
-
-    /// Start to connect, into the slot.
-    fn attempt(&self) -> Attempt {
-        let connector = self.clone();
-        let connecting = tokio::spawn(async move {
-            let connected = connector.until_shutdown(connector.connect()).await;
-            connected.map_err(|error| format!("{error:#}"))
-        });
-        connecting
-            .map(|connected| connected.unwrap_or_else(|error| Err(error.to_string())))
-            .boxed()
-            .shared()
     }
 
     async fn connect(&self) -> Result<()> {
@@ -528,7 +627,7 @@ async fn fetch_tools(peer: &Peer<RoleClient>, config: &McpServerConfig) -> Resul
 /// so a failure is no more than a warning.
 fn save_tools(store: &McpToolStore, config: &McpServerConfig, tools: &[McpTool]) -> bool {
     match store.save(config, tools) {
-        Ok(()) => true,
+        Ok(saved) => saved,
         Err(error) => {
             eprintln!(
                 "warning: failed to save the tools of MCP server '{}': {error:#}",
@@ -846,7 +945,14 @@ mod tests {
             mcp_tools::{McpTool, McpToolStore},
         },
     };
-    use std::{collections::HashSet, sync::Arc, time::Duration};
+    use std::{
+        collections::HashSet,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        time::{Duration, Instant},
+    };
     use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
     fn stdio_server(label: &str) -> McpServerConfig {
@@ -1033,6 +1139,8 @@ mod tests {
         url: String,
         offered: Arc<std::sync::Mutex<Vec<&'static str>>>,
         seen: Arc<std::sync::Mutex<Vec<String>>>,
+        /// Whether it refuses every request.
+        refuses: Arc<AtomicBool>,
         task: JoinHandle<()>,
     }
 
@@ -1042,11 +1150,16 @@ mod tests {
             use serde_json::{json, Value};
             let offered = Arc::new(std::sync::Mutex::new(offered.to_vec()));
             let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let refuses = Arc::new(AtomicBool::new(false));
             let handle = {
                 let (offered, seen) = (Arc::clone(&offered), Arc::clone(&seen));
+                let refuses = Arc::clone(&refuses);
                 move |Json(body): Json<Value>| async move {
                     let method = body["method"].as_str().unwrap_or_default().to_string();
                     seen.lock().unwrap().push(method.clone());
+                    if refuses.load(Ordering::SeqCst) {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
                     let result = match method.as_str() {
                         "initialize" => json!({
                             "protocolVersion": "2025-11-25",
@@ -1080,6 +1193,7 @@ mod tests {
                 url,
                 offered,
                 seen,
+                refuses,
                 task,
             }
         }
@@ -1233,6 +1347,100 @@ mod tests {
         let pool = McpPool::new(vec![config]).with_tool_store(store);
         let servers = pool.connect_for(&policy).await.unwrap();
         assert_eq!(names(&servers[0]), ["read", "search"]);
+        mock.task.abort();
+    }
+
+    /// Each run would wait for it, although it only fails once more.
+    #[tokio::test]
+    async fn a_server_that_did_not_tell_its_tools_is_not_waited_for_by_every_run() {
+        let mock = CountingServer::start(&["read"]).await;
+        mock.refuses.store(true, Ordering::SeqCst);
+        let saved = tempfile::tempdir().unwrap();
+        let store = McpToolStore::new(saved.path());
+        let policy = UserPolicy::default();
+        let pool = McpPool::new(vec![mock.config()]).with_tool_store(store.clone());
+        for run in 1..=3 {
+            let (servers, failures) = pool.connect_available_for(&policy).await.unwrap();
+            assert!(servers.is_empty());
+            assert_eq!(failures.len(), 1, "run {run}");
+            assert!(!failures[0].error.contains("secret"), "{failures:?}");
+            assert_eq!(mock.count("initialize"), 1, "run {run}");
+        }
+
+        // Updating the list in the settings page is enough to use it.
+        mock.refuses.store(false, Ordering::SeqCst);
+        list_server_tools(&mock.config(), &OAuthStore::default_location(), &store)
+            .await
+            .unwrap();
+        let servers = pool.connect_for(&policy).await.unwrap();
+        assert_eq!(names(&servers[0]), ["read"]);
+        assert_eq!(mock.count("initialize"), 2);
+        mock.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_server_that_failed_is_asked_again_beside_the_runs() {
+        let mock = CountingServer::start(&["read"]).await;
+        mock.refuses.store(true, Ordering::SeqCst);
+        let saved = tempfile::tempdir().unwrap();
+        let policy = UserPolicy::default();
+        let pool =
+            McpPool::new(vec![mock.config()]).with_tool_store(McpToolStore::new(saved.path()));
+        assert!(pool.connect_for(&policy).await.is_err());
+
+        // Whether it fails once more or not, the run that has it asked again
+        // does not wait for the answer.
+        for (asked, refuses) in [(2, true), (3, false)] {
+            mock.refuses.store(refuses, Ordering::SeqCst);
+            pool.offers[0]
+                .lock()
+                .unwrap()
+                .failure
+                .as_mut()
+                .unwrap()
+                .ask_again_at = Instant::now();
+            assert!(pool.connect_for(&policy).await.is_err());
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while pool.offers[0].lock().unwrap().asking.is_some() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(mock.count("initialize"), asked);
+        }
+        let servers = pool.connect_for(&policy).await.unwrap();
+        assert_eq!(names(&servers[0]), ["read"]);
+        assert_eq!(mock.count("initialize"), 3);
+        mock.task.abort();
+    }
+
+    /// What was learned outlives the connection, which is the run's own.
+    #[tokio::test]
+    async fn a_server_not_shared_is_asked_for_its_tools_once() {
+        let mock = CountingServer::start(&[]).await;
+        let saved = tempfile::tempdir().unwrap();
+        let mut config = mock.config();
+        config.reuse_connection = false;
+        let pool = McpPool::new(vec![config]).with_tool_store(McpToolStore::new(saved.path()));
+        for _ in 0..3 {
+            pool.connect_for(&UserPolicy::default()).await.unwrap();
+        }
+        assert_eq!(mock.count("initialize"), 1);
+        mock.task.abort();
+    }
+
+    #[tokio::test]
+    async fn without_a_place_to_save_them_tools_are_asked_for_once() {
+        let mock = CountingServer::start(&["read"]).await;
+        let mut config = mock.config();
+        config.reuse_connection = false;
+        let pool = McpPool::new(vec![config]).with_tool_store(McpToolStore::nowhere());
+        for _ in 0..3 {
+            let servers = pool.connect_for(&UserPolicy::default()).await.unwrap();
+            assert_eq!(names(&servers[0]), ["read"]);
+        }
+        assert_eq!(mock.count("initialize"), 1);
         mock.task.abort();
     }
 
