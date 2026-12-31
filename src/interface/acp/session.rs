@@ -432,6 +432,7 @@ fn editor_server(
                 "cwd": workspace,
             }),
             crate::domain::mcp::GivenValues {
+                by_editor: true,
                 env: stdio
                     .env
                     .iter()
@@ -447,6 +448,7 @@ fn editor_server(
             &http.name,
             json!({"transport": "streamable_http", "url": http.url}),
             crate::domain::mcp::GivenValues {
+                by_editor: true,
                 env: Vec::new(),
                 headers: http
                     .headers

@@ -334,7 +334,7 @@ async fn commands_ask_the_editor_and_follow_the_mode_it_chooses() {
 #[cfg(unix)]
 #[tokio::test]
 async fn variables_of_the_login_shell_reach_the_mcp_settings() {
-    let (endpoint, _) = responses(vec![message("Hi.")]).await;
+    let (endpoint, requests) = responses(vec![message("Hi.")]).await;
     let workspace = tempfile::tempdir().unwrap();
     let workspace = std::fs::canonicalize(workspace.path()).unwrap();
     let shell = workspace.join("login-shell");
@@ -367,10 +367,15 @@ async fn variables_of_the_login_shell_reach_the_mcp_settings() {
     let without = notices(None).await;
     assert!(without.contains("ANO_TEST_MCP_HOST"), "{without}");
     // With the shell's variable, the URL is complete; only the connection
-    // to the server, which does not exist, fails.
+    // to the server, which does not exist, fails. Only the model is told.
     let with = notices(Some(&shell)).await;
-    assert!(with.contains("'probe'"), "{with}");
-    assert!(!with.contains("ANO_TEST_MCP_HOST"), "{with}");
+    assert!(!with.contains("probe"), "{with}");
+    let requests = requests.lock().unwrap();
+    let instructions = requests.last().unwrap()["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("in this run: probe."),
+        "{instructions}"
+    );
 }
 
 /// The approval mode of the command line stays when the editor switches

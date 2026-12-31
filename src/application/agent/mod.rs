@@ -116,14 +116,14 @@ const SUBAGENT_INSTRUCTIONS: &str = "You are a sub-agent. Another agent delegate
 /// Tells the model which MCP servers this run could not connect, so it can
 /// say so instead of searching for their tools. Only the configured labels
 /// are given: the errors can carry text from the server, which does not
-/// belong in the instructions, and the user sees them in the progress.
+/// belong in the instructions, and the user can see them elsewhere.
 fn unavailable_servers_notice(unavailable: &[McpServerFailure]) -> String {
     let servers = unavailable
         .iter()
         .map(|failure| failure.label.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    format!("\n\nThese MCP servers could not be connected and are unavailable in this run: {servers}. If the task needs one of them, tell the user it could not be connected; the reason is shown in ano's progress output.")
+    format!("\n\nThese MCP servers could not be connected and are unavailable in this run: {servers}. If the task needs one of them, tell the user it could not be connected, and that `ano mcp tools <server>` or updating its tool list in ano's settings shows the reason; otherwise do not mention them.")
 }
 
 /// Instructions of the request that summarizes a history for compaction on
@@ -819,8 +819,10 @@ impl Agent {
         let mut previous_response_id: Option<String> = None;
         let events = EventLog::new(self.event_listener.as_ref());
         // Sub-agents share the parent's connections; report failures once.
+        // A server that could not be reached may not be needed: the model
+        // says so when it is.
         if origin.depth == 0 {
-            for failure in &unavailable {
+            for failure in unavailable.iter().filter(|failure| failure.report) {
                 events.push(AgentEvent::McpServerUnavailable {
                     server_label: failure.label.clone(),
                     error: failure.error.clone(),

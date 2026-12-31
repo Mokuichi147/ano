@@ -364,6 +364,11 @@ pub trait DirectMcpServer: Send + Sync {
 pub struct McpServerFailure {
     pub label: String,
     pub error: String,
+    /// Whether to tell the user at once: its settings are to blame, which was
+    /// found without connecting, or the editor gave it, so nothing else shows
+    /// why. Any other that could not be reached for its tools matters only
+    /// to a run that needs it, so only the model is told.
+    pub report: bool,
 }
 
 /// Provides MCP connections to runs.

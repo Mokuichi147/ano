@@ -305,6 +305,8 @@ impl McpPool {
                 Err(error) => failures.push(McpServerFailure {
                     label: self.configs[index].label.clone(),
                     error: redact_error(&format!("{error:#}")),
+                    report: self.configs[index].given.by_editor
+                        || check_ready(&self.configs[index], &self.oauth).is_err(),
                 }),
             }
         }
@@ -316,6 +318,7 @@ impl McpPool {
                 failures.push(McpServerFailure {
                     label: config.label.clone(),
                     error: redact_error(&format!("{error:#}")),
+                    report: true,
                 });
             }
         }
@@ -1363,9 +1366,18 @@ mod tests {
             let (servers, failures) = pool.connect_available_for(&policy).await.unwrap();
             assert!(servers.is_empty());
             assert_eq!(failures.len(), 1, "run {run}");
+            assert!(!failures[0].report, "run {run}");
             assert!(!failures[0].error.contains("secret"), "{failures:?}");
             assert_eq!(mock.count("initialize"), 1, "run {run}");
         }
+
+        // The settings page does not have one that the editor gave.
+        let mut given = mock.config();
+        given.given.by_editor = true;
+        let editor = McpPool::new(vec![given]).with_tool_store(store.clone());
+        let (_, failures) = editor.connect_available_for(&policy).await.unwrap();
+        assert!(failures[0].report);
+        let asked = mock.count("initialize");
 
         // Updating the list in the settings page is enough to use it.
         mock.refuses.store(false, Ordering::SeqCst);
@@ -1374,7 +1386,7 @@ mod tests {
             .unwrap();
         let servers = pool.connect_for(&policy).await.unwrap();
         assert_eq!(names(&servers[0]), ["read"]);
-        assert_eq!(mock.count("initialize"), 2);
+        assert_eq!(mock.count("initialize"), asked + 1);
         mock.task.abort();
     }
 
@@ -1532,6 +1544,7 @@ mod tests {
             .await
             .unwrap();
         assert!(servers.is_empty());
+        assert!(failures.iter().all(|failure| failure.report));
         assert!(failures[0].error.contains("ANO_TEST_UNSET_STDIO_KEY"));
         assert!(failures[1].error.contains("ano mcp login login"));
     }

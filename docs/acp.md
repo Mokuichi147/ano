@@ -59,7 +59,7 @@ ano acp --allow-writes --allow-exec --approval-mode ask
 | `workspace_edit`・`workspace_write` | 変更内容を差分として表示します |
 | `task_plan` の作業計画 | エディタの計画（plan）として表示します。止まっている工程は理由を添えて「未着手」にします |
 | `delegate_task` とレビュー | サブエージェントを1つの tool の呼び出しとして表示し、その中の呼び出しも並べて表示します |
-| 実行ループからの通知・MCP server の接続失敗・履歴の圧縮 | `[ano]` を付けた思考として表示します |
+| 実行ループからの通知・MCP server の設定の不備・エディタから渡された server の接続失敗・履歴の圧縮 | `[ano]` を付けた思考として表示します |
 
 ## エディタから渡される MCP server
 
