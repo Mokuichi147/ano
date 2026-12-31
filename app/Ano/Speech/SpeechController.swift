@@ -28,8 +28,8 @@ final class SpeechController {
     private var spokeInReply = false
     /// 利用者が止めた。次の返答か読み上げまで、届く文を読まない。
     @ObservationIgnored private var interrupted = false
-    /// チャット欄のボタンから返答を読んでいる。
-    private(set) var isSpeakingMessage = false
+    /// チャット欄のどの返答のボタンから読んでいるかの番号。読んでいなければ 0。
+    private(set) var speakingMessage = 0
     /// 届いた返答を自動で読んでいる間。文と文の合間に合成を待つ間も含む。チャット欄のボタンや設定から
     /// 読んでいる間は含めない（チャット欄ではそのボタンが止める）。
     var isReading: Bool { spokeInReply && (isSpeaking || replyOpen) }
@@ -347,13 +347,13 @@ final class SpeechController {
         if isSpeaking, !spokeInReply { spokeInReply = true }
     }
 
-    /// 選んだ返答を読む。`message` はチャット欄のボタンから読むとき。
-    func speak(_ text: String, message: Bool = false) {
+    /// 選んだ返答を読む。`message` は、チャット欄のどの返答のボタンから読むかの番号（ほかから読むときは 0）。
+    func speak(_ text: String, message: Int = 0) {
         stop()
         interrupted = false
         var segmenter = SpeechSegmenter()
         enqueue(hasReference ? segmenter.finish(text) : whole(text))
-        if message, isSpeaking { isSpeakingMessage = true }
+        if isSpeaking { speakingMessage = message }
     }
 
     private var hasReference: Bool {
@@ -467,7 +467,7 @@ final class SpeechController {
         guard worker == nil, !player.isPlaying, isSpeaking else { return }
         player.stop()
         isSpeaking = false
-        if isSpeakingMessage { isSpeakingMessage = false }
+        if speakingMessage != 0 { speakingMessage = 0 }
     }
 
     func stop() {
@@ -476,7 +476,7 @@ final class SpeechController {
         queue = []
         if replyOpen { replyOpen = false }
         if spokeInReply { spokeInReply = false }
-        if isSpeakingMessage { isSpeakingMessage = false }
+        if speakingMessage != 0 { speakingMessage = 0 }
         guard isSpeaking else { return }
         player.stop()
         isSpeaking = false

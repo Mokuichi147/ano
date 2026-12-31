@@ -1031,22 +1031,23 @@ pub fn stop_speaking() {
 
 /// A button that reads `text` aloud, and stops it while it is read; with
 /// what keeps its look in step, which lives as long as the button is shown.
-pub fn speak_button(app: &App, text: &str) -> naui::Result<(Button, Subscription)> {
+/// `number`, not 0, tells which of the replies is read.
+pub fn speak_button(app: &App, text: &str, number: u64) -> naui::Result<(Button, Subscription)> {
     let button = app.ui.button("")?;
-    show_speak_button(&button, false);
+    let mut speaking = host::native(json!({"op": "speech.state"}))["speaking_message"] == number;
+    show_speak_button(&button, speaking);
     let text = text.to_string();
     button.on_click(move || {
         let state = host::native(json!({"op": "speech.state"}));
-        host::native(if state["speaking_message"] == true {
+        host::native(if state["speaking_message"] == number {
             json!({"op": "speech.stop"})
         } else {
-            json!({"op": "speech.speak", "text": text, "message": true})
+            json!({"op": "speech.speak", "text": text, "message": number})
         });
     });
     let shown = button.clone();
-    let mut speaking = false;
     let watch = host::listen(move |event| {
-        if event["event"] == "speech" && (event["speaking_message"] == true) != speaking {
+        if event["event"] == "speech" && (event["speaking_message"] == number) != speaking {
             speaking = !speaking;
             show_speak_button(&shown, speaking);
         }
