@@ -82,9 +82,6 @@ pub struct Chat {
     /// The reply to the message sent from here is read aloud (in the iOS
     /// app, when it reads replies).
     speaking: Cell<bool>,
-    /// Keeps the latest reply's read-aloud button showing whether it reads.
-    #[cfg(target_os = "ios")]
-    speak_watch: RefCell<Option<crate::host::Subscription>>,
     /// Sends what was dictated into the composer.
     #[cfg(target_os = "ios")]
     dictated: RefCell<Option<crate::host::Subscription>>,
@@ -122,10 +119,33 @@ struct Reply {
     bubble: Stack,
     text: String,
     /// What can be done with it, at the end of its bubble; only the latest
-    /// reply shows it.
+    /// reply shows all of it.
     actions: Option<Stack>,
+    copy: Option<Button>,
+    /// Keeps the button that reads it aloud showing whether it does. That
+    /// button stays when a later reply comes.
+    #[cfg(target_os = "ios")]
+    speak_watch: Option<crate::host::Subscription>,
     /// Those of `actions` that change the conversation.
     buttons: Vec<Button>,
+}
+
+impl Reply {
+    /// A later reply comes: leave only what still serves this one.
+    fn leave_latest(&mut self) {
+        #[cfg(target_os = "ios")]
+        let keeps = self.speak_watch.is_some();
+        #[cfg(not(target_os = "ios"))]
+        let keeps = false;
+        if keeps {
+            for button in self.copy.iter().chain(&self.buttons) {
+                button.set_visible(false);
+            }
+        } else if let Some(actions) = &self.actions {
+            actions.set_visible(false);
+        }
+        self.buttons.clear();
+    }
 }
 
 struct Live {
@@ -321,8 +341,6 @@ impl Chat {
             sending: Cell::new(false),
             cancelling: Cell::new(false),
             speaking: Cell::new(false),
-            #[cfg(target_os = "ios")]
-            speak_watch: RefCell::new(None),
             #[cfg(target_os = "ios")]
             dictated: RefCell::new(None),
             stream: RefCell::new(None),
@@ -1072,16 +1090,16 @@ impl Chat {
             bubble.append(&body);
         }
         if let Some(earlier) = self.replies.borrow_mut().last_mut() {
-            if let Some(actions) = &earlier.actions {
-                actions.set_visible(false);
-            }
-            earlier.buttons.clear();
+            earlier.leave_latest();
         }
         self.replies.borrow_mut().push(Reply {
             end: self.timeline.len(),
             bubble,
             text: text.to_string(),
             actions: None,
+            copy: None,
+            #[cfg(target_os = "ios")]
+            speak_watch: None,
             buttons: Vec::new(),
         });
         self.show_reply_actions(app);
@@ -1093,9 +1111,14 @@ impl Chat {
     /// Show under the latest reply what can be done with it.
     fn show_reply_actions(self: &Rc<Self>, app: &App) {
         let mut replies = self.replies.borrow_mut();
+        #[cfg(target_os = "ios")]
+        let place = replies.len() as u64;
         let Some(reply) = replies.last_mut() else {
             return;
         };
+        // The same when its button is built again, as after connecting again.
+        #[cfg(target_os = "ios")]
+        let number = self.number * 1_000_000 + place;
         // Built again, so the read-aloud button follows what is read.
         if reply.actions.take().is_some() {
             reply.bubble.remove(reply.bubble.len() - 1);
@@ -1110,13 +1133,13 @@ impl Chat {
         if platform::can_copy() {
             if let Ok(copy) = copy_button(app, &reply.text) {
                 row.append(&copy);
+                reply.copy = Some(copy);
             }
         }
         #[cfg(target_os = "ios")]
-        if let Ok((speak, watch)) = crate::device::speak_button(app, &reply.text) {
+        if let Ok((speak, watch)) = crate::device::speak_button(app, &reply.text, number) {
             row.append(&speak);
-            // The earlier reply's buttons are hidden, and stop following.
-            *self.speak_watch.borrow_mut() = Some(watch);
+            reply.speak_watch = Some(watch);
         }
         let end = reply.end;
         // The turn it answers, unless it is from before turns had ids.
@@ -1376,8 +1399,6 @@ impl Chat {
             self.timeline.remove(index);
         }
         self.replies.borrow_mut().retain(|reply| reply.end <= index);
-        #[cfg(target_os = "ios")]
-        self.speak_watch.borrow_mut().take();
         self.show_reply_actions(app);
     }
 
