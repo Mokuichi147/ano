@@ -1068,6 +1068,70 @@ async fn a_second_cut_off_in_a_row_fails_the_run() {
     assert_eq!(server.requests.lock().unwrap().len(), 3);
 }
 
+/// A completed response in which the model only thought.
+fn reasoning_only_response(id: &str) -> Value {
+    json!({"id": id, "status": "completed", "output": [{
+        "type": "reasoning", "id": format!("rs_{id}"), "summary": [],
+        "content": [{"type": "reasoning_text", "text": "abandoned thought"}]
+    }]})
+}
+
+#[tokio::test]
+async fn a_response_without_an_answer_or_a_call_is_discarded_and_asked_again() {
+    let blank = json!({"id": "blank", "status": "completed", "output": [{
+        "type": "message", "role": "assistant",
+        "content": [{"type": "output_text", "text": "\n\n"}]
+    }]});
+    let none = json!({"id": "none", "status": "completed", "output": []});
+    for empty in [reasoning_only_response("thought"), blank, none] {
+        let server = mock_responses(vec![
+            search_response("search", "record_action"),
+            empty,
+            text_response("done", "Finished"),
+        ])
+        .await;
+        let (registry, _) = counting_registry();
+        let mut agent = agent(registry, Vec::new());
+        agent.client = Arc::new(OpenAiClient::new("test", &server.url));
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("empty.json");
+        let binding = SessionBinding::new(&ToolContext::default(), &server.url).unwrap();
+        let mut session = Session::open(&path, binding, false).unwrap();
+
+        let result = agent.run_in_session(request(), &mut session).await.unwrap();
+
+        assert_eq!(result.text, "Finished");
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let again = requests[2]["input"].to_string();
+        assert!(again.contains("neither an answer nor a tool call"));
+        assert!(!again.contains("abandoned thought"));
+        let saved = Session::inspect(&path).unwrap();
+        let history = serde_json::to_string(&saved.history).unwrap();
+        assert!(!history.contains("neither an answer nor a tool call"));
+        assert!(!history.contains("abandoned thought"));
+    }
+}
+
+#[tokio::test]
+async fn a_second_empty_response_in_a_row_fails_and_says_what_it_held() {
+    let server = mock_responses(vec![
+        reasoning_only_response("one"),
+        reasoning_only_response("two"),
+    ])
+    .await;
+    let mut agent = agent(ToolRegistry::new(), Vec::new());
+    agent.client = Arc::new(OpenAiClient::new("test", &server.url));
+
+    let error = agent.run(request()).await.unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("(only reasoning)"),
+        "{error:#}"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+}
+
 #[test]
 fn the_output_limit_notice_joins_a_user_message_that_ends_the_input() {
     use super::with_notice;

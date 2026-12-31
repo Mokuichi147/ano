@@ -97,6 +97,49 @@ pub(super) fn cut_off_at_output_limit(response: &Value) -> bool {
         && response["incomplete_details"]["reason"] == "max_output_tokens"
 }
 
+/// What a response holds when it has nothing to act on or show: no output, or
+/// only reasoning and messages without text. `None` for any other response.
+pub(super) fn empty_response(response: &Value) -> Option<String> {
+    let items = output_items(response);
+    let empty = items.iter().all(|item| match item["type"].as_str() {
+        Some("reasoning") => true,
+        // Commentary is progress, which the run continues from.
+        Some("message") => {
+            item["phase"] != "commentary"
+                && extract_output_text(&json!({"output": [item]}))
+                    .trim()
+                    .is_empty()
+        }
+        _ => false,
+    });
+    if !empty {
+        return None;
+    }
+    if items.is_empty() {
+        return Some("no output".into());
+    }
+    let kinds = items
+        .iter()
+        .map(|item| {
+            let kind = item["type"].as_str().unwrap_or_default();
+            // The part types tell an empty message from one in an unknown form.
+            let parts = item["content"]
+                .as_array()
+                .filter(|_| kind == "message")
+                .into_iter()
+                .flatten()
+                .map(|part| part["type"].as_str().unwrap_or("untyped"))
+                .collect::<Vec<_>>();
+            if parts.is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind} without text [{}]", parts.join(", "))
+            }
+        })
+        .collect::<Vec<_>>();
+    Some(format!("only {}", kinds.join(", ")))
+}
+
 pub(super) fn extract_output_text(response: &Value) -> String {
     if let Some(text) = response["output_text"].as_str() {
         if !text.trim().is_empty() {

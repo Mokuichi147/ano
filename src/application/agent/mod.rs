@@ -44,8 +44,8 @@ use dispatch::RoundScope;
 use events::EventLog;
 use mcp_runtime::McpRuntime;
 use response::{
-    cut_off_at_output_limit, extract_output_text, output_items, reasoning_summary_text,
-    validate_response_status,
+    cut_off_at_output_limit, empty_response, extract_output_text, output_items,
+    reasoning_summary_text, validate_response_status,
 };
 use serde_json::{json, Value};
 use std::{
@@ -875,9 +875,9 @@ impl Agent {
         // Notices about repeated calls went unheeded: the next response is
         // the report.
         let mut stuck = false;
-        // The last response was cut off at the output token limit and
-        // discarded: this request asks again, once.
-        let mut cut_off = false;
+        // The last response was discarded (cut off at the output token limit,
+        // or empty): this request asks again with this notice, once.
+        let mut retry_notice: Option<&str> = None;
 
         for round in 0..self.settings.max_tool_rounds {
             if !window_asked && context_tokens.is_some() {
@@ -973,10 +973,9 @@ impl Agent {
                     .map(|history| Value::Array(history.clone()))
                     .unwrap_or_else(|| next_input.clone()),
             };
-            let input = if cut_off {
-                with_notice(input, OUTPUT_LIMIT_NOTICE)
-            } else {
-                input
+            let input = match retry_notice {
+                Some(notice) => with_notice(input, notice),
+                None => input,
             };
             let continuation = if replay || local_history.is_some() {
                 Continuation::FullHistory
@@ -1042,10 +1041,10 @@ impl Agent {
             }
             // A truncated or unfinished response can contain complete-looking
             // text and tool calls. Validate it before executing any local work.
-            if cut_off_at_output_limit(&response) && !cut_off && !final_round {
+            if cut_off_at_output_limit(&response) && retry_notice.is_none() && !final_round {
                 // Nothing of the response is kept or run. A cut-off that
                 // filled the context is compacted before the next request.
-                cut_off = true;
+                retry_notice = Some(OUTPUT_LIMIT_NOTICE);
                 // What was streamed of it stays on screen: close it, so the
                 // next response does not continue its last line.
                 if let Some(listener) = text_listener {
@@ -1068,7 +1067,31 @@ impl Agent {
                 continue;
             }
             validate_response_status(&response)?;
-            cut_off = false;
+            // Reasoning models sometimes stop after thinking, with neither an
+            // answer nor a tool call. Such a response is not kept: reasoning
+            // on its own would be attached to the next message in the history.
+            if let Some(found) = empty_response(&response) {
+                if let Some(reason) = usage.stop_reason(token_limit) {
+                    return finish_limited(
+                        reason,
+                        usage,
+                        previous_response_id.unwrap_or_default(),
+                        &plan,
+                        events,
+                        session,
+                    );
+                }
+                if retry_notice.is_some() || final_round {
+                    bail!("the model returned neither an answer nor a tool call ({found})");
+                }
+                retry_notice = Some(EMPTY_RESPONSE_NOTICE);
+                events.push(AgentEvent::RuntimeNotice {
+                    round,
+                    text: format!("The response had neither an answer nor a tool call ({found}) and was discarded; asking again."),
+                });
+                continue;
+            }
+            retry_notice = None;
             let response_id = response["id"]
                 .as_str()
                 .context("Responses API response did not contain an id")?
@@ -1311,6 +1334,10 @@ enum Continuation<'a> {
 /// Sent once with the request that follows a response cut off at the output
 /// token limit. It is not kept in the history.
 const OUTPUT_LIMIT_NOTICE: &str = "Runtime notice: your previous response to this request was cut off at the output token limit before it finished, so it was discarded and nothing in it ran. Respond again, shorter: keep your reasoning brief, and write long output, such as a large file, in several smaller tool calls instead of one.";
+
+/// Sent once with the request that follows a response without an answer or a
+/// tool call. It is not kept in the history.
+const EMPTY_RESPONSE_NOTICE: &str = "Runtime notice: your previous response to this request contained neither an answer nor a tool call, so it was discarded and nothing in it ran. Anything written only in your reasoning is not seen by the user, and a tool call written there does not run. Continue the task: either call a tool, or write your answer as a message.";
 
 /// `input` with `notice` as its last user text, for one request. The notice
 /// joins a user message that ends the input rather than following it, for
