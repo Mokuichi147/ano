@@ -1282,10 +1282,16 @@ async fn update_feed_item(
 }
 
 /// Added to the instructions of a turn whose reply is read aloud.
-const SPOKEN_REPLY: &str = "The reply to this message will be read aloud by text-to-speech, not shown as text. Write it the way you would say it: short, plain sentences in the language the user wrote in. Do not use Markdown, headings, bullet or numbered lists, tables, code blocks, emoji, or URLs. Do not read out file paths, commands or code; say briefly what they are for instead, and offer to show the details as text if they matter. Spell out symbols and abbreviations the way they are spoken. Keep it brief: give the answer first, and leave out what the listener does not need.";
+const SPOKEN_REPLY: &str = concat!(
+    "The reply to this message will be read aloud by text-to-speech, not shown as text. Write it the way you would say it: short, plain sentences in the language the user wrote in. Do not use Markdown, headings, bullet or numbered lists, tables, code blocks, emoji, or URLs. Do not read out file paths, commands or code; say briefly what they are for instead, and offer to show the details as text if they matter. Spell out symbols and abbreviations the way they are spoken. Keep it brief: give the answer first, and leave out what the listener does not need.\n\n",
+    include_str!("voice-tags.txt")
+);
 
 /// The same, for what the user says while a turn runs.
-const SPOKEN_FROM_HERE: &str = "the user now listens to your replies read aloud by text-to-speech. Write what follows the way you would say it: short, plain sentences, without Markdown, lists, tables, code, or URLs.";
+const SPOKEN_FROM_HERE: &str = concat!(
+    "the user now listens to your replies read aloud by text-to-speech. Write what follows the way you would say it: short, plain sentences, without Markdown, lists, tables, code, or URLs.\n\n",
+    include_str!("voice-tags.txt")
+);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

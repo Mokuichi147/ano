@@ -400,7 +400,7 @@ final class SpeechController {
     }
 
     private func enqueue(_ segments: [String]) {
-        queue += segments.filter(SpeechFormat.hasSpeakableText)
+        queue += segments.filter { SpeechFormat.hasSpeakableText(SpeechTags.removed(from: $0)) }
         guard worker == nil, !queue.isEmpty else { return }
         // 勝手に 1.5 GB を取得しないよう、取得は設定画面からだけ始める。
         guard phase != .notInstalled else {
@@ -418,7 +418,7 @@ final class SpeechController {
                 while !queue.isEmpty {
                     try Task.checkCancellation()
                     let text = queue.removeFirst()
-                    spoken += text
+                    spoken += SpeechTags.removed(from: text)
                     let request = SpeechRequest(text: text, voice: spokenVoice,
                                                 instructions: instructions.isEmpty ? nil : instructions, speed: speed)
                     for try await pcm in synthesizer.synthesize(request) {

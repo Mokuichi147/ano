@@ -8,6 +8,7 @@ use crate::{
     events::EventStream,
     platform,
     timeline::{self, one_line, pretty},
+    voice_tags::{hidden, hidden_so_far},
 };
 use naui::{
     Align, Button, ButtonRole, DialogButtons, DialogResponse, EventResponse, Expander, GridCell,
@@ -120,6 +121,7 @@ struct Reply {
     /// How long the timeline was with it at the end.
     end: usize,
     bubble: Stack,
+    /// With the tags for the voice, which the reader does not see.
     text: String,
     /// What can be done with it, at the end of its bubble; only the latest
     /// reply shows all of it.
@@ -1052,7 +1054,7 @@ impl Chat {
         self.stream_text_shown(app, text, append);
         #[cfg(target_os = "ios")]
         if let Some(live) = self.live.borrow().as_ref() {
-            tell_voice(self, |voice| voice.show_reply(&live.text));
+            tell_voice(self, |voice| voice.show_reply(&hidden_so_far(&live.text)));
         }
         #[cfg(target_os = "ios")]
         if self.speaking.get() {
@@ -1085,7 +1087,7 @@ impl Chat {
         }
         live.text.push_str(text);
         let following = self.following();
-        live.label.set_text(&live.text);
+        live.label.set_text(&hidden_so_far(&live.text));
         if following {
             self.scroll.scroll_to_end();
         }
@@ -1112,8 +1114,9 @@ impl Chat {
     /// A complete message, its Markdown `text` laid out, with a button that
     /// copies it; it takes the place of the streamed text.
     fn show_message(self: &Rc<Self>, app: &App, text: &str) {
+        let shown = hidden(text);
         #[cfg(target_os = "ios")]
-        tell_voice(self, |voice| voice.show_reply(text));
+        tell_voice(self, |voice| voice.show_reply(&shown));
         #[cfg(target_os = "ios")]
         if self.speaking.get() {
             crate::device::reply(text, true);
@@ -1137,7 +1140,7 @@ impl Chat {
         if let Ok(body) = app.ui.stack(Orientation::Vertical) {
             body.set_sizing(Sizing::fill_width());
             body.set_align(Align::Fill);
-            platform::show_markdown(&app.ui, &body, text);
+            platform::show_markdown(&app.ui, &body, &shown);
             bubble.append(&body);
         }
         if let Some(earlier) = self.replies.borrow_mut().last_mut() {
@@ -1182,7 +1185,7 @@ impl Chat {
         // The browser allows the clipboard only on https and this computer;
         // elsewhere the reader selects the text.
         if platform::can_copy() {
-            if let Ok(copy) = copy_button(app, &reply.text) {
+            if let Ok(copy) = copy_button(app, &hidden(&reply.text)) {
                 row.append(&copy);
                 reply.copy = Some(copy);
             }
