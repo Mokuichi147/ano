@@ -94,6 +94,9 @@ pub struct Chat {
     changing: Cell<bool>,
     /// Where the session runs.
     place: Place,
+    /// The id of the character it is with.
+    #[cfg(target_os = "ios")]
+    character: String,
     /// Says that the device it runs on cannot be reached, in its box.
     lost: (Stack, Label),
     /// Its preset when it was opened.
@@ -172,6 +175,15 @@ struct Approval {
     buttons: Stack,
     allow: Button,
     deny: Button,
+}
+
+/// Tell the voice page, while it is open over `chat`.
+#[cfg(target_os = "ios")]
+fn tell_voice(chat: &Chat, f: impl FnOnce(&Rc<crate::voice::Voice>)) {
+    let app = chat.app.upgrade();
+    if let Some(voice) = app.and_then(|app| app.voice()) {
+        f(&voice);
+    }
 }
 
 impl Chat {
@@ -358,6 +370,8 @@ impl Chat {
                 })
                 .flatten(),
             place,
+            #[cfg(target_os = "ios")]
+            character: status["character"].as_str().unwrap_or_default().to_string(),
             lost,
             opened_with: status["preset"]
                 .as_str()
@@ -475,6 +489,29 @@ impl Chat {
     /// A turn runs, or its message is on the way.
     pub fn is_running(&self) -> bool {
         self.running.get() || self.sending.get()
+    }
+
+    /// Something said here is still to be answered, or is being answered.
+    #[cfg(target_os = "ios")]
+    pub fn is_busy(&self) -> bool {
+        self.is_running() || self.awaited.get() + self.awaited_after.get() > 0
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn character(&self) -> &str {
+        &self.character
+    }
+
+    /// Where the session runs.
+    #[cfg(target_os = "ios")]
+    pub fn place(&self) -> &Place {
+        &self.place
+    }
+
+    /// An approval waits for the user.
+    #[cfg(target_os = "ios")]
+    pub fn needs_answer(&self) -> bool {
+        !self.approvals.borrow().is_empty()
     }
 
     fn set_running(&self, running: bool) {
@@ -635,6 +672,8 @@ impl Chat {
             }
             chat.sending.set(false);
             chat.enable_changes();
+            #[cfg(target_os = "ios")]
+            tell_voice(&chat, |voice| voice.follow());
         });
     }
 
@@ -860,6 +899,10 @@ impl Chat {
         if let Ok(label) = line(&app, text, color) {
             self.append(&label);
         }
+        #[cfg(target_os = "ios")]
+        if color == TextColor::Danger {
+            tell_voice(self, |voice| voice.report(text));
+        }
     }
 
     fn handle(self: &Rc<Self>, event: &Value) {
@@ -1000,11 +1043,17 @@ impl Chat {
             }
             _ => {}
         }
+        #[cfg(target_os = "ios")]
+        tell_voice(self, |voice| voice.follow());
     }
 
     /// Show streamed `text`, added to or replacing what came so far.
     fn stream_text(&self, app: &App, text: &str, append: bool) {
         self.stream_text_shown(app, text, append);
+        #[cfg(target_os = "ios")]
+        if let Some(live) = self.live.borrow().as_ref() {
+            tell_voice(self, |voice| voice.show_reply(&live.text));
+        }
         #[cfg(target_os = "ios")]
         if self.speaking.get() {
             if let Some(live) = self.live.borrow().as_ref() {
@@ -1063,6 +1112,8 @@ impl Chat {
     /// A complete message, its Markdown `text` laid out, with a button that
     /// copies it; it takes the place of the streamed text.
     fn show_message(self: &Rc<Self>, app: &App, text: &str) {
+        #[cfg(target_os = "ios")]
+        tell_voice(self, |voice| voice.show_reply(text));
         #[cfg(target_os = "ios")]
         if self.speaking.get() {
             crate::device::reply(text, true);

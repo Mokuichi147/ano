@@ -246,7 +246,7 @@ fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
             }
             Err((error, _)) => {
                 draft.show_error(&error);
-                draft.give_back(text);
+                draft.give_back(&app, text);
             }
         }
     });
@@ -256,7 +256,7 @@ fn start_session(app: Rc<App>, draft: Rc<Draft>, body: Value, text: String) {
 /// and start on it.
 fn confirm_new_branch(app: Rc<App>, draft: Rc<Draft>, mut body: Value, text: String) {
     let Ok(dialog) = app.ui.dialog("ブランチを作成しますか？") else {
-        draft.give_back(text);
+        draft.give_back(&app, text);
         return;
     };
     let branch = body["branch"].as_str().unwrap_or_default();
@@ -278,7 +278,7 @@ fn confirm_new_branch(app: Rc<App>, draft: Rc<Draft>, mut body: Value, text: Str
                 text.clone(),
             );
         } else {
-            draft.give_back(text.clone());
+            draft.give_back(&app, text.clone());
         }
     });
     dialog.open();
@@ -288,7 +288,7 @@ fn confirm_new_branch(app: Rc<App>, draft: Rc<Draft>, mut body: Value, text: Str
 /// workspace) and start there.
 fn confirm_new_folder(app: Rc<App>, draft: Rc<Draft>, folder: &str, mut body: Value, text: String) {
     let Ok(dialog) = app.ui.dialog("フォルダを作成しますか？") else {
-        draft.give_back(text);
+        draft.give_back(&app, text);
         return;
     };
     dialog.set_message(&format!(
@@ -305,7 +305,7 @@ fn confirm_new_folder(app: Rc<App>, draft: Rc<Draft>, folder: &str, mut body: Va
                 text.clone(),
             );
         } else {
-            draft.give_back(text.clone());
+            draft.give_back(&app, text.clone());
         }
     });
     dialog.open();
@@ -596,7 +596,7 @@ impl Draft {
             return;
         }
         if !self.is_ready(app) {
-            self.give_back(text);
+            self.give_back(app, text);
             return;
         }
         let options = self.options.borrow().clone().unwrap_or_default();
@@ -618,6 +618,30 @@ impl Draft {
             body["branch"] = json!(spot.branch);
         }
         start_session(Rc::clone(app), Rc::clone(self), body, text);
+    }
+
+    /// Start a session with what was said on the voice page.
+    #[cfg(target_os = "ios")]
+    pub fn say(self: &Rc<Self>, app: &Rc<App>, text: String) {
+        self.start(app, text);
+    }
+
+    /// The number of the view this is shown in.
+    #[cfg(target_os = "ios")]
+    pub fn view_number(&self) -> u64 {
+        self.shown
+    }
+
+    /// Where the session is to run.
+    #[cfg(target_os = "ios")]
+    pub fn place(&self) -> Place {
+        self.spot.borrow().place.clone()
+    }
+
+    /// A session is being started.
+    #[cfg(target_os = "ios")]
+    pub fn is_starting(&self) -> bool {
+        self.starting.get()
     }
 
     /// Go on in the session `status`, which was started with `text`.
@@ -657,13 +681,19 @@ impl Draft {
 
     /// No session was started: put `text` and what followed it back in the
     /// composer.
-    fn give_back(&self, text: String) {
+    fn give_back(&self, app: &App, text: String) {
         let mut lines = vec![text];
         lines.append(&mut self.later.borrow_mut());
         lines.push(self.prompt.text());
         lines.retain(|line| !line.is_empty());
         self.set_prompt(&lines.join("\n"));
         self.set_starting(false);
+        #[cfg(target_os = "ios")]
+        if let Some(voice) = app.voice() {
+            voice.fail("会話を始められませんでした。話した言葉は、前の画面の入力欄に戻しました。そちらで理由を確かめてください。");
+        }
+        #[cfg(not(target_os = "ios"))]
+        let _ = app;
     }
 
     fn set_prompt(&self, text: &str) {

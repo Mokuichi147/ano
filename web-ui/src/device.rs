@@ -970,9 +970,10 @@ pub fn speaker_item(state: SpeakerState) -> naui::ToolbarItem {
     }
 }
 
-/// Whether replies are read aloud.
+/// Whether replies are read aloud: when the user has turned it on, or while
+/// they talk on the voice page.
 pub fn reads_replies() -> bool {
-    host::native(json!({"op": "speech.state"}))["automatic"] == true
+    host::native(json!({"op": "speech.state"}))["reads"] == true
 }
 
 /// While a reply is read aloud, stop it, and leave the rest of the reply

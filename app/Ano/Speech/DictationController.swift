@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import QuartzCore
 import Speech
 
 /// 音声入力。iOS の音声認識を使い、音声は端末の外へ送らない。
@@ -20,6 +21,9 @@ final class DictationController {
     var problem: String?
 
     @ObservationIgnored private var session: Task<Void, Never>?
+    /// 何回目の聞き取りか。やめた回の後片付けが、次の回の状態を変えないために使う。
+    @ObservationIgnored private var run = 0
+    @ObservationIgnored private var cancelled = false
     @ObservationIgnored private var microphone: (any VoiceSource)?
     @ObservationIgnored private let openMicrophone: @MainActor () async throws -> any VoiceSource
 
@@ -28,40 +32,69 @@ final class DictationController {
         openMicrophone = source
     }
 
-    /// 聞き取りを始める。結果は `text` に入り、変わるたびに `update` を呼ぶ。
-    func start(update: @escaping @MainActor (String) -> Void) {
-        guard session == nil else { return }
+    /// 聞き取りを始める。結果は `text` に入り、変わるたびに `update` を呼ぶ。`silence` を渡すと、
+    /// 言葉が途切れたときに自分で終える。終わると `ended` に聞き取った文を渡す（やめたときと失敗したときは nil）。
+    func start(
+        until silence: Silence? = nil,
+        update: @escaping @MainActor (String) -> Void,
+        ended: @escaping @MainActor (String?) -> Void = { _ in }
+    ) {
+        guard session == nil || cancelled else { return }
+        // やめたばかりの聞き取りが、マイクを離すのを待つ。
+        let previous = session
+        cancelled = false
+        run += 1
+        let run = run
         phase = .preparing
         text = ""
         session = Task {
+            await previous?.value
+            var heard: String?
             do {
-                try await listen(update)
+                try Task.checkCancellation()
+                try await listen(until: silence, update)
+                heard = text
             } catch is CancellationError {
             } catch {
-                problem = error.localizedDescription
+                if !Task.isCancelled { problem = error.localizedDescription }
             }
             closeMicrophone()
-            phase = .idle
-            session = nil
+            if run == self.run {
+                phase = .idle
+                session = nil
+                cancelled = false
+            }
+            ended(heard)
         }
+    }
+
+    /// 聞き取りが終わるまで待つ。
+    func settled() async {
+        while let session { await session.value }
     }
 
     /// 聞き取りをやめ、最後の言葉が確定するまで待つ。
     func finish() async {
         guard let session else { return }
         if phase == .listening {
-            phase = .finishing
-            // 入力が終わると、認識の結果も最後まで届いて終わる。
-            closeMicrophone()
+            endInput()
         } else if phase == .preparing {
             session.cancel()
         }
         await session.value
     }
 
+    /// 入力が終わると、認識の結果も最後まで届いて終わる。
+    private func endInput() {
+        phase = .finishing
+        closeMicrophone()
+    }
+
     /// 確定を待たずにやめる。
     func cancel() {
-        session?.cancel()
+        guard let session else { return }
+        cancelled = true
+        session.cancel()
         closeMicrophone()
     }
 
@@ -71,7 +104,7 @@ final class DictationController {
         microphone.stop()
     }
 
-    private func listen(_ update: @MainActor (String) -> Void) async throws {
+    private func listen(until silence: Silence?, _ update: @MainActor (String) -> Void) async throws {
         let source = try await openMicrophone()
         let language = Locale(identifier: Locale.preferredLanguages.first ?? "ja-JP")
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: language) else {
@@ -99,6 +132,18 @@ final class DictationController {
             try await analyzer.finalizeAndFinishThroughEndOfInput()
         }
         defer { closing.cancel() }
+        let watching = silence.map { silence in
+            Task {
+                var silence = silence
+                silence.begin(at: CACurrentMediaTime())
+                while phase == .listening {
+                    try await Task.sleep(for: .milliseconds(100))
+                    silence.hear(text, at: CACurrentMediaTime())
+                    if phase == .listening, silence.isOver(at: CACurrentMediaTime()) { endInput() }
+                }
+            }
+        }
+        defer { watching?.cancel() }
         do {
             var settled = ""
             for try await result in transcriber.results {
@@ -113,6 +158,37 @@ final class DictationController {
             throw error
         }
         try Task.checkCancellation()
+    }
+}
+
+/// 言葉が途切れたかを、最後に文が変わってからの時間で決める。
+struct Silence {
+    /// 話したあと、この秒数だけ文が変わらなければ終わり。
+    let pause: TimeInterval
+    /// 何も話さないまま待つ秒数。
+    let patience: TimeInterval
+    private var text = ""
+    private var changed: TimeInterval = 0
+
+    init(pause: TimeInterval, patience: TimeInterval) {
+        self.pause = pause
+        self.patience = patience
+    }
+
+    mutating func begin(at now: TimeInterval) {
+        text = ""
+        changed = now
+    }
+
+    mutating func hear(_ text: String, at now: TimeInterval) {
+        guard text != self.text else { return }
+        self.text = text
+        changed = now
+    }
+
+    func isOver(at now: TimeInterval) -> Bool {
+        let spoke = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return now - changed >= (spoke ? pause : patience)
     }
 }
 
