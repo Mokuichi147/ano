@@ -30,6 +30,10 @@ pub struct App {
     pages: naui::PageStack,
     /// What the settings page holds, while it is shown.
     settings: RefCell<Option<Stack>>,
+    /// The voice page, while it is over the conversation. Never together
+    /// with the settings.
+    #[cfg(target_os = "ios")]
+    voice: RefCell<Option<Rc<crate::voice::Voice>>>,
     /// What the sidebar's items do, in their order.
     entries: RefCell<Vec<Entry>>,
     /// The sessions on this device, most recently used first.
@@ -163,6 +167,9 @@ fn session_key(path: &str) -> String {
 /// Home and the sessions are in the sidebar.
 #[derive(Clone, Copy)]
 enum ToolbarAction {
+    /// Talking with the agent, in the app.
+    #[cfg(target_os = "ios")]
+    Voice,
     /// Reading replies aloud, in the app.
     #[cfg(target_os = "ios")]
     Speaker,
@@ -174,6 +181,8 @@ enum ToolbarAction {
 }
 
 const TOOLBAR: &[ToolbarAction] = &[
+    #[cfg(target_os = "ios")]
+    ToolbarAction::Voice,
     #[cfg(target_os = "ios")]
     ToolbarAction::Speaker,
     #[cfg(target_arch = "wasm32")]
@@ -196,6 +205,11 @@ fn toolbar_items(
     TOOLBAR
         .iter()
         .map(|action| match action {
+            #[cfg(target_os = "ios")]
+            ToolbarAction::Voice => naui::ToolbarItem::new(
+                naui::ToolbarIcon::Microphone,
+                "音声対話：声で話しかけ、返答を声で聞きます",
+            ),
             #[cfg(target_os = "ios")]
             ToolbarAction::Speaker => crate::device::speaker_item(speaker),
             #[cfg(target_arch = "wasm32")]
@@ -332,6 +346,8 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         pages: pages.clone(),
         settings: RefCell::new(None),
         #[cfg(target_os = "ios")]
+        voice: RefCell::new(None),
+        #[cfg(target_os = "ios")]
         _problems: crate::device::show_problems(ui),
         #[cfg(target_os = "ios")]
         _reading: crate::device::on_speaker_change({
@@ -357,6 +373,8 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         move || {
             if let Some(app) = app.upgrade() {
                 app.settings.borrow_mut().take();
+                #[cfg(target_os = "ios")]
+                drop(app.take_voice());
                 app.offer_delete();
             }
         }
@@ -395,6 +413,8 @@ pub fn build_in(ui: &Ui, window: &Window) -> naui::Result<()> {
         move |index| {
             let shown = Rc::clone(&app);
             match TOOLBAR.get(index) {
+                #[cfg(target_os = "ios")]
+                Some(ToolbarAction::Voice) => app.show_voice(),
                 #[cfg(target_os = "ios")]
                 Some(ToolbarAction::Speaker) => crate::device::toggle_reading(&app.ui),
                 #[cfg(target_arch = "wasm32")]
@@ -787,6 +807,10 @@ impl App {
             show();
         }
         self.show_characters();
+        #[cfg(target_os = "ios")]
+        if let Some(chat) = self.chat() {
+            self.speak_in(chat.place(), chat.character());
+        }
         again
     }
 
@@ -879,6 +903,10 @@ impl App {
 
     /// Offer the characters there are now in the form of a new session.
     fn show_characters(&self) {
+        // One left behind would have replies read in its character's voice.
+        #[cfg(target_os = "ios")]
+        let form = self.form();
+        #[cfg(not(target_os = "ios"))]
         let form = self.form.borrow().upgrade();
         if let Some(form) = form {
             form.show_character(self);
@@ -1168,6 +1196,12 @@ impl App {
         let holder = match shown {
             Some(holder) => holder,
             None => {
+                // Opened while the settings were read: not over it, where it
+                // would go on listening unseen.
+                #[cfg(target_os = "ios")]
+                if self.voice().is_some() {
+                    return;
+                }
                 let holder = match self.ui.stack(Orientation::Vertical) {
                     Ok(holder) => holder,
                     Err(error) => return crate::platform::log_error(&error.to_string()),
@@ -1198,8 +1232,91 @@ impl App {
         self.share_settings();
     }
 
-    /// Take the settings page off, showing what is under it.
+    /// Open the voice page over the conversation, or over a new one when
+    /// something else is shown.
+    #[cfg(target_os = "ios")]
+    fn show_voice(self: &Rc<Self>) {
+        if self.voice().is_some() || self.settings.borrow().is_some() {
+            return;
+        }
+        if self.chat().is_none() && self.form().is_none() {
+            // The first run, a failure to start: a page with nothing to go
+            // back to it, where no session can start either.
+            if self.shown_key().is_none() {
+                self.tell(
+                    "音声対話を始められません",
+                    "先に、いまの画面の案内に沿って ano を使えるようにしてください。",
+                );
+                return;
+            }
+            self.show_setup(None);
+        }
+        let opened = crate::voice::Voice::open(self).and_then(|voice| {
+            self.pages.push("音声対話", voice.view())?;
+            Ok(voice)
+        });
+        match opened {
+            Ok(voice) => {
+                *self.voice.borrow_mut() = Some(Rc::clone(&voice));
+                voice.begin();
+            }
+            Err(error) => crate::platform::log_error(&error.to_string()),
+        }
+    }
+
+    #[cfg(target_os = "ios")]
+    pub fn voice(&self) -> Option<Rc<crate::voice::Voice>> {
+        self.voice.borrow().clone()
+    }
+
+    /// The name of who the user talks with in what is shown: the character
+    /// whose voice replies are read in, or the ano of another device whose
+    /// characters are not known here.
+    #[cfg(target_os = "ios")]
+    pub fn partner(&self) -> String {
+        let place = match (self.chat(), self.form()) {
+            (Some(chat), _) => chat.place().clone(),
+            (None, Some(form)) => form.place(),
+            (None, None) => Place::here(),
+        };
+        let id = self.speaking_as.borrow();
+        if !place.is_here() && id.is_empty() {
+            return format!("{} の ano", place.name());
+        }
+        crate::character::name_of(&self.home.borrow(), &id).unwrap_or_else(|| "ano".to_string())
+    }
+
+    /// The voice page goes, and with it what it listens to.
+    #[cfg(target_os = "ios")]
+    fn take_voice(&self) -> Option<Rc<crate::voice::Voice>> {
+        let voice = self.voice.borrow_mut().take();
+        if let Some(voice) = &voice {
+            voice.end();
+        }
+        voice
+    }
+
+    /// The form that starts a session, while it is shown.
+    #[cfg(target_os = "ios")]
+    pub fn form(&self) -> Option<Rc<setup::Draft>> {
+        // One left behind may still be alive.
+        let form = self.form.borrow().upgrade();
+        form.filter(|form| self.is_view(form.view_number()))
+    }
+
+    /// Take the voice page off, showing the conversation under it.
+    #[cfg(target_os = "ios")]
+    pub fn close_voice(&self) {
+        if self.take_voice().is_some() {
+            self.pages.pop_all();
+        }
+    }
+
+    /// Take the settings page, or the voice page, off, showing what is under
+    /// it.
     pub fn close_settings(&self) {
+        #[cfg(target_os = "ios")]
+        self.close_voice();
         if self.settings.borrow_mut().take().is_some() {
             self.pages.pop_all();
             self.offer_delete();
@@ -1215,6 +1332,7 @@ impl App {
         #[cfg(target_os = "ios")]
         if !self.pages.is_empty() {
             self.settings.borrow_mut().take();
+            drop(self.take_voice());
             self.pages.pop_all();
             self.tasks.after(
                 std::time::Duration::from_millis(600),
@@ -1294,6 +1412,8 @@ impl App {
     }
 
     fn show_setup_marking(self: &Rc<Self>, key: String, message: Option<Message>) {
+        #[cfg(target_os = "ios")]
+        self.close_voice();
         self.close_chat();
         self.show(Some(key));
         self.content.clear();
@@ -1474,6 +1594,21 @@ impl App {
             &self.home.borrow(),
             character,
         ));
+        #[cfg(target_os = "ios")]
+        if let Some(voice) = self.voice() {
+            voice.show_partner();
+        }
+    }
+
+    /// Read replies aloud as `character` in a session on `place`. The
+    /// characters of another device are not known here, unless it shares
+    /// them.
+    fn speak_in(&self, place: &Place, character: &str) {
+        self.speak_as(if self.shares_characters(place) {
+            character
+        } else {
+            ""
+        });
     }
 
     /// What this device offers for new sessions.
@@ -1528,12 +1663,13 @@ impl App {
         self.watch_left();
         self.next_view();
         if carried.is_none() {
+            // Another conversation than the one talked in.
+            #[cfg(target_os = "ios")]
+            self.close_voice();
             self.content.clear();
         }
-        // The characters of another device are not known here.
-        let character = status["character"].as_str();
-        let character = character.filter(|_| Place::of(status).is_here());
-        self.speak_as(character.unwrap_or_default());
+        let character = status["character"].as_str().unwrap_or_default();
+        self.speak_in(&Place::of(status), character);
         match Chat::open(self, status, carried) {
             Ok(chat) => {
                 self.content.append(chat.view());
@@ -1551,6 +1687,10 @@ impl App {
                     chat.put_before(&draft);
                 }
                 *self.chat.borrow_mut() = Some(chat);
+                #[cfg(target_os = "ios")]
+                if let Some(voice) = self.voice() {
+                    voice.show_partner();
+                }
                 self.offer_delete();
                 self.show(Some(session_key(&path)));
                 // A session just started is not in the sidebar yet.

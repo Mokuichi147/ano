@@ -31,7 +31,11 @@ mod host;
 mod platform;
 mod settings;
 mod setup;
+#[cfg(any(target_os = "ios", test))]
+mod talk;
 mod timeline;
+#[cfg(target_os = "ios")]
+mod voice;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{start, Host, Response};

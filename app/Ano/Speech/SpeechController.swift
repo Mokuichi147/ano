@@ -49,6 +49,38 @@ final class SpeechController {
             }
         }
     }
+    /// 音声対話の画面を開いている。その間は `automatic` がオフでも返答を読む。保存しない。
+    var conversing = false {
+        didSet {
+            guard conversing != oldValue else { return }
+            // 画面が消えると裏へ回り、聞き取りと読み上げが止まる。
+            keepAwake()
+            if conversing {
+                prepareIfInstalled()
+                warmVoice()
+            } else if !automatic {
+                cancelWarming()
+                stop()
+            }
+        }
+    }
+    /// 届いた返答を読む。モデルが無ければ、音声対話の返答は文字だけにする。
+    var reads: Bool { automatic || (conversing && hasModel) }
+    /// モデルを取得してある。取得の途中や、取得に失敗したあとは含めない。
+    private var hasModel: Bool {
+        switch phase {
+        case .notInstalled, .downloading: false
+        case .failed: Self.isInstalled
+        default: true
+        }
+    }
+    /// モデルの取得と読み込みの最中。
+    @ObservationIgnored private var isLoading = false { didSet { keepAwake() } }
+
+    /// 音声対話の間とモデルの取得の間は、自動ロックしない。
+    private func keepAwake() {
+        UIApplication.shared.isIdleTimerDisabled = conversing || isLoading
+    }
     var voice: String {
         didSet {
             UserDefaults.standard.set(voice, forKey: "speech.voice")
@@ -145,7 +177,7 @@ final class SpeechController {
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.automatic else { return }
+                guard let self, self.reads else { return }
                 self.prepareIfInstalled()
                 self.warmVoice()
             }
@@ -198,8 +230,8 @@ final class SpeechController {
     private func load() async throws -> IrodoriSynthesizer {
         phase = Self.isInstalled ? .loading : .downloading(0)
         // 大きなファイルの取得中に画面が消えて止まらないようにする。
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        isLoading = true
+        defer { isLoading = false }
         let (model, _) = try await ModelSetup.prepare(
             folder: nil, store: ModelSetup.defaultStore(), variant: .int8, decoder: .w384,
             allowDownload: true, logger: logger
@@ -234,7 +266,7 @@ final class SpeechController {
     private func warmVoice(after delay: Duration = .zero) {
         // モデルの読み込みが済むと呼び直される。読み上げ中や返答が届いている間は、その合成が同じことをし、
         // 文の合間に始めると次の文を待たせる。返答が終わってから続きを用意する。
-        guard automatic, let synthesizer, worker == nil, !replyOpen else { return }
+        guard reads, let synthesizer, worker == nil, !replyOpen else { return }
         let key = voiceKey
         guard key != warmedKey else { return }
         cancelWarming()
@@ -304,7 +336,7 @@ final class SpeechController {
         interrupted = false
         segmenter = SpeechSegmenter()
         // メモリが足りずに降ろしていたら、返答を待つ間に読み込み直す。
-        if automatic { prepareIfInstalled() }
+        if reads { prepareIfInstalled() }
     }
 
     /// 返答が終わった（届かずに終わったときも）。鳴らしている分は最後まで鳴らす。
@@ -328,7 +360,7 @@ final class SpeechController {
     /// 生成中の返答。参照音声のある声なら、確定した文から読み始める。
     func reply(soFar text: String) {
         // 参照音声が無い声は合成のたびに声が変わるため、返答が終わってからまとめて読む。
-        guard automatic, !interrupted else { return }
+        guard reads, !interrupted else { return }
         // 届くたびに呼ばれる。変わったときだけ知らせるよう、同じ値は入れ直さない。
         if !replyOpen { replyOpen = true }
         guard hasReference else { return }
@@ -337,7 +369,7 @@ final class SpeechController {
     }
 
     func reply(complete text: String) {
-        guard automatic, !interrupted else { return }
+        guard reads, !interrupted else { return }
         if replyOpen { replyOpen = false }
         enqueue(hasReference ? segmenter.finish(text) : whole(text))
         markReading()

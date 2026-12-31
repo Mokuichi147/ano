@@ -1,6 +1,8 @@
+import AVFoundation
 import AnoBridge
 import Foundation
 import Observation
+import UIKit
 
 /// naui の画面（Rust）から呼ばれる、Swift 側の機能: 読み上げ・音声入力・キーチェーン・OAuth の認可のページ。
 /// 呼び出しは `{"op": ...}` の JSON で、状態が変わると `ano_native_event` で知らせる。
@@ -12,6 +14,8 @@ final class NativeBridge {
     let dictation = DictationController()
     let keyboardDictation = KeyboardDictation()
     let authorization = Authorization()
+    /// 音声対話で、何も話さないまま待つ秒数。
+    private static let patience: TimeInterval = 30
 
     private init() {
         observeSpeech()
@@ -24,7 +28,24 @@ final class NativeBridge {
         keyboardDictation.ended = { [weak self] in self?.speech.microphoneEnded() }
         keyboardDictation.isEcho = { [weak self] in self?.speech.isEcho($0) == true }
         keyboardDictation.echoed = { [weak self] in self?.speech.heardItself() }
-        speech.makeRoom = { [weak self] in await self?.keyboardDictation.makeRoom($0) }
+        speech.makeRoom = { [weak self] in
+            // 音声対話で話している途中に届いた返答は、話し終えるまで待たせる。
+            await self?.dictation.settled()
+            await self?.keyboardDictation.makeRoom($0)
+        }
+        // 電話などがマイクを取ると、何も届かないまま聞き取りが残る。読み上げの途中なら、音声対話が次の
+        // 聞き取りを始めないよう画面にも知らせる。
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                == AVAudioSession.InterruptionType.began.rawValue
+            MainActor.assumeIsolated {
+                guard began, let self else { return }
+                self.dictation.cancel()
+                self.emit(["event": "interrupted"])
+            }
+        }
         authorization.onCancel = { [weak self] in
             self?.emit(["event": "oauth", "phase": "cancelled"])
         }
@@ -70,9 +91,26 @@ final class NativeBridge {
             } else {
                 speech.reply(soFar: text)
             }
+        case "conversation.set":
+            let active = call["active"] as? Bool == true
+            if active {
+                // 会話の入力欄のキーボードと音声入力は、マイクを取り合うので閉じる。
+                keyboardDictation.forget()
+                UIApplication.shared.sendAction(
+                    #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            } else {
+                dictation.cancel()
+            }
+            speech.conversing = active
         case "dictation.start":
-            dictation.start { [weak self] text in
-                self?.emit(["event": "dictation", "phase": self?.dictationPhase ?? "idle", "text": text])
+            // `id` は、やめた聞き取りの知らせを次のものと取り違えないために返す。
+            let id = call["id"] as? Int ?? 0
+            dictation.cancel()
+            dictation.start(until: Silence(pause: keyboardDictation.pause, patience: Self.patience)) {
+                [weak self] text in
+                self?.emit(["event": "heard", "id": id, "text": text])
+            } ended: { [weak self] text in
+                self?.emit(["event": "heard", "id": id, "text": text ?? "", "done": true, "failed": text == nil])
             }
         case "dictation.finish":
             Task { await dictation.finish() }
@@ -123,6 +161,7 @@ final class NativeBridge {
         speech.enterBackground()
         dictation.cancel()
         keyboardDictation.forget()
+        emit(["event": "background"])
     }
 
     // MARK: - 状態の知らせ
@@ -133,6 +172,7 @@ final class NativeBridge {
             "reading": speech.isReading,
             "speaking_message": speech.speakingMessage,
             "automatic": speech.automatic,
+            "reads": speech.reads,
             "voice": speech.voice,
             "character_voice": speech.characterVoice,
             "instructions": speech.instructions,
@@ -158,7 +198,8 @@ final class NativeBridge {
     private var dictationPhase: String {
         switch dictation.phase {
         case .idle: "idle"
-        case .preparing, .listening: "listening"
+        case .preparing: "preparing"
+        case .listening: "listening"
         case .finishing: "finishing"
         }
     }
