@@ -36,6 +36,7 @@ mod talk;
 mod timeline;
 #[cfg(target_os = "ios")]
 mod voice;
+mod voice_tags;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{start, Host, Response};
