@@ -1413,6 +1413,44 @@ async fn responses_mcp_servers_with_unresolved_settings_are_left_out() {
     assert_eq!(mcp[0]["allowed_tools"], json!(["close_ticket"]));
 }
 
+/// The run may not need it, so only the model hears of it.
+#[tokio::test]
+async fn a_server_that_cannot_be_reached_is_left_to_the_model_to_mention() {
+    let mut unreachable = remote_server("github");
+    unreachable.transport = Some(McpTransport::StreamableHttp);
+    unreachable.url = Some("http://127.0.0.1:1/mcp".into());
+    let saved = tempfile::tempdir().unwrap();
+    let store = crate::infrastructure::mcp_tools::McpToolStore::new(saved.path());
+    let server_mock = mock_responses(vec![text_response("r1", "Hello.")]).await;
+    let agent = Agent::new(
+        OpenAiClient::new("test", &server_mock.url),
+        AgentSettings::with_test_model(),
+        Arc::new(McpPool::new(vec![unreachable]).with_tool_store(store)),
+        ToolRegistry::new(),
+        UserPolicy::default(),
+        Arc::new(AlwaysApprove),
+    );
+    let result = agent
+        .run(RunRequest::new(vec![InputPart::Text("Hi".into())]))
+        .await
+        .unwrap();
+
+    assert!(
+        !result
+            .events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::McpServerUnavailable { .. })),
+        "{:?}",
+        result.events
+    );
+    let requests = server_mock.requests.lock().unwrap();
+    let instructions = requests[0]["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("in this run: github."),
+        "{instructions}"
+    );
+}
+
 #[tokio::test]
 async fn responses_mcp_approval_requires_policy_and_selection() {
     let server = McpServerConfig {

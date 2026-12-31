@@ -119,8 +119,9 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// A directly connected MCP server could not be connected, so the run
-    /// goes on without it.
+    /// The settings of an MCP server do not let ano use it, so the run goes on
+    /// without it. One that could not be reached is not reported: the run may
+    /// not need it.
     McpServerUnavailable {
         server_label: String,
         error: String,

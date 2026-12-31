@@ -101,6 +101,8 @@ pub struct McpServerConfig {
 /// See [`McpServerConfig::given`].
 #[derive(Debug, Clone, Default)]
 pub struct GivenValues {
+    /// The editor gave the server itself, so the config does not have it.
+    pub by_editor: bool,
     pub env: Vec<(String, String)>,
     pub headers: Vec<(String, String)>,
 }

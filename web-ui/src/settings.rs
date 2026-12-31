@@ -892,6 +892,12 @@ impl Settings {
 
     /// Set the value at `path`, or leave it out of the file with `None`.
     fn set(&self, path: &Path, value: Option<Value>) {
+        self.put(path, value);
+        self.changed();
+    }
+
+    /// [`set`](Self::set) without saying that there are changes to save.
+    fn put(&self, path: &Path, value: Option<Value>) {
         let mut values = self.values.borrow_mut();
         let (last, parent) = path.split_last().expect("a path");
         match value {
@@ -904,8 +910,6 @@ impl Settings {
                 }
             }
         }
-        drop(values);
-        self.changed();
     }
 
     /// The default of the key at `defaults`, a path with `*` for entries.
@@ -2345,20 +2349,70 @@ impl Settings {
             return self.set_status("サーバーの名前を入れてください", TextColor::Danger);
         };
         let oauth = with(server, Step::Key("oauth".into()));
-        let before = self.value(&oauth);
-        self.set(&oauth, Some(json!(true)));
+        let before = self.value(server).unwrap_or_default();
         self.set_busy(true);
+        // Saving OAuth takes the token's variable out of the file, and in
+        // the iOS app the token out of the keychain.
+        let saved = match api::get("/api/settings").await {
+            Ok(settings) => saved_server(&settings["values"], &before).cloned(),
+            Err(error) => {
+                self.set_busy(false);
+                return self.set_status(
+                    &format!("ログインを始められません: {error}"),
+                    TextColor::Danger,
+                );
+            }
+        };
+        #[cfg(target_os = "ios")]
+        let keys = crate::device::load_keys();
+        // One typed and not saved yet, which the save drops as well.
+        #[cfg(target_os = "ios")]
+        let typed = match server.as_slice() {
+            [_, Step::Index(index)] => {
+                let text = self.tokens.borrow().get(index).cloned();
+                text.map(|text| (*index, text))
+            }
+            _ => None,
+        };
+        self.set(&oauth, Some(json!(true)));
         let cancelled = Rc::new(Cell::new(false));
         let finished = self.authorize(&label, &cancelled).await;
         *self.logging_in.borrow_mut() = None;
-        // One that OAuth was only turned on for to log in goes on without
-        // it when that failed: it may not need any.
-        if before != Some(json!(true)) && !matches!(finished, Some(Ok(_))) {
-            self.set(&oauth, before);
-            if finished.is_some() && !self.store().await {
-                // The status says why the file still has OAuth on.
-                self.set_busy(false);
-                return;
+        match &finished {
+            Some(Ok(_)) => {}
+            // The file was not written: only the page changes back, and the
+            // status keeps saying why.
+            None if self.dirty.get() => self.put(&oauth, before.get("oauth").cloned()),
+            _ => {
+                // The fields can be changed while the login waits.
+                let url = self.value(&with(server, Step::Key("url".into())));
+                let earlier = before_login(&before, saved.as_ref(), url.as_ref());
+                if let Some(earlier) = earlier {
+                    for key in LOGIN_KEYS {
+                        let path = with(server, Step::Key((*key).into()));
+                        self.set(&path, earlier.get(*key).cloned());
+                    }
+                    #[cfg(target_os = "ios")]
+                    let typed = typed.filter(|_| url.as_ref() == before.get("url"));
+                    #[cfg(target_os = "ios")]
+                    if let Some((index, text)) = &typed {
+                        self.type_token(*index, text);
+                    }
+                    if !self.store().await {
+                        // The status says why the file still has OAuth on.
+                        self.set_busy(false);
+                        return;
+                    }
+                    #[cfg(target_os = "ios")]
+                    if let Some(Err(error)) = typed.is_none().then(|| restore_token(&keys, earlier))
+                    {
+                        self.set_busy(false);
+                        return self.set_status(
+                            &format!("認証トークンを元に戻せませんでした: {error}"),
+                            TextColor::Danger,
+                        );
+                    }
+                }
             }
         }
         self.set_busy(false);
@@ -3031,6 +3085,53 @@ fn typed_tokens(values: &Value, typed: &BTreeMap<usize, String>) -> Vec<(String,
         .collect()
 }
 
+/// How ano authenticates to an MCP server, which a login changes.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+const LOGIN_KEYS: &[&str] = &["oauth", "oauth_scopes", "authorization_env"];
+
+/// The server among those of `values`, as they are saved, that the page now
+/// has as `server`: it may have another name there.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn saved_server<'a>(values: &'a Value, server: &Value) -> Option<&'a Value> {
+    let servers = values["mcp_servers"].as_array()?;
+    let same = |key: &str| servers.iter().find(|saved| saved[key] == server[key]);
+    same("label").or_else(|| same("url"))
+}
+
+/// The server whose [`LOGIN_KEYS`] one goes back to when its login failed:
+/// as it was `saved`, or else as the page had it `before`. `None` when it
+/// used OAuth already. `url` is where it is by now.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn before_login<'a>(
+    before: &'a Value,
+    saved: Option<&'a Value>,
+    url: Option<&Value>,
+) -> Option<&'a Value> {
+    // A token is not for another URL than the one it was saved with.
+    saved
+        .filter(|saved| saved.get("url") == url)
+        .into_iter()
+        .chain([before])
+        .find(|server| server["oauth"] != true)
+}
+
+/// Put the token that `server` names back in the keychain, as it was in
+/// `keys`.
+#[cfg(target_os = "ios")]
+fn restore_token(keys: &Map<String, Value>, server: &Value) -> Result<(), String> {
+    let Some(env) = server["authorization_env"].as_str() else {
+        return Ok(());
+    };
+    let mut stored = crate::device::load_keys();
+    match keys.get(env) {
+        Some(token) if !stored.contains_key(env) => {
+            stored.insert(env.to_string(), token.clone());
+            crate::device::save_keys(&stored)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Take out of each MCP server what does not apply to it, such as the
 /// arguments of a command that made way for a URL.
 fn settle_servers(values: &mut Value) {
@@ -3234,9 +3335,9 @@ fn lookup_mut<'a>(value: &'a mut Value, path: &[Step]) -> Option<&'a mut Value> 
 #[cfg(test)]
 mod tests {
     use super::{
-        applies, is_token_env, kept_keys, like_url, model_choices, model_off, settle_servers,
-        target_key, token_env, token_envs, typed_tokens, uses, with_tool, without_index,
-        without_item, without_provider, Removed, ServerTools,
+        applies, before_login, is_token_env, kept_keys, like_url, model_choices, model_off,
+        saved_server, settle_servers, target_key, token_env, token_envs, typed_tokens, uses,
+        with_tool, without_index, without_item, without_provider, Removed, ServerTools,
     };
     use serde_json::json;
 
@@ -3442,6 +3543,37 @@ mod tests {
                 {"label": "h", "url": url, "tool_catalog": [{"name": "t"}]},
             ])
         );
+    }
+
+    #[test]
+    fn a_failed_login_goes_back_to_the_token() {
+        let url = "https://a.test/mcp";
+        let token = json!({"label": "a", "url": url, "authorization_env": "T"});
+        let plain = json!({"label": "a", "url": url});
+        let oauth = json!({"label": "a", "url": url, "oauth": true});
+        let here = Some(json!(url));
+        let earlier = |before, saved| before_login(before, saved, here.as_ref());
+        // OAuth was turned on, or the variable cleared, to get the button.
+        assert_eq!(earlier(&oauth, Some(&token)), Some(&token));
+        assert_eq!(earlier(&plain, Some(&token)), Some(&token));
+        // Used before, or never saved without it.
+        assert_eq!(earlier(&oauth, Some(&oauth)), None);
+        assert_eq!(earlier(&oauth, None), None);
+        assert_eq!(earlier(&plain, None), Some(&plain));
+        // The token is not sent to another server.
+        let there = Some(json!("https://b.test/mcp"));
+        assert_eq!(before_login(&oauth, Some(&token), there.as_ref()), None);
+        assert_eq!(
+            before_login(&plain, Some(&token), there.as_ref()),
+            Some(&plain)
+        );
+
+        let values = json!({"mcp_servers": [{"label": "z", "url": "https://z.test"}, token]});
+        assert_eq!(saved_server(&values, &oauth), Some(&token));
+        let renamed = json!({"label": "b", "url": url, "oauth": true});
+        assert_eq!(saved_server(&values, &renamed), Some(&token));
+        let new = json!({"label": "n", "url": "https://n.test"});
+        assert_eq!(saved_server(&values, &new), None);
     }
 
     #[test]
